@@ -447,7 +447,7 @@ export const escalationRunRoutes = new Hono()
     const { id } = c.req.valid("param");
     const body = (await c.req.json<{ note?: string }>().catch(() => ({}))) as { note?: string };
     const by = (c.get("user") as { email?: string } | undefined)?.email ?? "system";
-    const run = await acknowledgeRun({ runId: id, by, note:typeof body.note === "string" ? body.note.slice(0, 2000) : null });
+    const run = await acknowledgeRun({ runId: id, by, note: typeof body.note === "string" ? body.note.slice(0, 2000) : null });
     if (!run) throw notFound("Escalation run");
     await writeAuditDirect({
       ctx: getAuditCtx(c),
@@ -455,9 +455,11 @@ export const escalationRunRoutes = new Hono()
       action: "escalation.acknowledge",
       entity: "EscalationRun",
       entityId: String(id),
-      after: { policy: run.policyName, dedupKey: run.dedupKey, by, note: body.note ?? null },
+      after: { policy: run.policyName, dedupKey: run.dedupKey, by, alreadyAcknowledged: run.alreadyAcknowledged, note: body.note ?? null },
     });
-    return c.json({ ok: true, id: run.id });
+    // 200 either way; the flag lets the UI say "already acknowledged by X"
+    // instead of implying the click is what stopped the chain.
+    return c.json({ ok: true, id: run.id, alreadyAcknowledged: run.alreadyAcknowledged });
   })
 
   /**

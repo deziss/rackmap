@@ -188,7 +188,9 @@ export const maintenanceWindowRoutes = new Hono()
         description: b.description,
         startsAt: b.startsAt.toISOString(),
         endsAt: b.endsAt.toISOString(),
-        showOnStatusPages: true,
+        // Every active window is listed here, including an internal-only one —
+        // this is the operator's view of what is suppressed right now.
+        showOnStatusPages: b.showOnStatusPages,
         serverIds: b.serverIds,
         serviceIds: b.serviceIds,
       });
@@ -593,7 +595,11 @@ export const serverMaintenanceRoutes = new Hono().get(
 export const serviceMaintenanceRoutes = new Hono().get(
   "/:id/maintenance",
   requireSession,
-  requirePermission({ service: ["read"] }),
+  // `server.read`, not `service.read`: there is no `service` resource in the
+  // permission statement — services have always been gated by the server
+  // permissions (see modules/services/service.routes.ts). Asking for a resource
+  // that does not exist would deny everybody, including admins.
+  requirePermission({ server: ["read"] }),
   zValidator("param", paramWithId),
   async (c) => c.json(await maintenanceState("service", c.req.valid("param").id)),
 );

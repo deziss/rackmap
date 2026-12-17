@@ -1,5 +1,6 @@
 import type { QuietHoursEntry } from "@inv/shared";
 import { prisma } from "../../db.js";
+import { env } from "../../env.js";
 import { isQuietAt, nextAwakeInstant } from "./quiet-hours.js";
 
 /**
@@ -39,7 +40,7 @@ export interface CoverageSpan {
   suppressDependents: boolean;
 }
 
-/** A window currently worth showing as a banner on a status page. */
+/** A window currently worth showing as a banner. */
 export interface BannerRow {
   occurrenceId: number;
   windowId: number;
@@ -51,6 +52,12 @@ export interface BannerRow {
   serviceIds: number[];
   /** True for a scope:"all" window, which covers every component on a page. */
   coversEverything: boolean;
+  /**
+   * Publishable on a status page. The admin UI lists every active window; only
+   * the public projection honours this flag, so an internal-only window is
+   * invisible to the anonymous surface but not to the operator who wrote it.
+   */
+  showOnStatusPages: boolean;
 }
 
 /** A coverage span that also remembers WHICH host it came from. */
@@ -94,6 +101,21 @@ const TTL_MS = 15_000;
 /** Nothing older than this can matter to "right now". */
 const STALE_MS = 24 * 3600_000;
 
+/**
+ * How far ahead to load. Coverage is a "right now" map, but a window the operator
+ * has already scheduled is worth publishing BEFORE it starts — that is the whole
+ * point of a status-page maintenance banner and of `state: "scheduled"`.
+ *
+ * The bound is the materialisation horizon (MAINTENANCE_OCCURRENCE_HORIZON_HOURS),
+ * which is exactly how far ahead the sweeper expands recurring windows, so this
+ * never invents a wider scan than the rows that can exist. Unstarted spans cannot
+ * suppress anything: every decision compares `now` with `isLive`, which requires
+ * `startsAt <= now`.
+ */
+function upcomingHorizon(): number {
+  return env.MAINTENANCE_OCCURRENCE_HORIZON_HOURS * 3600_000;
+}
+
 interface OccRow {
   id: number;
   startsAt: Date;
@@ -132,7 +154,9 @@ export async function loadCoverage(at: Date = new Date(), opts: { force?: boolea
   const rows: OccRow[] = await prisma.maintenanceOccurrence.findMany({
     where: {
       endsAt: { gt: new Date(at.getTime() - STALE_MS) },
-      startsAt: { lte: at },
+      // Live AND scheduled-ahead (see `upcomingHorizon`): the banners need what is
+      // coming, and every suppression decision still compares `now` with isLive.
+      startsAt: { lte: new Date(at.getTime() + upcomingHorizon()) },
       window: { enabled: true },
     },
     select: {
@@ -234,26 +258,34 @@ export async function loadCoverage(at: Date = new Date(), opts: { force?: boolea
     targetServerIds = [...new Set(targetServerIds)];
     targetServiceIds = [...new Set(targetServiceIds)];
 
-    if (coversEverything && r.window.suppressAlerts && !globalSpan) globalSpan = span;
+    // Live only, and the first live one: rows are ordered oldest-first and the map
+    // keeps spans up to a day stale (for the incident re-arm bookkeeping), so
+    // taking the first matching row could latch onto a window that ended yesterday
+    // — and `isLive` would then reject it forever, silently un-suppressing a fleet
+    // that has a live scope:"all" window.
+    if (coversEverything && r.window.suppressAlerts && !globalSpan && isLive(span, at)) globalSpan = span;
 
     if (r.window.suppressAlerts) {
       for (const id of targetServerIds) pushList(byServer, id, span);
       for (const id of targetServiceIds) pushList(byService, id, span);
     }
 
-    if (r.window.showOnStatusPages) {
-      banners.push({
-        occurrenceId: r.id,
-        windowId: r.windowId,
-        name: r.window.name,
-        description: r.window.description,
-        startsAt: r.startsAt,
-        endsAt: r.endsAt,
-        serverIds: targetServerIds,
-        serviceIds: targetServiceIds,
-        coversEverything,
-      });
-    }
+    // Banners are collected for EVERY window, and `showOnStatusPages` rides
+    // along: the admin UI must show an internal-only window ("what is suppressed
+    // right now?") while the public projection filters on the flag. Dropping the
+    // row here instead would hide an operator's own window from their own UI.
+    banners.push({
+      occurrenceId: r.id,
+      windowId: r.windowId,
+      name: r.window.name,
+      description: r.window.description,
+      startsAt: r.startsAt,
+      endsAt: r.endsAt,
+      serverIds: targetServerIds,
+      serviceIds: targetServiceIds,
+      coversEverything,
+      showOnStatusPages: r.window.showOnStatusPages,
+    });
 
     // Dependent suppression is keyed by the host's IP, because that is the only
     // handle a Service row has on the machine it runs on.

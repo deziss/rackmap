@@ -224,22 +224,35 @@ interface ProbeRow {
 }
 
 /**
- * Turns sampled probe history into per-day minute counts.
+ * Turns sampled probe history into per-day minute counts, one bucket per
+ * CALENDAR day, oldest first, the last bucket being today.
  *
  * A sample stands for the interval until the next sample (capped, see
  * MAX_SAMPLE_WEIGHT_MS) — that is what makes a gap-free uptime figure out of data
  * that is deliberately sparse. A sample whose downtime carries `windowId` counts
  * as maintenance rather than downtime, which is the whole reason the probe stores
  * it. A span that straddles midnight is split across both days.
+ *
+ * The buckets are calendar days anchored on `toMs`, NOT `days` days back from
+ * `fromMs`: the latter makes the day containing `toMs` bucket index `days`, i.e.
+ * off the end of the array, and today's probes would vanish from the page — the
+ * newest bar blank and the current outage missing from the uptime figure. Anchoring
+ * forward also means the bars are stable labels ("the bar for the 17th is the
+ * 17th") rather than sliding windows, which is what every status page reader assumes.
  */
 export function dayBucketStartMs(fromMs: number): number {
   return Math.floor(fromMs / DAY_MS) * DAY_MS;
 }
 
-export function bucketHistory(rows: ProbeRow[], fromMs: number, toMs: number, days: number): DayBucket[] {
-  const start = dayBucketStartMs(fromMs);
+/** First instant of the oldest day a `days`-day page shows, for "now". */
+export function historyWindowStartMs(nowMs: number, days: number): number {
+  return dayBucketStartMs(nowMs) - (days - 1) * DAY_MS;
+}
+
+export function bucketHistory(rows: ProbeRow[], startMs: number, toMs: number, buckets: number): DayBucket[] {
+  const start = dayBucketStartMs(startMs);
   const out: DayBucket[] = [];
-  for (let i = 0; i < days; i += 1) {
+  for (let i = 0; i < buckets; i += 1) {
     out.push({ upMs: 0, maintenanceMs: 0, downMs: 0, sawOutage: false, sawMaintenance: false });
   }
   const indexOfDay = (ms: number) => Math.floor((Math.floor(ms / DAY_MS) * DAY_MS - start) / DAY_MS);
@@ -256,7 +269,7 @@ export function bucketHistory(rows: ProbeRow[], fromMs: number, toMs: number, da
     let cursor = at;
     while (cursor < until) {
       const dayIdx = indexOfDay(cursor);
-      if (dayIdx < 0 || dayIdx >= days) break;
+      if (dayIdx < 0 || dayIdx >= buckets) break;
       const dayEnd = (dayIdx + 1) * DAY_MS + start;
       const slice = Math.min(until, dayEnd) - cursor;
       const bucket = out[dayIdx]!;
@@ -308,7 +321,12 @@ export interface PublicBuildResult {
 export async function buildPublicPage(row: StatusPageRow): Promise<PublicBuildResult> {
   const now = new Date();
   const days = Math.max(1, Math.min(365, row.historyDays));
-  const fromMs = now.getTime() - days * DAY_MS;
+  // Calendar-day window: `days` buckets ending with today. The probe query pulls
+  // from the start of the oldest bucket so the first bar is complete.
+  const fromMs = historyWindowStartMs(now.getTime(), days);
+  const fromBucketStart = dayBucketStartMs(fromMs);
+  // One label per bucket, computed once for the page: bucket i is calendar day i.
+  const dayLabels = Array.from({ length: days }, (_, i) => dayLabel(fromBucketStart + i * DAY_MS));
   // `showHeartbeats` gates the heartbeat KIND, not a per-component flag: a page
   // advertising SLAs may not want "the nightly backup ran" competing with
   // "the API is up".
@@ -453,7 +471,7 @@ export async function buildPublicPage(row: StatusPageRow): Promise<PublicBuildRe
 
     const history: PublicHistorySegment[] = row.showHistory
       ? buckets.map((b, i) => ({
-          day: dayLabel(fromMs, i),
+          day: dayLabels[i] ?? dayLabel(fromBucketStart + i * DAY_MS),
           upMinutes: Math.round(b.upMs / 60_000),
           maintenanceMinutes: Math.round(b.maintenanceMs / 60_000),
           status: b.sawOutage ? "down" : b.sawMaintenance ? "under_maintenance" : b.upMs > 0 ? "operational" : "unknown",
@@ -488,6 +506,8 @@ export async function buildPublicPage(row: StatusPageRow): Promise<PublicBuildRe
 
   const maintenance: PublicMaintenanceBanner[] = [];
   for (const b of coverage.banners) {
+    // `showOnStatusPages:false` is the operator saying "this one stays internal".
+    if (!b.showOnStatusPages) continue;
     const affects: string[] = [];
     for (const id of b.serverIds) {
       const n = nameForServer.get(id);
@@ -559,14 +579,21 @@ async function publicAckNotes(
     orderBy: { acknowledgedAt: "desc" },
     take: 20,
   });
-  const nameFor = new Map<number | null, string>();
+  // Two maps, not one: server and service ids are independent sequences, so a
+  // single numeric map would answer "run about server 7" with the name of the
+  // component that lists SERVICE 7. Wrong label, wrong incident.
+  const nameForServer = new Map<number, string>();
+  const nameForService = new Map<number, string>();
   for (const c of visible) {
-    if (c.serverId !== null) nameFor.set(c.serverId, c.displayName);
-    if (c.serviceId !== null) nameFor.set(c.serviceId, c.displayName);
+    if (c.serverId !== null) nameForServer.set(c.serverId, c.displayName);
+    if (c.serviceId !== null) nameForService.set(c.serviceId, c.displayName);
   }
   return runs
     .map((r) => {
-      const component = nameFor.get(r.serverId ?? null) ?? nameFor.get(r.serviceId ?? null) ?? null;
+      const component =
+        (r.serverId !== null ? nameForServer.get(r.serverId) : undefined) ??
+        (r.serviceId !== null ? nameForService.get(r.serviceId) : undefined) ??
+        null;
       if (!component || !r.acknowledgedAt) return null;
       return {
         component,
@@ -614,44 +641,31 @@ function toHeartbeatSource(h: { status: string; lastPingAt: Date | null } | unde
   return { status: h.status === "down" ? "down" : h.status === "late" ? "degraded" : "up", lastCheckedAt: h.lastPingAt };
 }
 
+/*
+ * Both helpers answer "does a window the page may publish cover this?", so they
+ * filter on showOnStatusPages as well as on the target lists. That is the honest
+ * reading of the flag: a window the operator marked internal does not merely lose
+ * its banner — its downtime is not announced either, and still counts against
+ * uptime, exactly as if no window existed. (Alert suppression is unaffected: that
+ * reads the coverage maps in store.ts, not these.)
+ */
 function serverSpan(coverage: Awaited<ReturnType<typeof loadCoverage>>, serverId: number | null, now: Date) {
   if (serverId === null) return null;
   return coverage.banners.find(
-    (b) => b.startsAt <= now && b.endsAt > now && (b.coversEverything || b.serverIds.includes(serverId)),
+    (b) => b.showOnStatusPages && b.startsAt <= now && b.endsAt > now && (b.coversEverything || b.serverIds.includes(serverId)),
   ) ?? null;
 }
 
 function serviceSpan(coverage: Awaited<ReturnType<typeof loadCoverage>>, serviceId: number | null, now: Date) {
   if (serviceId === null) return null;
   return coverage.banners.find(
-    (b) => b.startsAt <= now && b.endsAt > now && (b.coversEverything || b.serviceIds.includes(serviceId)),
+    (b) => b.showOnStatusPages && b.startsAt <= now && b.endsAt > now && (b.coversEverything || b.serviceIds.includes(serviceId)),
   ) ?? null;
 }
 
-/**
- * Is this service silenced because its host is in maintenance AND down? Only the
- * page's own host components can establish "down", because a public page may not
- * look at hosts it does not list.
- */
-function isHostDependentSuppressed(
-  coverage: Awaited<ReturnType<typeof loadCoverage>>,
-  serviceId: number | null,
-  now: Date,
-  downHostIds: Set<number>,
-  hostIdByService: Map<number | null, number | null>,
-): boolean {
-  if (serviceId === null) return false;
-  const hostId = hostIdByService.get(serviceId) ?? null;
-  if (hostId === null || !downHostIds.has(hostId)) return false;
-  const span = coverage.banners.find(
-    (b) => b.startsAt <= now && b.endsAt > now && (b.coversEverything || b.serverIds.includes(hostId)),
-  );
-  return !!span;
-}
-
-/** Bucket 0 is the OLDEST day, so the bar reads left→right through time. */
-function dayLabel(fromMs: number, index: number): string {
-  return new Date(dayBucketStartMs(fromMs) + index * DAY_MS).toISOString().slice(0, 10);
+/** Bucket 0 is the OLDEST day, so the bar reads left-to-right through time. */
+function dayLabel(dayStartMs: number): string {
+  return new Date(dayStartMs).toISOString().slice(0, 10);
 }
 
 function round2(n: number): number {

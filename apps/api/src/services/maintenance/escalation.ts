@@ -179,13 +179,17 @@ export async function stepTimeline(policyId: number, startedAt: Date, fromIndex 
   const spanTimeoutMs = policy.stepTimeoutMinutes * 60_000;
   const spans: { step: (typeof policy.steps)[number]; firesAt: Date }[] = [];
   let cursorMs = base;
+  // Monotonic against the previous step's own fire time, NOT against the cursor:
+  // the cursor already includes the wait after the last step, so clamping to it
+  // would silently push an explicitly-written "then Bob after 5 minutes" out to a
+  // full step-timeout later. The operator's number wins; the chain still never
+  // runs backwards.
+  let lastFireMs = base;
   for (const step of policy.steps) {
-    // An explicit `afterMinutes` wins; otherwise the step lands one step-timeout
-    // after the previous one, so "Alice, Bob, the channel" needs no arithmetic.
-    // Monotonic either way: a chain that went back in time could never fire.
     const at = step.afterMinutes > 0 ? base + step.afterMinutes * 60_000 : cursorMs;
-    const firesMs = Math.max(at, cursorMs);
+    const firesMs = Math.max(at, lastFireMs);
     spans.push({ step, firesAt: new Date(firesMs) });
+    lastFireMs = firesMs;
     cursorMs = Math.max(firesMs, cursorMs) + spanTimeoutMs;
   }
 
@@ -258,8 +262,20 @@ export async function advanceEscalation(now: Date = new Date()): Promise<Advance
     result.advanced += 1;
 
     const outcome = await fireStep(run.id, current, now);
-    if (outcome === "suppressed") result.suppressed += 1;
-    else result.fired += 1;
+    if (outcome === "sent") result.fired += 1;
+    else result.suppressed += 1; // "suppressed" (window/ack) or "skipped" (target gone)
+
+    // Only the window-freeze path returns "suppressed" (it rewound stepIndex and
+    // re-armed nextAt); a "skipped" final step — person gone, channel gone — ends
+    // the chain just as much as a delivered one does.
+    if (!nextInTimeline && outcome !== "suppressed") {
+      // That was the last step of the last cycle. Nothing else will ever be due
+      // (nextAt is now null), so close the run rather than leaving it "open"
+      // with no deadline — otherwise the UI shows a live emergency nobody is
+      // working on and `exhausted` never happens.
+      await prisma.escalationRun.update({ where: { id: run.id }, data: { status: "exhausted" } });
+      result.resolved += 1;
+    }
   }
   return result;
 }
@@ -454,7 +470,7 @@ export async function acknowledgeRun(input: {
   by: string;
   note?: string | null;
   now?: Date;
-}): Promise<{ id: number; policyName: string; dedupKey: string } | null> {
+}): Promise<{ id: number; policyName: string; dedupKey: string; alreadyAcknowledged: boolean } | null> {
   const now = input.now ?? new Date();
   const openStates = ["open", "acknowledged"];
   const where =
@@ -464,9 +480,16 @@ export async function acknowledgeRun(input: {
 
   const run = await prisma.escalationRun.findFirst({
     where,
-    select: { id: true, dedupKey: true, policy: { select: { name: true } } },
+    select: { id: true, dedupKey: true, acknowledgedAt: true, policy: { select: { name: true } } },
   });
   if (!run) return null;
+
+  // Idempotent: a second "I'm on it" (double click, a retrying phone, two
+  // operators) succeeds without rewriting the first responder or piling up ack
+  // rows. The first human to answer stays on the record.
+  if (run.acknowledgedAt) {
+    return { id: run.id, policyName: run.policy.name, dedupKey: run.dedupKey, alreadyAcknowledged: true };
+  }
 
   await prisma.escalationRun.update({
     where: { id: run.id },
@@ -481,7 +504,7 @@ export async function acknowledgeRun(input: {
       acknowledgedAt: now,
     },
   });
-  return { id: run.id, policyName: run.policy.name, dedupKey: run.dedupKey };
+  return { id: run.id, policyName: run.policy.name, dedupKey: run.dedupKey, alreadyAcknowledged: false };
 }
 
 /**
