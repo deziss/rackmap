@@ -1,11 +1,56 @@
 # RackMap — Upgrade & Migration Guide
 
+- **[Upgrading to 1.3.0](#upgrading-to-130)**: Prisma 7, four new migrations, and four new feature areas.
 - **[Upgrading to 1.2.0](#upgrading-to-120)**: UI layout, brand identity, and loopback probe routing updates.
 - **[Upgrading to 1.1.0](#upgrading-to-110)**: rebuilding the api image is mandatory.
 - **[Upgrading 0.8.x → 1.0.0](#upgrading-08x--100)**: breaking changes, the SQLite → PostgreSQL 18 data move, and new
   settings. Read this before pulling 1.0.
 - **[Moving RackMap to another server](#moving-rackmap-to-another-server-postgresql-18)**: a full server-to-server
   migration onto PostgreSQL 18, plus [backups & restore](#9-backups--restore).
+
+---
+
+## Upgrading to 1.3.0
+
+```bash
+git pull
+make up          # rebuilds images — equivalent to: docker compose up -d --build
+```
+
+**The api image must be rebuilt, and `pnpm install` must be re-run on bare-metal installs.** Prisma 7 no
+longer ships a query engine: the client now needs the `@prisma/adapter-pg` driver adapter and reads its
+connection URL from `apps/api/prisma.config.ts` instead of `schema.prisma`. The api container applies the
+four new migrations automatically on start (`prisma migrate deploy` in its `CMD`).
+
+- **Four new migrations** run on upgrade: `20261217120419_ssh_ca_session_governance` (SSH CA, recordings,
+  command filter), `20261218000000_credential_account_id` (backfills `accountId = userId` on credential
+  accounts — required by better-auth 1.7; stored password hashes are unchanged), `20261219000000_gpu_fleet`
+  and `20261220000000_maintenance_windows_and_status_pages`. They only add tables/columns; existing data
+  is untouched. Take a normal backup first anyway if you care about the inventory.
+- **No `.env` changes are required**, and nothing new runs on hosts that RackMap was not already
+  probing over SSH: the SSH CA is unconfigured until you generate one, maintenance windows and status
+  pages exist only once you create them. Two additions do change what happens on your network: the GPU
+  sampler runs one agentless read-only probe every `GPU_SAMPLE_INTERVAL_MS` (default 5 minutes) against
+  hosts it identifies as having GPUs (`GPU_SAMPLE_TARGETS=gpu`; `all` also probes the rest), and
+  **recording of RackMap's own web SSH terminal is enabled by default**
+  (`SSH_RECORDING_ENABLED=true`). Set it to `false` before upgrading if capturing what operators type
+  into your production hosts is not acceptable to you. It records only sessions opened through RackMap's
+  own terminal — nothing you do over your own `ssh` client is touched. New permissions appear for the
+  viewer/editor/admin roles;
+  custom roles see the new pages only if you grant the new permission families (`sshCa`, `sshSession`,
+  `commandFilter`, `maintenanceWindow`, `escalationPolicy`, `statusPage`, `gpu`).
+- **The api image now installs `openssh-keygen`.** The SSH certificate authority delegates its
+  certificate cryptography to `ssh-keygen`; without it the CA page reports the tool as unavailable.
+  Outbound SSH itself still uses the `ssh2` library and is unaffected.
+- **Session recordings** live in `<BACKUP_DIR>/ssh-recordings` by default (override with
+  `SSH_RECORDING_DIR`), under strict `0700`/`0600` modes, and refuse to write inside the checkout.
+  If you mount `BACKUP_DIR` on a volume — the compose file does — recordings ride your existing backup
+  practice; if you do not back that directory up, choose one you do, because recordings of production
+  keystrokes are exactly as sensitive as your hosts.
+- One deliberate behaviour change ships with the maintenance windows: alert **delivery** is suppressed
+  while a window covers a target, but probes keep running and downtime keeps being recorded and
+  labelled *maintenance* — status history never shows a silent gap. If you relied on getting paged
+  during planned work, that is what changes.
 
 ---
 
