@@ -23,9 +23,13 @@ import { downHostsWithWindows, invalidateCoverageCache, loadCoverage } from "./s
  * the probe just asks "is there a row covering now?".
  *
  * Editing a recurring window drops occurrences that have not started so the new
- * definition owns them; a row already RUNNING is left alone, because a window
- * that started while you were fixing a typo must keep protecting you until it
- * ends. Deleting a window cascades its occurrences away.
+ * definition owns them, and the row RUNNING right now is RECONCILED against the
+ * window rather than frozen: shortening a live window has to shorten the badge,
+ * the banner and the suppression, and un-listing a host has to stop suppressing
+ * it. Nothing is deleted while it is protecting you unless the edit removed it,
+ * so a window that started while you were fixing a typo keeps protecting you.
+ * Finished occurrences stay exactly as they were, which is what makes last week's
+ * history trustworthy. Deleting a window cascades its occurrences away.
  *
  * ── Re-arming at window close ──────────────────────────────────────────────
  * While a window is open the probe path leaves `notifiedDown` false, so nothing
@@ -209,12 +213,124 @@ export async function materializeOccurrences(windowId: number, now: Date = new D
 }
 
 /**
- * Rebuild a window's FUTURE occurrences after an edit. Rows that have already
- * started are kept (see the file header), and `renotifiedAt` is cleared so a
- * window that runs again gets its close-time re-arm again.
+ * The occurrence span a window intends to be covering at `now`, or null if it
+ * intends to cover nothing. `materializeOccurrences` only ever creates FUTURE
+ * rows, so this answers the other half of an edit: what should the row that is
+ * live right now look like?
+ */
+async function intendedLiveSpan(
+  w: WindowForMaterialize,
+  now: Date,
+): Promise<{ startsAt: Date; endsAt: Date } | null> {
+  if (w.kind === "one_off") {
+    return w.endsAt && w.startsAt.getTime() <= now.getTime() && w.endsAt.getTime() > now.getTime()
+      ? { startsAt: w.startsAt, endsAt: w.endsAt }
+      : null;
+  }
+  const fields = fieldsOf(w);
+  if (!fields) return null;
+  // Seek back further than the longest possible duration plus a DST day, so an
+  // occurrence that started before the range and still covers `now` is found.
+  const seekFrom = new Date(now.getTime() - w.durationMinutes * 60_000 - 36 * 3_600_000);
+  return (
+    occurrencesInRange(fields, seekFrom, now).find((o) => o.startsAt <= now && now < o.endsAt) ?? null
+  );
+}
+
+/**
+ * Reconcile the occurrence that is LIVE right now with the window it belongs to.
+ *
+ * Freezing an occurrence's start, end and targets when it is created is right for
+ * HISTORY — a report about last week's window must describe the window as it was
+ * scheduled. Applying that freeze to the occurrence running at this instant is
+ * wrong: shortening a live window left its badge, status-page banner and every
+ * suppression decision pointing at the old, longer end time, and removing a host
+ * from a live window could not stop it being suppressed. The window row is what
+ * an operator edits, so while an occurrence is live it follows the window.
+ *
+ * A live row the window no longer intends is dropped: keeping it would keep
+ * suppressing alerts for a window the operator has just disabled, moved or
+ * rescheduled.
+ */
+async function syncLiveOccurrence(windowId: number, now: Date): Promise<void> {
+  const live = await prisma.maintenanceOccurrence.findMany({
+    where: { windowId, startsAt: { lte: now }, endsAt: { gt: now } },
+    orderBy: { endsAt: "desc" },
+    select: { id: true, startsAt: true, endsAt: true, _count: { select: { acks: true } } },
+  });
+  if (live.length === 0) return;
+
+  const w = await prisma.maintenanceWindow.findUnique({
+    where: { id: windowId },
+    select: {
+      kind: true,
+      scope: true,
+      recurrence: true,
+      timezone: true,
+      durationMinutes: true,
+      startsAt: true,
+      endsAt: true,
+      enabled: true,
+      targets: { select: { kind: true, targetId: true } },
+    },
+  });
+  // A disabled window is already invisible to loadCoverage (`window: { enabled:
+  // true }`), so there is nothing stale to clean up while it is switched off.
+  if (!w || !w.enabled) return;
+
+  const intended = await intendedLiveSpan(w, now);
+  const keeper = live[0]!;
+
+  /*
+   * A pathological schedule ("* * * * *" for 90 minutes) overlaps hundreds of
+   * live occurrences, so only the one the window currently means is reconciled
+   * and the rest stay put; the sweep ends them. Occurrences somebody has already
+   * acknowledged are never dropped, whatever the edit did — an ack and the
+   * history under it are facts about the past, not drafts.
+   */
+  const acked = (o: (typeof live)[number]) => o._count.acks > 0;
+  const wanted = intended ? live.find((o) => o.startsAt.getTime() === intended.startsAt.getTime()) ?? null : null;
+  const target = wanted ?? keeper;
+  if (!intended && acked(target)) return;
+
+  const stale = live.filter((o) => o.id !== target.id && !acked(o)).map((o) => o.id);
+
+  if (!intended) {
+    await prisma.maintenanceOccurrence.delete({ where: { id: target.id } });
+    await prisma.maintenanceOccurrence.deleteMany({ where: { id: { in: stale } } });
+    return;
+  }
+
+  const t =
+    w.scope === "all" ? [{ kind: "all", targetId: 0 }] : w.targets.map((x) => ({ kind: x.kind, targetId: x.targetId }));
+  await prisma.maintenanceOccurrence.deleteMany({ where: { id: { in: stale } } });
+  await prisma.$transaction([
+    prisma.maintenanceOccurrence.update({
+      // startsAt follows as well: materializeOccurrences decides "already
+      // materialised" by startsAt, so leaving it behind would insert a second
+      // live row for the same window.
+      where: { id: target.id },
+      data: { startsAt: intended.startsAt, endsAt: intended.endsAt, scope: w.scope },
+    }),
+    // Targets are replaced rather than merged: this is what "this host is no
+    // longer under maintenance" has to mean while the window is live.
+    prisma.maintenanceOccurrenceTarget.deleteMany({ where: { occurrenceId: target.id } }),
+    prisma.maintenanceOccurrenceTarget.createMany({
+      data: t.map((x) => ({ ...x, occurrenceId: target.id })),
+      skipDuplicates: true,
+    }),
+  ]);
+}
+
+/**
+ * Rebuild a window's occurrences after an edit: FUTURE open rows are replaced
+ * wholesale, the row that is LIVE right now is reconciled in place, and
+ * `renotifiedAt` is cleared so a window that runs again gets its close-time
+ * re-arm again.
  */
 export async function refreshOccurrences(windowId: number, now: Date = new Date()): Promise<void> {
   await prisma.maintenanceOccurrence.deleteMany({ where: { windowId, startsAt: { gt: now }, state: "open" } });
+  await syncLiveOccurrence(windowId, now);
   await materializeOccurrences(windowId, now);
   await prisma.maintenanceWindow.update({ where: { id: windowId }, data: { renotifiedAt: null } });
   invalidateCoverageCache();

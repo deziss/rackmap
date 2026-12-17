@@ -67,9 +67,16 @@ afterAll(async () => {
   await prisma.server.deleteMany({ where: { id: { in: serverIds } } });
 });
 
-// loadCoverage() memoises for MAINTENANCE_COVERAGE_TTL_MS (15 s) by design. The
-// create route does not force a reload — only delete does — so tests that assert
-// "what is covered right now" drop the cache first, exactly as the sweeper does.
+/*
+ * loadCoverage() memoises for MAINTENANCE_COVERAGE_TTL_MS (15 s) by design; the
+ * routes that change coverage drop the cache so the change is visible at once
+ * (see the regression test at the end of the last suite). The eviction here keeps
+ * the file independent of that and of row-level state a previous file left warm.
+ */
+beforeEach(() => {
+  resetRateLimits();
+  invalidateCoverageCache();
+});
 beforeEach(() => {
   resetRateLimits();
   invalidateCoverageCache();
@@ -386,9 +393,55 @@ describe("GET, and the shapes the web UI depends on", () => {
     );
     windowIds.push(created.id);
 
+    // Deliberately no invalidateCoverageCache() here: coverage is memoised, so
+    // this asserts the routes evict the cache themselves. See the regression test
+    // below for what happens when they do not.
     const state = await jsonOf(await app.request(`/api/v1/servers/${host}/maintenance`, { headers: { Cookie: admin } }));
     expect(state.underMaintenance).toBe(true);
     expect(state.windowId).toBe(created.id);
     expect(state.windowName).toBe(created.name);
+  });
+
+  /*
+   * The badge came from a cache that only DELETE invalidated, so a window you had
+   * just created looked like it did nothing for up to 15 seconds, and an edit that
+   * shortened it kept the old end time on screen. Warm the cache with a read that
+   * proves "not covered", then create over the same host and require the badge to
+   * flip in the very next request.
+   */
+  it("a window you just created takes effect at once — no stale coverage cache", async () => {
+    const host = await freshHost("cache-fresh");
+
+    const beforeState = await jsonOf(await app.request(`/api/v1/servers/${host}/maintenance`, { headers: { Cookie: admin } }));
+    expect(beforeState.underMaintenance).toBe(false);
+
+    const created = await jsonOf(
+      await app.request("/api/v1/maintenance-windows", {
+        method: "POST",
+        headers: { Cookie: admin, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...createDraft(host),
+          startsAt: new Date(Date.now() - 60_000).toISOString(),
+          endsAt: new Date(Date.now() + 5_400_000).toISOString(),
+        }),
+      }),
+    );
+    windowIds.push(created.id);
+
+    const afterCreate = await jsonOf(await app.request(`/api/v1/servers/${host}/maintenance`, { headers: { Cookie: admin } }));
+    expect(afterCreate.underMaintenance).toBe(true);
+
+    // Shortening the window must move the advertised end time too.
+    const sooner = new Date(Date.now() + 600_000).toISOString();
+    const patched = await app.request(`/api/v1/maintenance-windows/${created.id}`, {
+      method: "PATCH",
+      headers: { Cookie: admin, "Content-Type": "application/json" },
+      body: JSON.stringify({ endsAt: sooner }),
+    });
+    expect(patched.status).toBe(200);
+
+    const afterPatch = await jsonOf(await app.request(`/api/v1/servers/${host}/maintenance`, { headers: { Cookie: admin } }));
+    expect(afterPatch.underMaintenance).toBe(true);
+    expect(new Date(afterPatch.endsAt).getTime()).toBeLessThanOrEqual(new Date(sooner).getTime() + 1_000);
   });
 });

@@ -11,7 +11,7 @@ import {
   serviceSpans,
   NOT_SUPPRESSED,
 } from "../services/maintenance/store.js";
-import { materializeOccurrences } from "../services/maintenance/windows.service.js";
+import { materializeOccurrences, refreshOccurrences } from "../services/maintenance/windows.service.js";
 import { runCheck } from "../services/status.service.js";
 
 /**
@@ -341,5 +341,115 @@ describe("the probe path keeps recording during a window", () => {
     expect(rows.length).toBeGreaterThan(0);
     expect(rows[rows.length - 1]?.windowId).toBeNull();
     expect(rows[rows.length - 1]?.suppressedBy).toBeNull();
+  });
+});
+
+describe("editing a LIVE window takes effect at once", () => {
+  /*
+   * Freezing an occurrence when it is created is what makes history trustworthy,
+   * but applying the freeze to the row running right now means an edit silently
+   * does nothing: the badge, the status-page banner and every suppression decision
+   * keep reading the values the window had when it started.
+   */
+  it("shortening a live window shortends the span the probe path reads", async () => {
+    const w = await makeWindow({
+      name: "shorten-me",
+      scope: "server",
+      targets: [{ kind: "server", targetId: hostId }],
+      endsAt: new Date(Date.now() + 55 * MIN),
+    });
+    expect(decideServerSuppression(await loadCoverage(now()), hostId, now()).suppressed).toBe(true);
+
+    const sooner = new Date(Date.now() + 4 * MIN);
+    await prisma.maintenanceWindow.update({ where: { id: w.id }, data: { endsAt: sooner, durationMinutes: 9 } });
+    await refreshOccurrences(w.id);
+
+    const decision = decideServerSuppression(await loadCoverage(now()), hostId, now());
+    expect(decision.suppressed).toBe(true);
+    expect(decision.windowEndsAt!.getTime()).toBeLessThanOrEqual(sooner.getTime() + 1_000);
+
+    // And one minute past the new end it is an outage again, not still maintenance.
+    const after = new Date(sooner.getTime() + 60_000);
+    expect(decideServerSuppression(await loadCoverage(after, { force: true }), hostId, after).suppressed).toBe(false);
+  });
+
+  it("removing the only target from a live window stops suppressing it", async () => {
+    const w = await makeWindow({
+      name: "unlist-host",
+      scope: "server",
+      targets: [{ kind: "server", targetId: hostId }],
+    });
+    expect(decideServerSuppression(await loadCoverage(now()), hostId, now()).suppressed).toBe(true);
+
+    await prisma.maintenanceWindowTarget.deleteMany({ where: { windowId: w.id } });
+    await refreshOccurrences(w.id);
+
+    expect(decideServerSuppression(await loadCoverage(now()), hostId, now()).suppressed).toBe(false);
+  });
+
+  it("adding a host to a live window suppresses the new host too", async () => {
+    const w = await makeWindow({
+      name: "add-host",
+      scope: "server",
+      targets: [{ kind: "server", targetId: hostId }],
+    });
+    expect(decideServerSuppression(await loadCoverage(now()), hostId, now()).suppressed).toBe(true);
+    expect(decideServerSuppression(await loadCoverage(now()), host2Id, now()).suppressed).toBe(false);
+
+    await prisma.maintenanceWindowTarget.create({ data: { windowId: w.id, kind: "server", targetId: host2Id } });
+    await refreshOccurrences(w.id);
+
+    expect(decideServerSuppression(await loadCoverage(now()), host2Id, now()).suppressed).toBe(true);
+  });
+
+  it("a window moved out of the current time stops suppressing immediately", async () => {
+    const w = await makeWindow({
+      name: "moved-away",
+      scope: "server",
+      targets: [{ kind: "server", targetId: hostId }],
+    });
+    expect(decideServerSuppression(await loadCoverage(now()), hostId, now()).suppressed).toBe(true);
+
+    const later = new Date(Date.now() + 6 * 3_600_000);
+    await prisma.maintenanceWindow.update({
+      where: { id: w.id },
+      data: { startsAt: later, endsAt: new Date(later.getTime() + 30 * MIN), durationMinutes: 30 },
+    });
+    await refreshOccurrences(w.id);
+
+    expect(decideServerSuppression(await loadCoverage(now()), hostId, now()).suppressed).toBe(false);
+    // The future occurrence is still there, so it will protect the host when due.
+    const at = new Date(later.getTime() + 60_000);
+    expect(decideServerSuppression(await loadCoverage(at, { force: true }), hostId, at).suppressed).toBe(true);
+  });
+
+  it("editing a live window leaves FINISHED occurrences exactly as they were", async () => {
+    const past = new Date(Date.now() - 5 * 3_600_000);
+    const w = await prisma.maintenanceWindow.create({
+      data: {
+        name: "already-ran",
+        kind: "one_off",
+        timezone: "UTC",
+        durationMinutes: 60,
+        startsAt: past,
+        endsAt: new Date(past.getTime() + 60 * MIN),
+        scope: "server",
+        targets: { createMany: { data: [{ kind: "server", targetId: hostId }] } },
+      },
+    });
+    windowIds.push(w.id);
+    await materializeOccurrences(w.id, past);
+    const [before] = await prisma.maintenanceOccurrence.findMany({ where: { windowId: w.id } });
+    expect(before).toBeDefined();
+    const originalEnd = before!.endsAt.getTime();
+
+    await prisma.maintenanceWindow.update({
+      where: { id: w.id },
+      data: { endsAt: new Date(past.getTime() + 90 * MIN), durationMinutes: 90 },
+    });
+    await refreshOccurrences(w.id);
+
+    const [after] = await prisma.maintenanceOccurrence.findMany({ where: { windowId: w.id } });
+    expect(after!.endsAt.getTime()).toBe(originalEnd);
   });
 });

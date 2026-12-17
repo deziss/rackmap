@@ -289,6 +289,10 @@ export const maintenanceWindowRoutes = new Hono()
         select: WINDOW_SELECT,
       });
       await refreshOccurrences(window.id);
+      // Badges and banners read a short-lived coverage cache. Leaving it warm
+      // would make a window you just created take up to its TTL to appear, which
+      // reads as "my window did nothing".
+      invalidateCoverageCache();
       await writeAuditDirect({
         ctx,
         category: "data",
@@ -414,6 +418,7 @@ export const maintenanceWindowRoutes = new Hono()
           targets: merged.targets.map((t) => `${t.kind}:${t.targetId}`),
         },
       });
+      invalidateCoverageCache();
       return c.json(await toWindowDto(window));
     },
   )
