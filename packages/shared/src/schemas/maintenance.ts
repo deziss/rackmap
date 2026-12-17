@@ -76,7 +76,7 @@ export const MAINTENANCE_ALL_TARGET = { kind: "all", id: 0 } as const;
 
 const TargetList = z
   .array(z.object({
-    kind: z.enum(["server", "tag", "all"]),
+    kind: z.enum(["server", "service", "tag", "all"]),
     targetId: z.number().int().min(MAINTENANCE_ALL_TARGET.id),
   }))
   .max(501);

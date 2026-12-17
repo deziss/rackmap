@@ -144,7 +144,8 @@ export const AUDIT_ACTIONS = [
   "status_page.update",
   "status_page.delete",
   "status_page.rotate_token",
-  "status_page.view_public",
+  /** Denied anonymous access to a token-protected page. Bounded by the limiter. */
+  "status_page.access_denied",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

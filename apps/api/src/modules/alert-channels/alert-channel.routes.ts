@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import {
+  AlertChannelQuietHoursInput,
   AlertChannelCreateInput,
   AlertChannelToggleInput,
   AlertChannelUpdateInput,
@@ -20,6 +21,7 @@ import {
   listDeliveries,
   testChannel,
   updateChannel,
+  updateChannelQuietHours,
 } from "../../services/alert-channel.service.js";
 
 /**
@@ -169,6 +171,39 @@ export const alertChannelRoutes = new Hono()
         after: { ok: result.ok, statusCode: result.statusCode, deliveryId: result.deliveryId },
       });
       return c.json(result);
+    },
+  )
+
+  /**
+   * PUT /alert-channels/:id/quiet-hours — per-channel quiet hours (T1-3).
+   *
+   * Its own endpoint rather than a field on AlertChannelUpdateInput, because that
+   * input is a discriminated union over channel *type* describing credentials,
+   * and because env-managed channels (mirrored from NOTIFY_*) must be able to set
+   * delivery etiquette too. `quietHours: null` clears them.
+   *
+   * Quiet hours DEFER a delivery rather than drop it; the dispatcher re-reads
+   * this at claim time, so an edit takes effect on the next attempt.
+   */
+  .put(
+    "/:id/quiet-hours",
+    requirePermission({ alertChannel: ["manage"] }),
+    zValidator("param", idParam),
+    zValidator("json", AlertChannelQuietHoursInput),
+    async (c) => {
+      const { id } = c.req.valid("param");
+      const input = c.req.valid("json");
+      const { before, after } = await updateChannelQuietHours(id, input);
+      await writeAuditDirect({
+        ctx: getAuditCtx(c),
+        category: "data",
+        action: "alert_channel.update",
+        entity: "AlertChannel",
+        entityId: String(id),
+        before: { quietHours: before.quietHours, quietTimezone: before.quietTimezone },
+        after: { quietHours: after.quietHours, quietTimezone: after.quietTimezone },
+      });
+      return c.json(after);
     },
   )
 

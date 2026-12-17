@@ -7,6 +7,10 @@ import {
   type AlertEventType,
   type AlertSeverity,
 } from "../constants.js";
+// Quiet hours live in the maintenance schema (the feature that introduced them).
+// One definition, and `QuietHoursEntry` means the same thing on both surfaces.
+// No cycle: maintenance.ts depends only on heartbeat.ts.
+import { QuietHoursEntry } from "./maintenance.js";
 
 /**
  * Pluggable alert channels (Settings → Alerts).
@@ -285,6 +289,9 @@ export const AlertChannelDto = z.object({
   headerNames: z.array(z.string()),
   events: z.array(AlertEventTypeSchema),
   filters: AlertChannelFilters.nullable(),
+  /** Per-channel quiet hours (T1-3), in `quietTimezone`. Null = always live. */
+  quietHours: z.array(QuietHoursEntry).nullable(),
+  quietTimezone: z.string(),
   health: AlertChannelHealth,
   /** False when the current license would suppress this channel's deliveries. */
   licensed: z.boolean(),

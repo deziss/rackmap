@@ -116,7 +116,10 @@ export function isQuietAt(
  * delivery rather than drop it — dropping a critical alert because of a schedule
  * is how you end up with an unnoticed outage.
  *
- * Stepped in wall-clock minutes over real instants, so DST stays honest.
+ * Stepped in wall-clock minutes over real instants, so DST stays honest. The
+ * coarse walk is then narrowed with a minute-resolution binary search, so the
+ * result is the span's actual boundary rather than the first step past it — a
+ * delivery scheduled for 07:00 should go at 07:00, not 07:01.
  */
 export function nextAwakeInstant(
   entries: readonly QuietHoursEntry[] | null | undefined,
@@ -124,12 +127,18 @@ export function nextAwakeInstant(
   tz: string,
   stepMinutes = 5,
 ): Date | null {
-  if (!isQuietAt(entries, now, tz)) return now;
+  const awake = (ms: number) => !isQuietAt(entries, new Date(ms), tz);
+  if (awake(now.getTime())) return now;
   const limit = now.getTime() + 8 * 24 * 3600_000;
-  let cursor = new Date(now.getTime() + 60_000);
-  while (cursor.getTime() < limit) {
-    if (!isQuietAt(entries, cursor, tz)) return cursor;
-    cursor = new Date(cursor.getTime() + stepMinutes * 60_000);
+  let quiet = now.getTime();
+  for (let cursor = quiet + 60_000; cursor < limit; cursor += stepMinutes * 60_000) {
+    if (!awake(cursor)) continue;
+    while (cursor - quiet > 60_000) {
+      const mid = quiet + Math.floor((cursor - quiet) / 120_000) * 60_000;
+      if (awake(mid)) cursor = mid;
+      else quiet = mid;
+    }
+    return new Date(cursor);
   }
   return null;
 }

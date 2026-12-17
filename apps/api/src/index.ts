@@ -16,6 +16,7 @@ import { startRunbookBackground, stopRunbookBackground } from "./services/runboo
 import { startPatchScheduler, stopPatchScheduler } from "./services/patch-scheduler.js";
 import { startDriftScheduler, stopDriftScheduler } from "./services/drift-scheduler.js";
 import { startAccessGrantSweeper, stopAccessGrantSweeper } from "./services/access-grant-sweeper.js";
+import { startMaintenanceSweeper, stopMaintenanceSweeper } from "./services/maintenance/windows.service.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
 import type { Server } from "node:http";
@@ -51,6 +52,9 @@ async function main() {
     startPatchScheduler();
     startDriftScheduler();
     startAccessGrantSweeper();
+    // Materialises window occurrences, advances escalation chains and re-arms
+    // incidents whose window has closed. One loop for both, one job lock each.
+    startMaintenanceSweeper();
   });
 
   injectWebSocket(server as unknown as Server);
@@ -71,6 +75,7 @@ async function main() {
     stopPatchScheduler();
     stopDriftScheduler();
     stopAccessGrantSweeper();
+    stopMaintenanceSweeper();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
     (server as unknown as Server).close();
     await prisma.$disconnect().catch(() => {});
