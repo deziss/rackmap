@@ -24,9 +24,7 @@ import {
   SshCaError,
   type CaIssueCtx,
 } from "../services/ssh-ca.service.js";
-import { unlockVaultGlobal, lockVaultGlobal, isSystemVaultUnlocked } from "../services/vault.service.js";
 import { sshKeygenPresent, openSshVersion, verifyUserCertificate, certificateSignedByCa, parseCertificateListing, formatSshTime, parseSshTime, sanitizeArgument, fingerprintOfPublicKey, assertOpenSshPublicKey } from "../lib/ssh-keygen.js";
-import { initVault } from "../services/vault.service.js";
 import { can } from "../lib/permissions.js";
 
 /**
@@ -42,7 +40,6 @@ import { can } from "../lib/permissions.js";
  */
 
 const HAS_SSH_KEYGEN = sshKeygenPresent();
-const PASSPHRASE = "SshCaTestPassphrase1!";
 
 let serverId = 0;
 let admin = { id: "", email: "admin@inventory.local", role: "admin" };
@@ -76,17 +73,6 @@ beforeEach(async () => {
   await prisma.accessRequest.deleteMany();
   await prisma.accessGrant.deleteMany();
 });
-
-/** Unlocks the deployment-wide vault so the CA key can be enveloped without a browser session. */
-async function ensureVault() {
-  if (isSystemVaultUnlocked()) return;
-  try {
-    await initVault(PASSPHRASE);
-  } catch {
-    // Already initialised by another spec in this fork.
-  }
-  await unlockVaultGlobal(PASSPHRASE);
-}
 
 async function approvedRequest(userId: string, opts: { expiresAt?: Date | null; principals?: string | null; maxTtlMinutes?: number | null } = {}) {
   return prisma.accessRequest.create({
@@ -225,7 +211,6 @@ describe("CA lifecycle", () => {
 
   it("creates an ed25519 CA, storing the private key only encrypted", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     const ca = await initCa(ctxFor(admin), { keyType: "ed25519", comment: "test-ca" });
     expect(ca.fingerprint).toMatch(/^SHA256:/);
     expect(ca.publicKey).toMatch(/^ssh-ed25519 /);
@@ -241,14 +226,12 @@ describe("CA lifecycle", () => {
 
   it("refuses a second active CA and points at rotate", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     await initCa(ctxFor(admin), {});
     await expect(initCa(ctxFor(admin), {})).rejects.toMatchObject({ code: "ca_exists", status: 409 });
   });
 
   it("rotates without deleting the old CA, which is still needed by hosts not yet updated", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     const first = await initCa(ctxFor(admin), {});
     const { retired, active } = await rotateCa(ctxFor(admin), {});
     expect(retired.id).toBe(first.id);
@@ -261,7 +244,6 @@ describe("CA lifecycle", () => {
 
   it("retires explicitly, and refuses to retire twice", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     const ca = await initCa(ctxFor(admin), {});
     const retired = await retireCa(ctxFor(admin), ca.id);
     expect(retired.status).toBe("retired");
@@ -271,7 +253,6 @@ describe("CA lifecycle", () => {
 
   it("audits the CA lifecycle", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     const ca = await initCa(ctxFor(admin), {});
     await retireCa(ctxFor(admin), ca.id);
     const actions = await prisma.auditLog.findMany({
@@ -283,7 +264,6 @@ describe("CA lifecycle", () => {
 
   it("updates policy, but never accepts permit-user-rc", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     const ca = await initCa(ctxFor(admin), {});
     const updated = await updateCaPolicy(ctxFor(admin), ca.id, {
       ttlMinutes: 60,
@@ -299,7 +279,6 @@ describe("CA lifecycle", () => {
 
   it("self-test signs and re-reads a throwaway certificate", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     const ca = await initCa(ctxFor(admin), {});
     const result = await selfTestCa(ca.id);
     expect(result.ok).toBe(true);
@@ -309,7 +288,6 @@ describe("CA lifecycle", () => {
 
   it("produces the TrustedUserCAKeys line an operator actually pastes", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     const ca = await initCa(ctxFor(admin), {});
     const snippet = trustedUserCaKeysSnippet(ca.publicKey);
     expect(snippet).toContain(ca.publicKey.trim());
@@ -370,7 +348,6 @@ describe("approval gate: no approval, no certificate", () => {
 
 describe("certificate issuance", () => {
   it.skipIf(!HAS_SSH_KEYGEN)("mints a real OpenSSH user certificate, valid and bound to the approval", async () => {
-    await ensureVault();
     const ca = await initCa(ctxFor(admin), { ttlMinutes: 480 });
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
     await prisma.userSshPublicKey.update({ where: { id: key.id }, data: { status: "verified" } });
@@ -391,7 +368,6 @@ describe("certificate issuance", () => {
   });
 
   it.skipIf(!HAS_SSH_KEYGEN)("caps the lifetime at the approval's own expiry", async () => {
-    await ensureVault();
     await initCa(ctxFor(admin), { ttlMinutes: 480 });
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
     await prisma.userSshPublicKey.update({ where: { id: key.id }, data: { status: "verified" } });
@@ -407,7 +383,6 @@ describe("certificate issuance", () => {
 
   it("refuses to issue with no approval, and audits the attempt", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     await initCa(ctxFor(admin), {});
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
 
@@ -421,7 +396,6 @@ describe("certificate issuance", () => {
 
   it("cannot certify someone else's public key", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     await initCa(ctxFor(admin), {});
     const foreign = await prisma.userSshPublicKey.create({
       data: { userId: admin.id, publicKey: TEST_ED25519_PUB, keyType: "ssh-ed25519", fingerprint: "SHA256:foreignforeignforeignforeignforeignf", status: "verified", label: "admin laptop" },
@@ -435,7 +409,6 @@ describe("certificate issuance", () => {
 
   it("refuses a principal the approval did not grant", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     await initCa(ctxFor(admin), {});
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
     await prisma.userSshPublicKey.update({ where: { id: key.id }, data: { status: "verified" } });
@@ -447,7 +420,6 @@ describe("certificate issuance", () => {
 
   it("refuses a revoked key", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     await initCa(ctxFor(admin), {});
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
     await revokePublicKey(ctxFor(viewer), viewer.id, key.id);
@@ -460,7 +432,6 @@ describe("certificate issuance", () => {
 
   it("refuses an unverified key when the CA requires proof of possession", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     const ca = await initCa(ctxFor(admin), {});
     await updateCaPolicy(ctxFor(admin), ca.id, { requireKeyVerification: true });
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
@@ -473,7 +444,6 @@ describe("certificate issuance", () => {
 
   it("preview describes the certificate without signing one", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     await initCa(ctxFor(admin), { ttlMinutes: 120 });
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
     await prisma.userSshPublicKey.update({ where: { id: key.id }, data: { status: "verified" } });
@@ -487,7 +457,6 @@ describe("certificate issuance", () => {
 
   it("lists certificates scoped to the caller unless they administer the CA", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     await initCa(ctxFor(admin), {});
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
     await prisma.userSshPublicKey.update({ where: { id: key.id }, data: { status: "verified" } });
@@ -504,7 +473,6 @@ describe("certificate issuance", () => {
 
   it("returns the certificate plus a ready-to-use ~/.ssh/config bundle", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     await initCa(ctxFor(admin), {});
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
     await prisma.userSshPublicKey.update({ where: { id: key.id }, data: { status: "verified" } });
@@ -523,7 +491,6 @@ describe("certificate issuance", () => {
 
   it("marks expired certificates", async () => {
     if (!HAS_SSH_KEYGEN) return;
-    await ensureVault();
     await initCa(ctxFor(admin), {});
     const key = await addPublicKey(ctxFor(viewer), { publicKey: TEST_ED25519_PUB, label: "laptop" });
     await prisma.userSshPublicKey.update({ where: { id: key.id }, data: { status: "verified" } });
@@ -654,4 +621,3 @@ describe("small correctness helpers", () => {
 const TEST_ED25519_PUB =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG0lrQcuJhCexwp7yqpYTZUdUDoXeKen2NlCiGEgQZyQ rackmap-test-key";
 
-void lockVaultGlobal;
