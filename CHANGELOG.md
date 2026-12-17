@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Every dependency updated to its latest release.** The API and web apps, the shared package and the toolchain were
+  all moved to current versions. The majors worth knowing about:
+  - **Prisma 6 → 7.** Prisma no longer ships a query engine, so every client needs a driver adapter and the
+    connection URL no longer lives in `schema.prisma`. New: `@prisma/adapter-pg`, `apps/api/prisma.config.ts` (which
+    is where the CLI now reads `DATABASE_URL` and `SHADOW_DATABASE_URL`) and `apps/api/src/db-client.ts`, the single
+    place a client is constructed. `prisma.config.ts` is copied into the runtime image, and `migrate diff` now takes
+    `--to-schema` instead of `--to-schema-datamodel` with no `--shadow-database-url` flag; `db push
+    --skip-generate` no longer exists. Prisma 8 is still a release candidate, so 7.10.1 is the intended target.
+  - **Hono 5** and `@hono/node-server` 2, **croner 11**, **dotenv 18**, **nodemailer 10**, **p-limit 7**,
+    **recharts 3**, **jspdf 4**, **sonner 2**, **lucide-react 1**, **@hookform/resolvers 7**, **tsup 9**, **vitest 5**.
+  - **better-auth 1.7.** Credential accounts are now identified by `accountId = userId` rather than by `providerId`
+    alone, so accounts created by RackMap's own seed and test fixtures could no longer sign in after the upgrade.
+    `prisma/migrations/20261218000000_credential_account_id` backfills existing rows; the seed and fixtures write the
+    new shape. Stored password hashes are unchanged and still work.
+
+### Fixed
+- **`pnpm typecheck` now passes.** It failed on 4 errors in `apps/api/src/modules/health/ssl-checker.ts` that
+  predate this upgrade — an inline `tls.connect` options object carrying `family`, which `tls.ConnectionOptions`
+  does not declare (TypeScript blames the last overload, so the error claimed the argument had to be a `number`),
+  plus two indexed `split()` results under `noUncheckedIndexedAccess`. Both are type-level only: `family: 4` still
+  forces the A record, confirmed against a live TLS handshake. `apps/api/tsconfig.json` also covers `scripts` and
+  `prisma.config.ts` now, which found a `const` redeclaration in the SQLite import script.
+- **`scripts/migrate-sqlite-to-postgres.ts` did not load `.env`** and so could not find the target database. It now
+  loads it and fails with an instruction instead of a stack trace when `DATABASE_URL` is unset.
+- **Scheduled heartbeat deadlines across a DST spring-forward.** croner 11 follows standard cron here: a fixed-time
+  job whose time falls in the missing hour runs at the first valid instant after it, and `nextRun()` now reports
+  that instant instead of skipping to the following day. The two affected expectations in the schedule tests were
+  updated; the deadlines they report are the ones RackMap will actually fire on.
+- Prisma 7's `prisma.config.ts` loads `apps/api/.env` with override enabled, so an exported `DATABASE_URL` no longer
+  wins against the file the way it did on Prisma 6. Both `prisma db push` call sites now pass the URL explicitly with
+  `--url` instead: a test run started with only `TEST_DATABASE_URL` exported would otherwise have pushed the test
+  schema onto the production database named in `.env`.
+
+### Known limitations
+- `@hono/node-ws` 1.3.2 declares a peer dependency on `hono@^4` while shipping a correct `@hono/node-server@^2` peer,
+  so its Hono range is stale. Hono 5 works with it in the unit tests, in the live container, and over a real SSH
+  WebSocket upgrade (which has no unit coverage), and 1.3.2 is its newest release, so there is nothing to upgrade to
+  and the range is left alone.
+- `@tanstack/react-table` is declared in `apps/web` but never imported — no file in the workspace references it. It
+  was bumped rather than removed here, because deleting a dependency is a different decision from updating one; it is
+  worth removing on its own.
+- `@types/node` is held to major 24 (`^24.19.5`) to match the `node:24-alpine` runtime image. Majors 25 and 26 exist;
+  typing the app against a Node it does not run would let it compile against APIs it does not have.
+- pnpm 10 does not run dependency install scripts without approval, which is why `prisma generate` is an explicit
+  step in `apps/api/Dockerfile` rather than a side effect of `pnpm install`. This already applied to Prisma 6 and is
+  unchanged.
+
 ## [1.2.0] — 2026-11-02
 
 ### Added
