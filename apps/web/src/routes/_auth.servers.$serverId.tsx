@@ -47,6 +47,7 @@ import { CreateOsUserDialog, EditOsUserDialog, DeleteOsUserDialog } from "@/comp
 import { CronTab } from "@/components/cron/cron-tab";
 import { SystemdTab } from "@/components/systemd/systemd-tab";
 import { ServerPatchCard } from "@/components/patches/server-patch-card";
+import { ServerGpuCard } from "@/components/gpu/server-gpu-card";
 import { ServerDriftCard } from "@/components/drift/server-drift-card";
 import { ServerAccessCard } from "@/components/access-grants/server-access-card";
 import { GrantAccessDialog } from "@/components/access-grants/grant-dialog";
@@ -1134,6 +1135,9 @@ function OverviewTab({
 
       {/* Heartbeat monitors linked to this server */}
       <ServerHeartbeatsCard serverId={server.id} />
+
+      {/* Accelerators, read on demand with read-only vendor commands over SSH */}
+      <ServerGpuCard serverId={server.id} />
 
       {/* Pending package / security updates */}
       <ServerPatchCard serverId={server.id} />

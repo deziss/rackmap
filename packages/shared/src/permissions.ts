@@ -37,6 +37,7 @@ export const statement = {
   maintenance: ["manage"],
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create", "revoke"],
+  gpu: ["read", "manage", "delete"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -46,6 +47,7 @@ export const viewer = ac.newRole({
   server: ["read"],
   vault: ["status"],
   heartbeat: ["read"],
+  gpu: ["read"],
 });
 
 export const editor = ac.newRole({
@@ -58,6 +60,7 @@ export const editor = ac.newRole({
   runbook: ["read", "execute"],
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create"],
+  gpu: ["read", "manage"],
 });
 
 export const admin = ac.newRole({
@@ -92,6 +95,7 @@ export const admin = ac.newRole({
   maintenance: ["manage"],
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create", "revoke"],
+  gpu: ["read", "manage", "delete"],
 });
 
 export const roles = { admin, editor, viewer };

@@ -1,7 +1,9 @@
-import type { ServerMetricsDto, ProcInfo, GpuInfo, GpuProc, DiskInfo, NetInfo } from "@inv/shared";
+import type { ServerMetricsDto, ProcInfo, GpuInfo, GpuProc, DiskInfo, NetInfo, GpuReading } from "@inv/shared";
 import { env } from "../env.js";
 import { connectToServer, SshError } from "./ssh.service.js";
 import { formatStorageBytes } from "./discovery.service.js";
+import { buildGpuProbeScript } from "./gpu/vendor-script.js";
+import { parseGpuCollectOutput } from "./gpu/collect.service.js";
 
 // One combined command, section-delimited, to minimize round-trips.
 // Network is sampled twice ~1s apart so we can report bytes/sec server-side.
@@ -14,49 +16,42 @@ const METRICS_CMD = [
   'echo "===NET1==="', "cat /proc/net/dev | tail -n +3",
   "sleep 1",
   'echo "===NET2==="', "cat /proc/net/dev | tail -n +3",
-  // GPU: multi-vendor detection. Normalized output: VENDOR=<x> then CSV rows
-  // Format per row: index,name,utilPct,memUsedMiB,memTotalMiB,tempC
-  'echo "===GPU==="',
-  // Detect AMD sysfs availability (amdgpu kernel driver — no extra tools needed)
-  "_gpu_amd_sysfs=0",
-  "for _d in /sys/class/drm/card*/device; do [ -f \"$_d/gpu_busy_percent\" ] && _gpu_amd_sysfs=1 && break; done",
-  // Priority: NVIDIA > AMD sysfs > AMD ROCm > Intel xpu-smi > none
-  "if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then",
-  "  echo VENDOR=nvidia",
-  "  nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null",
-  'elif [ "$_gpu_amd_sysfs" = "1" ]; then',
-  "  echo VENDOR=amd_sysfs",
-  "  for _d in /sys/class/drm/card*/device; do",
-  '    [ -f "$_d/gpu_busy_percent" ] || continue',
-  '    _i=$(echo "$_d" | grep -oE "card[0-9]+" | tr -dc "0-9")',
-  '    _u=$(cat "$_d/gpu_busy_percent" 2>/dev/null || echo 0)',
-  '    _vu=$(cat "$_d/mem_info_vram_used" 2>/dev/null || echo 0)',
-  '    _vt=$(cat "$_d/mem_info_vram_total" 2>/dev/null || echo 0)',
-  '    _tf=$(find "$_d/hwmon" -name temp1_input 2>/dev/null | head -1)',
-  '    _t=$([ -n "$_tf" ] && echo $(( $(cat "$_tf" 2>/dev/null || echo 0) / 1000 )) || echo N/A)',
-  "    printf '%s,AMD GPU %s,%s,%d,%d,%s\\n' \"$_i\" \"$_i\" \"$_u\" \"$((_vu/1048576))\" \"$((_vt/1048576))\" \"$_t\"",
-  "  done",
-  "elif command -v rocm-smi >/dev/null 2>&1; then",
-  "  echo VENDOR=amd_rocm",
-  // rocm-smi CSV: Device,Temp(C),VRAM Total(B),VRAM Used(B),GPU use(%),...
-  "  rocm-smi --showid --showtemp --showmeminfo vram --showuse --csv 2>/dev/null | awk -F, 'NR>1&&NF>4{gsub(/ /,\"\"); printf \"%s,AMD GPU %s,%s,%d,%d,%s\\n\",$1,$1,$5,int($4/1048576),int($3/1048576),$2}'",
-  "elif command -v xpu-smi >/dev/null 2>&1; then",
-  "  echo VENDOR=intel_xpu",
-  // xpu-smi dump: one-shot stats for device 0, metric 0 = GPU_ACTIVE
-  "  xpu-smi dump -d 0 -m 0 2>/dev/null | awk -F, 'NR==2&&NF>2{printf \"0,Intel GPU 0,%s,N/A,N/A,N/A\\n\",$3}' || echo NO_GPU",
-  "else",
-  "  echo NO_GPU",
-  "fi",
-  'echo "===GPUPROC==="',
-  "if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then",
-  "  nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader,nounits 2>/dev/null || echo NO_GPU",
-  "else",
-  "  echo NO_GPU",
-  "fi",
+  // GPU: delegated to the multi-vendor read-only probe (services/gpu). The
+  // quick profile skips the cheap-but-slower extras (kernel-log XID scan, AMD
+  // sysfs walk) that the periodic sampler has time for, because this path runs
+  // inside the interactive metrics timeout. It emits its own section markers
+  // (===GPUCAP===, ===GPUNVML===, …) which parseGpuCollectOutput() consumes.
+  buildGpuProbeScript({ quick: true, budgetSeconds: gpuQuickBudgetSeconds() }),
   'echo "===END==="',
 ].join("\n");
 
+/**
+ * Wall-clock budget for the GPU probe inside the metrics round-trip. The
+ * non-GPU part of the script sleeps ~1s, and the caller aborts the whole exec at
+ * METRICS_SSH_TIMEOUT_MS + 2s, so the GPU block must finish well inside that.
+ */
+function gpuQuickBudgetSeconds(): number {
+  return Math.max(2, Math.min(8, Math.floor(env.METRICS_SSH_TIMEOUT_MS / 1000) - 3));
+}
+
 const PSEUDO_FS = new Set(["tmpfs", "devtmpfs", "udev", "overlay", "squashfs"]);
+
+/**
+ * The legacy summary view of a GPU reading. `GpuInfo` cannot express "unknown",
+ * so an unreadable field becomes 0 here exactly as it did before GPU detail
+ * existed; the honest value is in `ServerMetricsDto.gpuDetail`, which is what the
+ * GPU-aware UI renders.
+ */
+function toLegacyGpu(g: GpuReading): GpuInfo {
+  return {
+    index: g.index,
+    name: g.name || `GPU ${g.index}`,
+    utilPct: g.utilPct ?? 0,
+    memUsedMb: g.memUsedMb ?? 0,
+    memTotalMb: g.memTotalMb ?? 0,
+    tempC: g.tempC,
+  };
+}
 
 function sections(raw: string): Record<string, string[]> {
   const out: Record<string, string[]> = {};
@@ -146,42 +141,6 @@ function parseNet(s1: string[], s2: string[]): NetInfo[] {
   return net;
 }
 
-function parseGpus(lines: string[]): GpuInfo[] {
-  if (lines.some((l) => l.trim() === "NO_GPU")) return [];
-  const gpus: GpuInfo[] = [];
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const t = line.split(",").map((x) => x.trim());
-    if (t.length < 6) continue;
-    const index = Number(t[0]);
-    if (!Number.isFinite(index)) continue;
-    const tempC = Number(t[5]);
-    gpus.push({
-      index,
-      name: t[1]!,
-      utilPct: Number(t[2]) || 0,
-      memUsedMb: Number(t[3]) || 0,
-      memTotalMb: Number(t[4]) || 0,
-      tempC: Number.isFinite(tempC) ? tempC : null,
-    });
-  }
-  return gpus;
-}
-
-function parseGpuProcs(lines: string[]): GpuProc[] {
-  if (lines.some((l) => l.trim() === "NO_GPU")) return [];
-  const procs: GpuProc[] = [];
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const t = line.split(",").map((x) => x.trim());
-    if (t.length < 3) continue;
-    const pid = Number(t[0]);
-    if (!Number.isFinite(pid)) continue;
-    procs.push({ pid, name: t[1]!, memMb: Number(t[2]) || 0 });
-  }
-  return procs;
-}
-
 function parseMetrics(raw: string): Omit<ServerMetricsDto, "collectedAt"> {
   const s = sections(raw);
 
@@ -190,7 +149,17 @@ function parseMetrics(raw: string): Omit<ServerMetricsDto, "collectedAt"> {
 
   const memParts = (s.MEM?.[0] ?? "").trim().split(/\s+/);
 
-  const gpus = parseGpus(s.GPU ?? []);
+  // The GPU probe is a self-contained script with its own markers; hand it the
+  // transcript from its first marker onward and let the vendor parsers own it.
+  const gpuStart = raw.indexOf("===GPUCAP===");
+  const gpu = (gpuStart >= 0 ? parseGpuCollectOutput(raw.slice(gpuStart), { collectedAt: new Date().toISOString() }) : null) ?? {
+    gpus: [],
+    sources: [],
+    noGpuReason: "tool_error" as const,
+    notes: ["host returned no GPU section"],
+    collectedAt: new Date().toISOString(),
+  };
+  const gpus = gpu.gpus.map(toLegacyGpu);
 
   return {
     reachable: true,
@@ -206,8 +175,15 @@ function parseMetrics(raw: string): Omit<ServerMetricsDto, "collectedAt"> {
     disks: parseDisks(s.DISK ?? []),
     net: parseNet(s.NET1 ?? [], s.NET2 ?? []),
     gpus,
-    gpuProcs: parseGpuProcs(s.GPUPROC ?? []),
+    // Per-process owners, still attached to the GPU they belong to in
+    // gpuDetail; flattened here for the summary view that already existed.
+    // GpuProc.memMb cannot be null, so an unreported figure becomes 0 as before.
+    gpuProcs: gpu.gpus.flatMap((g) => g.processes.map((p) => ({ pid: p.pid, name: p.name, memMb: p.memMb ?? 0 }))),
     hasGpu: gpus.length > 0,
+    gpuDetail: gpu.gpus,
+    gpuSources: gpu.sources,
+    gpuNotes: gpu.notes,
+    gpuNoGpuReason: gpu.noGpuReason,
   };
 }
 

@@ -31,7 +31,13 @@ import { env } from "../env.js";
  * without any real network access.
  */
 
-export type OutboundRule = "slack" | "teams" | "discord" | "pagerduty" | "telegram" | "webhook";
+/**
+ * `metrics` is the generic policy used by the GPU/inference probes: same rules as
+ * a webhook (any host, https unless opted in, no metadata addresses), but a
+ * SEPARATE env switch set, so enabling inference polling on a private LAN does
+ * not silently widen what an alert webhook may reach.
+ */
+export type OutboundRule = "slack" | "teams" | "discord" | "pagerduty" | "telegram" | "webhook" | "metrics";
 
 export interface ResolvedAddress {
   address: string;
@@ -176,10 +182,34 @@ export function classifyAddress(address: string): AddressClass {
 
 let policyOverride: OutboundPolicy | null = null;
 let envPolicy: OutboundPolicy | null = null;
+let metricsPolicy: OutboundPolicy | null = null;
 
-/** The env-derived policy (ALERT_OUTBOUND_*), or the test override. */
-export function getOutboundPolicy(): OutboundPolicy {
+/**
+ * The env-derived policy, or the test override.
+ *
+ * Alert channels read ALERT_OUTBOUND_*; the `metrics` rule (GPU / inference
+ * endpoint probes) reads INFERENCE_OUTBOUND_* and defaults to allowing private
+ * addresses and plain http. That difference is deliberate and worth stating:
+ * vLLM and Ollama listen on plain http on a LAN address almost always, and the
+ * URL is typed in by the operator exactly like a server's IP, so requiring
+ * ALERT_OUTBOUND_ALLOW_PRIVATE would mean an operator could not monitor their
+ * GPU fleet without also widening what a webhook may reach. What is NOT relaxed
+ * for either rule: link-local/metadata/reserved addresses (always refused), DNS
+ * rebinding (the checked address is the pinned address), redirect following, and
+ * the response size cap.
+ */
+export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolicy {
   if (policyOverride) return policyOverride;
+  if (rule === "metrics") {
+    metricsPolicy ??= {
+      allowPrivate: env.INFERENCE_OUTBOUND_ALLOW_PRIVATE,
+      allowHttp: env.INFERENCE_OUTBOUND_ALLOW_HTTP,
+      allowlist: env.INFERENCE_OUTBOUND_ALLOWLIST.split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    };
+    return metricsPolicy;
+  }
   envPolicy ??= {
     allowPrivate: env.ALERT_OUTBOUND_ALLOW_PRIVATE,
     allowHttp: env.ALERT_OUTBOUND_ALLOW_HTTP,
@@ -227,14 +257,14 @@ function addressAllowlisted(address: string, policy: OutboundPolicy): boolean {
   return false;
 }
 
-function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean): void {
+function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {
   const cls = classifyAddress(address);
   if (cls === "blocked") {
     throw new OutboundBlockedError("Destination address is link-local, metadata, multicast or reserved and is always refused");
   }
   if (cls === "private" && !policy.allowPrivate && !hostIsAllowlisted && !addressAllowlisted(address, policy)) {
     throw new OutboundBlockedError(
-      "Destination resolves to a private or loopback address (set ALERT_OUTBOUND_ALLOW_PRIVATE or allowlist it)",
+      `Destination resolves to a private or loopback address (set ${envPrefix}_OUTBOUND_ALLOW_PRIVATE or allowlist it)`,
     );
   }
 }
@@ -264,7 +294,7 @@ export interface CheckedUrl {
  * literals — the address itself. Throws OutboundBlockedError with a message
  * that never echoes the URL.
  */
-export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: OutboundPolicy = getOutboundPolicy()): CheckedUrl {
+export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: OutboundPolicy = getOutboundPolicy(rule)): CheckedUrl {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -315,13 +345,14 @@ export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: Out
       fixed(TELEGRAM_HOSTS, "Telegram", url.pathname.startsWith("/bot"));
       break;
     case "webhook":
+    case "metrics":
       break;
   }
 
   if (!https && !policy.allowHttp && !allowlisted && !(net.isIP(host) && addressAllowlisted(host, policy))) {
-    throw new OutboundBlockedError("Webhook URLs must use https (set ALERT_OUTBOUND_ALLOW_HTTP or allowlist the host)");
+    throw new OutboundBlockedError(`URLs must use https (set ${rule === "metrics" ? "INFERENCE" : "ALERT"}_OUTBOUND_ALLOW_HTTP or allowlist the host)`);
   }
-  if (net.isIP(host)) assertAddressAllowed(host, policy, allowlisted);
+  if (net.isIP(host)) assertAddressAllowed(host, policy, allowlisted, rule === "metrics" ? "INFERENCE" : "ALERT");
   return { url, host, allowlisted };
 }
 
@@ -337,7 +368,7 @@ async function defaultLookup(hostname: string): Promise<ResolvedAddress[]> {
 export async function assertAllowedOutboundUrl(
   rawUrl: string,
   rule: OutboundRule,
-  policy: OutboundPolicy = getOutboundPolicy(),
+  policy: OutboundPolicy = getOutboundPolicy(rule),
 ): Promise<CheckedUrl & { pinned: ResolvedAddress }> {
   const checked = checkOutboundUrl(rawUrl, rule, policy);
   if (net.isIP(checked.host)) {
@@ -365,17 +396,20 @@ export async function assertAllowedOutboundUrl(
     clearTimeout(timer);
   }
   if (addresses.length === 0) throw new OutboundNetworkError("DNS lookup returned no addresses");
-  for (const a of addresses) assertAddressAllowed(a.address, policy, checked.allowlisted);
+  const prefix = rule === "metrics" ? "INFERENCE" : "ALERT";
+  for (const a of addresses) assertAddressAllowed(a.address, policy, checked.allowlisted, prefix);
   return { ...checked, pinned: addresses[0]! };
 }
 
-export interface PostJsonOptions {
+export interface OutboundRequestOptions {
   rule: OutboundRule;
   headers?: Record<string, string>;
   timeoutMs?: number;
   maxResponseBytes?: number;
   policy?: OutboundPolicy;
 }
+
+export interface PostJsonOptions extends OutboundRequestOptions {}
 
 export interface OutboundResponse {
   status: number;
@@ -385,12 +419,14 @@ export interface OutboundResponse {
 }
 
 /**
- * POST a JSON body to a policy-checked URL, pinned to the checked address.
- * Resolves with any HTTP status (the caller classifies it); rejects with
- * OutboundBlockedError (policy) or OutboundNetworkError (wire).
+ * Policy-checked, address-pinned HTTP request. `body` non-null sends a POST with
+ * a JSON content type; null sends a GET with no body. Resolves with any HTTP
+ * status (the caller classifies it); rejects with OutboundBlockedError (policy)
+ * or OutboundNetworkError (wire). Redirects are never followed — a 3xx comes
+ * back as a status for the caller to refuse.
  */
-export async function postJson(rawUrl: string, body: string, opts: PostJsonOptions): Promise<OutboundResponse> {
-  const policy = opts.policy ?? getOutboundPolicy();
+async function sendRequest(rawUrl: string, method: "GET" | "POST", body: string | null, opts: OutboundRequestOptions): Promise<OutboundResponse> {
+  const policy = opts.policy ?? getOutboundPolicy(opts.rule);
   const { url, host, pinned } = await assertAllowedOutboundUrl(rawUrl, opts.rule, policy);
   const timeoutMs = opts.timeoutMs ?? env.ALERT_OUTBOUND_TIMEOUT_MS;
   const maxBytes = opts.maxResponseBytes ?? 4096;
@@ -413,19 +449,20 @@ export async function postJson(rawUrl: string, body: string, opts: PostJsonOptio
       fn();
     };
 
+    const headers: Record<string, string | number> = { "user-agent": "RackMap/1.0", ...opts.headers };
+    if (body !== null) {
+      headers["content-type"] = "application/json";
+      headers["content-length"] = String(Buffer.byteLength(body));
+    }
+
     const req = transport.request(
       {
         protocol: url.protocol,
         hostname: host,
         port: url.port || (isHttps ? 443 : 80),
         path: `${url.pathname}${url.search}`,
-        method: "POST",
-        headers: {
-          "user-agent": "RackMap-Alerts/1.0",
-          ...opts.headers,
-          "content-type": "application/json",
-          "content-length": String(Buffer.byteLength(body)),
-        },
+        method,
+        headers,
         lookup,
         agent: false,
         ...(isHttps && !net.isIP(host) ? { servername: host } : {}),
@@ -435,11 +472,11 @@ export async function postJson(rawUrl: string, body: string, opts: PostJsonOptio
         let size = 0;
         const done = () =>
           finish(() => {
-            const headers: Record<string, string> = {};
+            const outHeaders: Record<string, string> = {};
             for (const [k, v] of Object.entries(res.headers)) {
-              if (v !== undefined) headers[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
+              if (v !== undefined) outHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
             }
-            resolve({ status: res.statusCode ?? 0, headers, body: Buffer.concat(chunks).toString("utf8") });
+            resolve({ status: res.statusCode ?? 0, headers: outHeaders, body: Buffer.concat(chunks).toString("utf8") });
           });
         res.on("data", (chunk: Buffer) => {
           if (size >= maxBytes) return;
@@ -468,6 +505,22 @@ export async function postJson(rawUrl: string, body: string, opts: PostJsonOptio
       // Never the message: it can carry the host, and for some errors the path.
       finish(() => reject(new OutboundNetworkError(`Request failed (${err.code ?? "network error"})`)));
     });
-    req.end(body);
+    req.end(body ?? undefined);
   });
+}
+
+/**
+ * POST a JSON body to a policy-checked URL, pinned to the checked address.
+ * Kept as its own entry point because alert channels depend on it.
+ */
+export async function postJson(rawUrl: string, body: string, opts: PostJsonOptions): Promise<OutboundResponse> {
+  return sendRequest(rawUrl, "POST", body, opts);
+}
+
+/**
+ * GET a policy-checked URL, pinned to the checked address. For read-only probes
+ * (GPU metrics endpoints). Same caps, same refusal of metadata addresses.
+ */
+export async function getBounded(rawUrl: string, opts: OutboundRequestOptions): Promise<OutboundResponse> {
+  return sendRequest(rawUrl, "GET", null, opts);
 }

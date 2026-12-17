@@ -158,11 +158,12 @@ model CloudProvider {
 }
 
 model GpuType {
-  id        Int      @id @default(autoincrement())
-  name      String   @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  servers   Server[]
+  id               Int                @id @default(autoincrement())
+  name             String             @unique
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  servers          Server[]
+  inferenceEndpoints InferenceEndpoint[]
 }
 
 model AllocatedTo {
@@ -277,6 +278,8 @@ model Server {
   snapshots          ServerSnapshot[]
   driftEvents        DriftEvent[]
   accessGrants       AccessGrant[]
+  gpuMetricSamples   GpuMetricSample[]
+  inferenceEndpoints InferenceEndpoint[]
 
   @@index([cloudProviderId])
   @@index([gpuTypeId])
@@ -985,4 +988,132 @@ model AccessGrant {
   @@index([status, expiresAt])
   @@index([serverId])
   @@map("access_grant")
+}
+
+// ─── GPU / AI-inference fleet (T1-1) ─────────────────────────────────────────
+
+/// One GPU reading, agentlessly collected over SSH, kept for a bounded window
+/// (GPU_SAMPLE_RETENTION_DAYS) so idle detection, right-sizing and the Grafana
+/// panels have a history. RackMap still keeps no general TSDB — this is exactly
+/// the one series the product's wedge needs, and it is pruned.
+///
+/// `gpuUuid` is the stable identity when the vendor reports one (NVML UUID,
+/// rocm UUID, serial); `uuidSource` records what was used so a renamed/reindexed
+/// device can be told apart from a replaced one.
+model GpuMetricSample {
+  id               BigInt  @id @default(autoincrement())
+  serverId         Int
+  server           Server  @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// Vendor index (GPU 0, 1, …). Part of the identity together with serverId.
+  gpuIndex         Int
+  gpuUuid          String?
+  /// "uuid" | "pci" | "serial" | "index" — how gpuUuid was derived.
+  uuidSource       String  @default("index")
+  gpuName          String
+  vendor           String  @default("unknown")
+  /// Collector that produced the row: dcgm | nvidia-smi | rocm-smi | amd-sysfs |
+  /// intel_gpu_top | xpu-smi.
+  source           String
+  utilPct          Float?
+  memUsedMb        Float?
+  memTotalMb       Float?
+  tempC            Float?
+  powerWatts       Float?
+  powerLimitWatts  Float?
+  /// Volatile uncorrectable / correctable ECC aggregates.
+  eccUncorrectable Int?
+  eccCorrectable   Int?
+  /// XID error codes seen since boot, newest last.
+  xidCodes         Json?
+  xidCount         Int?
+  /// NVLink links reporting state other than Up, and the total link count.
+  nvlinkDown       Int?
+  nvlinkTotal      Int?
+  performanceState String?
+  procCount        Int     @default(0)
+  collectedAt      DateTime @default(now())
+
+  @@index([serverId, collectedAt])
+  @@index([serverId, gpuIndex, collectedAt])
+  @@index([collectedAt])
+  @@map("gpu_metric_sample")
+}
+
+/// An OpenAI-compatible inference endpoint RackMap probes over HTTP: vLLM,
+/// Ollama, llama.cpp. Probes go through the shared outbound-HTTP policy
+/// (SSRF/loopback/timeout discipline), never a raw socket.
+model InferenceEndpoint {
+  id           Int      @id @default(autoincrement())
+  name         String
+  /// Base URL, e.g. http://192.0.2.20:8000 — scheme, host and port only.
+  url          String
+  metricsPath  String   @default("/metrics")
+  /// Set when the deployment serves /v1/models on a different origin.
+  modelsPath   String?  @map("models_path")
+  /// vllm | ollama | llama.cpp | unknown (probed at first contact).
+  backend      String   @default("unknown")
+  serverId     Int?
+  server       Server?  @relation(fields: [serverId], references: [id], onDelete: SetNull)
+  /// The GPUs this endpoint is expected to occupy — joins the inventory.
+  gpuTypeId    Int?
+  gpuType      GpuType? @relation(fields: [gpuTypeId], references: [id], onDelete: SetNull)
+  enabled      Boolean  @default(true)
+  /// Optional bearer token, AES-256-GCM like Service.authTokenEnc. Never returned.
+  authTokenEnc String?  @map("auth_token")
+  lastStatus    String   @default("unknown")
+  /// Policy/wire code only (OUTBOUND_BLOCKED, TIMEOUT…) — never a raw response.
+  lastErrorCode String?
+  lastProbeAt   DateTime?
+  lastLatencyMs Int?
+  lastMetrics   Json?
+  /// Counter snapshot from the previous successful probe, for tokens/sec deltas.
+  lastCounters  Json?
+  deletedAt     DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([serverId])
+  @@index([gpuTypeId])
+  @@index([deletedAt])
+  @@map("inference_endpoint")
+}
+
+/// Derived per-probe reading of the four series the roadmap names, kept so
+/// $/token and utilisation trends survive a restart. Pruned with GPU samples.
+model InferenceSample {
+  id                 Int       @id @default(autoincrement())
+  endpointId         Int
+  backend            String
+  probedAt           DateTime  @default(now())
+  queueDepth         Float?
+  kvCacheUtilPct     Float?
+  tokensPerSec       Float?
+  timeToFirstTokenMs Float?
+  runningRequests    Float?
+  waitingRequests    Float?
+  /// Cumulative token counters at sample time (for windowed $/token).
+  promptTokens       Float?
+  generatedTokens    Float?
+  modelCount         Int       @default(0)
+
+  @@index([endpointId, probedAt])
+  @@map("inference_sample")
+}
+
+/// Operator-entered $/GPU-hour. Empty by default on purpose: RackMap never
+/// phones home, so there is no bundled public price index — the operator
+/// records what they actually pay, from their own invoice.
+model GpuPrice {
+  id               Int      @id @default(autoincrement())
+  /// Matched case-insensitively against GpuType.name.
+  gpuTypeName      String   @unique
+  /// Informational; the maths is unitless.
+  currency         String   @default("USD")
+  pricePerGpuHour  Float
+  /// Free text for where the number came from ("AWS p5.48xlarge on-demand").
+  source           String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@map("gpu_price")
 }

@@ -16,6 +16,8 @@ import { startRunbookBackground, stopRunbookBackground } from "./services/runboo
 import { startPatchScheduler, stopPatchScheduler } from "./services/patch-scheduler.js";
 import { startDriftScheduler, stopDriftScheduler } from "./services/drift-scheduler.js";
 import { startAccessGrantSweeper, stopAccessGrantSweeper } from "./services/access-grant-sweeper.js";
+import { startGpuScheduler, stopGpuScheduler } from "./services/gpu/gpu-sampler.service.js";
+import { startInferenceScheduler, stopInferenceScheduler } from "./services/gpu/inference-scheduler.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
 import type { Server } from "node:http";
@@ -51,6 +53,8 @@ async function main() {
     startPatchScheduler();
     startDriftScheduler();
     startAccessGrantSweeper();
+    startGpuScheduler();
+    startInferenceScheduler();
   });
 
   injectWebSocket(server as unknown as Server);
@@ -71,6 +75,8 @@ async function main() {
     stopPatchScheduler();
     stopDriftScheduler();
     stopAccessGrantSweeper();
+    stopGpuScheduler();
+    stopInferenceScheduler();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
     (server as unknown as Server).close();
     await prisma.$disconnect().catch(() => {});

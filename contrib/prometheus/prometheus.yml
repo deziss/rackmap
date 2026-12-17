@@ -3,7 +3,13 @@
 # Two jobs:
 #   rackmap  scrapes RackMap's own exporter (/api/v1/metrics): fleet up/down,
 #            probe latency, TLS expiry, heartbeats, runbook runs, alert
-#            deliveries, patch status, open drift and active access grants.
+#            deliveries, patch status, open drift, active access grants, and the
+#            GPU / inference series (utilisation, ECC, XID, NVLink, queue depth,
+#            KV-cache use, tokens/sec, time-to-first-token).
+#
+# GPU samples are the one thing RackMap stores, so the scrape interval only sets
+# how finely *you* plot them; RackMap's own sampler (GPU_SAMPLE_INTERVAL_MS,
+# default 5 min) is what decides when a reading exists at all.
 #   node     discovers every server in RackMap (/api/v1/prometheus/sd) and
 #            scrapes node_exporter on it, so adding a server to RackMap is all
 #            it takes to start monitoring it.

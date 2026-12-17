@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { GpuNoGpuReasonSchema, GpuReading, GpuSourceSchema } from "./gpu.js";
+
+const GpuReadingArray = z.array(GpuReading);
 
 export const ProcInfo = z.object({
   pid: z.number().int(),
@@ -40,6 +43,17 @@ export const NetInfo = z.object({
 });
 export type NetInfo = z.infer<typeof NetInfo>;
 
+/**
+ * Live metrics for one host.
+ *
+ * `gpus` / `gpuProcs` are the long-standing summary shape and stay exactly as
+ * they were (the server detail modal renders them directly). `gpuDetail` is the
+ * full normalized reading set added by the GPU fleet feature — XIDs, ECC counts,
+ * NVLink state, power, performance state, per-process owners — where every field
+ * is nullable, because "no vendor tool reported this" and "reported zero" are
+ * different facts. `gpuSources` says which collectors answered so the UI can say
+ * "via DCGM" instead of implying completeness it does not have.
+ */
 export const ServerMetricsDto = z.object({
   reachable: z.literal(true),
   cpu: z.object({
@@ -59,6 +73,14 @@ export const ServerMetricsDto = z.object({
   gpus: z.array(GpuInfo),
   gpuProcs: z.array(GpuProc),
   hasGpu: z.boolean(),
+  /** Full per-GPU readings, present when the GPU probe ran (see gpu.ts). */
+  gpuDetail: z.lazy(() => GpuReadingArray).optional(),
+  /** Which collectors answered: dcgm, nvidia-smi, rocm-smi, … */
+  gpuSources: z.array(GpuSourceSchema).optional(),
+  /** Why GPUs are missing or partially collected; safe to display verbatim. */
+  gpuNotes: z.array(z.string()).optional(),
+  /** Machine-readable reason when gpuDetail is empty. */
+  gpuNoGpuReason: GpuNoGpuReasonSchema.nullable().optional(),
   collectedAt: z.string(),
 });
 export type ServerMetricsDto = z.infer<typeof ServerMetricsDto>;

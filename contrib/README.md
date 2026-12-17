@@ -128,10 +128,55 @@ so a scrape costs a handful of database round trips regardless of history size.
 | `rackmap_patch_reboot_required` | `server`, `server_id` | 1 = reboot pending |
 | `rackmap_drift_open_events` | `server`, `server_id`, `severity` | unacknowledged drift events |
 | `rackmap_access_grants_active` | — | active temporary access grants |
+| GPU and inference series | see below | collected over SSH / polled from inference endpoints |
 
 Status-labelled series are zero-filled for every known status, so a quiet day
 reads `0` instead of "no data". Series without a fixed label set (drift, patch)
 are absent when there is nothing to report — use `or vector(0)` in expressions.
+
+#### GPU series — the label contract
+
+GPU history is the one place RackMap *does* store samples, because "under 5% for
+six hours" and "what did this fleet cost last month" have no answer from a
+snapshot. Label names below are a public contract; a rename is a breaking change.
+
+Every per-GPU series carries the same identifying tuple, so one Grafana variable
+or one `vector()` join works across all of them:
+
+`server`, `server_id`, `gpu`, `gpu_name`, `gpu_type`, `vendor`, `source`, `uuid`
+
+`source` is a label on purpose — it separates "0% because it is idle" from "0%
+because that is the most the tool on that host could report" (`dcgm`,
+`nvidia-smi`, `rocm-smi`, `amd-sysfs`, `intel_gpu_top`, `xpu-smi`).
+
+| Series | Type | Notes |
+|---|---|---|
+| `rackmap_gpu_info` | gauge | always 1; the labels are the point |
+| `rackmap_gpu_sample_age_seconds` | gauge | rising value = the GPU probe stopped working on that host |
+| `rackmap_gpu_utilization_percent` | gauge | |
+| `rackmap_gpu_memory_used_megabytes`, `rackmap_gpu_memory_total_megabytes` | gauge | |
+| `rackmap_gpu_temperature_celsius` | gauge | |
+| `rackmap_gpu_power_watts`, `rackmap_gpu_power_limit_watts` | gauge | limit absent when the vendor does not report one |
+| `rackmap_gpu_processes` | gauge | compute processes; owner names are in the API/UI, deliberately not labels |
+| `rackmap_gpu_ecc_correctable_total`, `rackmap_gpu_ecc_uncorrectable_total` | counter | since boot |
+| `rackmap_gpu_xid_errors` | counter | one sample per `code` label, read from the host kernel log |
+| `rackmap_gpu_nvlink_links_down`, `rackmap_gpu_nvlink_links_total` | gauge | no NVLink at all ⇒ no samples |
+| `rackmap_gpu_idle` | gauge | 1 while sustained-idle; **withheld, not 0**, when RackMap cannot tell |
+| `rackmap_gpu_idle_run_hours` | gauge | length of the current quiet run |
+| `rackmap_gpu_price_per_gpu_hour` | gauge | `{gpu_type, currency}` — operator-entered only; RackMap ships no price index and never fetches one |
+
+Inference series, identifying labels `endpoint`, `endpoint_id`, `backend`,
+`server`, `gpu_type`:
+
+`rackmap_inference_endpoint_up`, `..._probe_age_seconds`, `..._latency_ms`,
+`rackmap_inference_queue_depth`, `..._kv_cache_utilization_percent`,
+`..._tokens_per_second`, `..._time_to_first_token_ms`,
+`..._running_requests`, `..._waiting_requests`, `..._models`,
+`rackmap_inference_tokens_total{type="prompt|generated"}`.
+
+**A value RackMap does not have is omitted, never emitted as 0.** For the
+inference series that distinction is the whole point: a queue depth of zero and a
+backend that has no queue metric say different things.
 
 ### Service discovery — `GET /api/v1/prometheus/sd`
 
@@ -173,5 +218,24 @@ exporter series join with RackMap's per-server series.
 **Dashboards → New → Import**, upload `grafana/rackmap-fleet.json`, and pick
 the Prometheus data source that scrapes RackMap. It covers servers up/down,
 probe latency, certificate expiry, heartbeats, runbook runs, alert deliveries,
-pending and security updates, reboots required, open drift by severity and
-active access grants. The **Environment** variable filters the server panels.
+pending and security updates, reboots required, open drift by severity, active
+access grants, and two GPU rows.
+
+| Variable | Filters |
+|---|---|
+| **Environment** | the server panels |
+| **GPU type** | the GPU row, by `GpuType` lookup name |
+| **GPU host** | GPU *and* inference panels, by inventoried hostname |
+| **Endpoint** | the inference panels |
+
+The **GPU fleet (agentless)** row shows utilisation, memory, temperature and
+power per GPU, plus idle count, idle spend, XID codes, uncorrectable ECC and
+down NVLink links, with tables for the idle set and for the inventory as RackMap
+can actually read it. The **Inference endpoints** row shows queue depth,
+KV-cache utilisation, tokens/sec and time-to-first-token per endpoint.
+
+Two behaviours are worth knowing before you alert on these panels: `rackmap_gpu_idle`
+is *absent* while RackMap cannot tell (no data, stale, or an under-covered window)
+rather than reporting "not idle", and `tokens_per_second` has no sample until an
+endpoint's *second* probe or after a backend restart, because a counter cannot be
+differenced across a reset. Both mean "we do not know", never "zero".
