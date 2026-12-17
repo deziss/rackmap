@@ -63,7 +63,7 @@ async function main() {
   const existing = await prisma.user.findUnique({ where: { email } });
   if (!existing) {
     const userId = generateId();
-    const accountId = generateId();
+    const accountRowId = generateId();
     const now = new Date();
     const hashedPw = await hashPassword(password);
 
@@ -73,9 +73,10 @@ async function main() {
       }),
       prisma.account.create({
         data: {
-          id: accountId,
+          id: accountRowId,
           userId,
-          accountId: email,
+          // Better Auth identifies a password credential by accountId === userId.
+          accountId: userId,
           providerId: "credential",
           password: hashedPw,
           createdAt: now,
@@ -102,7 +103,7 @@ async function main() {
       const hpw = await hashPassword(u.password);
       await prisma.$transaction([
         prisma.user.create({ data: { id: uid, name: u.name, email: u.email, emailVerified: true, role: u.role, createdAt: now, updatedAt: now } }),
-        prisma.account.create({ data: { id: generateId(), userId: uid, accountId: u.email, providerId: "credential", password: hpw, createdAt: now, updatedAt: now } }),
+        prisma.account.create({ data: { id: generateId(), userId: uid, accountId: uid, providerId: "credential", password: hpw, createdAt: now, updatedAt: now } }),
       ]);
       console.log(`Created ${u.role} user:`, u.email);
     } else {

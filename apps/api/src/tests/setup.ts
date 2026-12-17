@@ -57,7 +57,7 @@ async function seedTestUsers() {
       const hpw = await hashPassword(u.pw);
       await prisma.$transaction([
         prisma.user.create({ data: { id: uid, name: u.name, email: u.email, emailVerified: true, role: u.role, createdAt: now, updatedAt: now } }),
-        prisma.account.create({ data: { id: generateId(), userId: uid, accountId: u.email, providerId: "credential", password: hpw, createdAt: now, updatedAt: now } }),
+        prisma.account.create({ data: { id: generateId(), userId: uid, accountId: uid, providerId: "credential", password: hpw, createdAt: now, updatedAt: now } }),
       ]);
     } else {
       await prisma.user.updateMany({ where: { email: u.email }, data: { role: u.role } });

@@ -1,6 +1,6 @@
 import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
-import { APIError, createAuthMiddleware, getIp } from "better-auth/api";
+import { APIError, createAuthMiddleware, getIP } from "better-auth/api";
 import { admin, twoFactor } from "better-auth/plugins";
 import { prisma } from "./db.js";
 import { env } from "./env.js";
@@ -107,7 +107,7 @@ export const auth = betterAuth({
           ctx: {
             actorId: null,
             actorEmail: normalized,
-            ip: ctx.request ? getIp(ctx.request, ctx.context.options) : null,
+            ip: ctx.request ? getIP(ctx.request, ctx.context.options) : null,
           },
           category: "security",
           action: "security.rate_limited",
