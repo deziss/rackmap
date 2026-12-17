@@ -30,6 +30,7 @@ import {
   HeartPulse,
   PlayCircle,
   PackageCheck,
+  Cpu,
   GitCompareArrows,
   TimerReset,
 } from "lucide-react";
@@ -63,7 +64,8 @@ type NavPath =
   | "/runbooks"
   | "/patches"
   | "/drift"
-  | "/access-grants";
+  | "/access-grants"
+  | "/gpu";
 
 interface NavItem {
   to: NavPath;
@@ -99,6 +101,7 @@ const navSections: NavSection[] = [
       { to: "/heartbeats", label: "Heartbeats", icon: HeartPulse },
       { to: "/patches", label: "Patches", icon: PackageCheck, roles: ["admin", "editor"] },
       { to: "/drift", label: "Drift", icon: GitCompareArrows, roles: ["admin", "editor"] },
+      { to: "/gpu", label: "GPU Fleet", icon: Cpu },
       { to: "/access-grants", label: "Access Grants", icon: TimerReset, roles: ["admin", "editor"] },
     ],
   },
