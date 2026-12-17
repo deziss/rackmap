@@ -162,10 +162,31 @@ export const MaintenanceWindowCreateInput = z
   });
 export type MaintenanceWindowCreateInput = z.infer<typeof MaintenanceWindowCreateInput>;
 
+/**
+ * `WindowBase` with its `.default()`s stripped.
+ *
+ * They cannot simply be reused here: on a PATCH, an absent field means
+ * "unchanged", not "reset to the create-time default". Spreading WindowBase
+ * would turn `PATCH {enabled:false}` into a silent reset of the timezone to UTC
+ * and of every suppression flag to true, which is the opposite of what the
+ * caller asked for and nothing near it in the audit diff.
+ */
+const WindowPatchBase = {
+  name: z.string().min(1).max(120).optional(),
+  description: z.string().max(2000).nullish(),
+  timezone: TimeZone.optional(),
+  scope: MaintenanceScope.optional(),
+  targets: TargetList.optional(),
+  suppressAlerts: z.boolean().optional(),
+  suppressDependents: z.boolean().optional(),
+  showOnStatusPages: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+};
+
 /** Every field optional; the same cross-field rules apply to whatever is present. */
 export const MaintenanceWindowUpdateInput = z
   .object({
-    ...WindowBase,
+    ...WindowPatchBase,
     kind: MaintenanceWindowKind.optional(),
     recurrence: z.string().min(1).max(120).nullish(),
     durationMinutes: z.number().int().min(1).max(MAINTENANCE_MAX_DURATION_MINUTES).optional(),

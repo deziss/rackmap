@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ALERT_CHANNEL_TYPE_LABELS, ALERT_EVENT_LABELS, type AlertChannelDto } from "@inv/shared";
 import { toast } from "sonner";
-import { BellRing, Loader2, Pencil, Plus, RefreshCw, ScrollText, Send, Sparkles, Trash2 } from "lucide-react";
+import { BellRing, Loader2, Moon, Pencil, Plus, RefreshCw, ScrollText, Send, Sparkles, Trash2 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -18,6 +18,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { alertsKeys, deleteAlertChannel, fetchAlertChannels, testAlertChannel, updateAlertChannel } from "@/lib/alerts-api";
+import { QuietHoursDialog } from "@/components/maintenance/quiet-hours-dialog";
+import { describeQuietHours } from "@/components/maintenance/maintenance-shared";
 import { AlertChannelDialog } from "./alert-channel-dialog";
 import { AlertDeliveryLog } from "./alert-delivery-log";
 import { ChannelTypeIcon, HealthBadge } from "./channel-type-icon";
@@ -31,6 +33,7 @@ export function AlertChannelsSection() {
   const [editing, setEditing] = useState<AlertChannelDto | null>(null);
   const [logChannel, setLogChannel] = useState<AlertChannelDto | null>(null);
   const [deleting, setDeleting] = useState<AlertChannelDto | null>(null);
+  const [quietFor, setQuietFor] = useState<AlertChannelDto | null>(null);
   const [testingId, setTestingId] = useState<number | null>(null);
 
   const invalidate = () => qc.invalidateQueries({ queryKey: alertsKeys.all });
@@ -171,6 +174,11 @@ export function AlertChannelsSection() {
                               needs Pro
                             </Badge>
                           )}
+                          {describeQuietHours(ch.quietHours, ch.quietTimezone) && (
+                            <Badge variant="outline" className="text-[9px] px-1.5 py-0" title={describeQuietHours(ch.quietHours, ch.quietTimezone) ?? ""}>
+                              <Moon className="h-2.5 w-2.5 mr-0.5" /> quiet hours
+                            </Badge>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -211,6 +219,15 @@ export function AlertChannelsSection() {
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7"
+                        title={describeQuietHours(ch.quietHours, ch.quietTimezone) ? `Quiet hours: ${describeQuietHours(ch.quietHours, ch.quietTimezone)}` : "Quiet hours: always live"}
+                        onClick={() => setQuietFor(ch)}
+                      >
+                        <Moon className="h-3.5 w-3.5" />
+                      </Button>
                       <Button size="icon" variant="ghost" className="h-7 w-7" title="Delivery log" onClick={() => setLogChannel(ch)}>
                         <ScrollText className="h-3.5 w-3.5" />
                       </Button>
@@ -242,6 +259,7 @@ export function AlertChannelsSection() {
         onSaved={invalidate}
       />
       <AlertDeliveryLog channel={logChannel} open={!!logChannel} onOpenChange={(o) => !o && setLogChannel(null)} />
+      <QuietHoursDialog open={!!quietFor} onOpenChange={(o) => !o && setQuietFor(null)} channel={quietFor} />
 
       <AlertDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>

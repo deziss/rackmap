@@ -32,6 +32,9 @@ import {
   PackageCheck,
   GitCompareArrows,
   TimerReset,
+  Wrench,
+  PhoneCall,
+  MonitorDot,
 } from "lucide-react";
 
 interface User {
@@ -63,13 +66,22 @@ type NavPath =
   | "/runbooks"
   | "/patches"
   | "/drift"
-  | "/access-grants";
+  | "/access-grants"
+  | "/maintenance"
+  | "/escalation"
+  | "/status-pages";
 
 interface NavItem {
   to: NavPath;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   roles?: string[];
+  /**
+   * Capability statement from `/me`, e.g. "maintenanceWindow.read". Role lists
+   * go stale when a permission is granted to a custom role; the statement is
+   * what the API will actually enforce, so gating the entry on it cannot lie.
+   */
+  permission?: string;
 }
 
 interface NavSection {
@@ -100,6 +112,14 @@ const navSections: NavSection[] = [
       { to: "/patches", label: "Patches", icon: PackageCheck, roles: ["admin", "editor"] },
       { to: "/drift", label: "Drift", icon: GitCompareArrows, roles: ["admin", "editor"] },
       { to: "/access-grants", label: "Access Grants", icon: TimerReset, roles: ["admin", "editor"] },
+    ],
+  },
+  {
+    title: "Alerting",
+    items: [
+      { to: "/maintenance", label: "Maintenance", icon: Wrench, permission: "maintenanceWindow.read" },
+      { to: "/escalation", label: "Escalation", icon: PhoneCall, permission: "escalationPolicy.read" },
+      { to: "/status-pages", label: "Status Pages", icon: MonitorDot, permission: "statusPage.read" },
     ],
   },
   {
@@ -189,6 +209,7 @@ export function Sidebar({ user }: SidebarProps) {
             .filter((item) => !item.roles || item.roles.includes(role))
             .filter((item) => {
               if (item.to === "/ssh" && me && !me.features.sshEnabled) return false;
+              if (item.permission && me && !me.can?.[item.permission]) return false;
               return true;
             });
 
