@@ -360,6 +360,8 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 <summary><b>Monitoring & observability</b></summary>
 
 - **Live status monitoring** — TCP probe on a configurable interval, with alerts to every configured channel. History is sampled (a row per status change, otherwise one per 15 minutes) and capped, and admins can review and clean it under **Settings → Maintenance**
+- **Maintenance windows & escalation** — one-off or recurring (cron-expressed, per-window timezone) windows scoped to a server, a tag or the whole fleet. A window mutes **alert delivery only**: probes keep running and downtime keeps being stored, labelled *maintenance* rather than an outage. Dependent suppression silences a down host's services, person→person→channel escalation chains stop the moment somebody acknowledges, and each channel can have its own quiet hours. Nothing on the target host changes
+- **Public status pages** — branded uptime page per selection of services: uptime percentage, per-service daily history, SSL expiry and maintenance banners, built purely from data already collected. Public or token-protected (a token page answers 404 to anyone without the token) and it never exposes a hostname, IP or anything about an unlisted component, so `https://your-instance/status/slug` is safe to hand to customers
 - **Agentless live metrics** — CPU load, memory, disk, network I/O, and per-process tables, collected via a single SSH exec
 - **Multi-vendor GPU metrics** — NVIDIA (`nvidia-smi`, plus `dcgmi` when a host engine already runs), AMD ROCm (`rocm-smi`, `amd-smi`) and sysfs (`amdgpu`), and Intel (`intel_gpu_top`, `xpu-smi`) — including XID errors, ECC counts and NVLink state
 - **Forensic logs & storage footprint** — query `journalctl`, syslog, `auth.log`, and kernel `dmesg` with live `/var/log` size and journal disk usage badges, evidence search, auto-refresh (5s / 10s / 30s / 60s / manual), and `.log` export
@@ -549,6 +551,11 @@ root `.env` is ignored. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md#2-how-
 | `STATUS_RETENTION_DAYS` | `30` | Days of probe history to keep |
 | `STATUS_SAMPLE_INTERVAL_MS` | `900000` | Store a probe result only on a status change or once per interval (`0` = every probe) |
 | `STATUS_MAX_ROWS` | `10000` | Cap on stored probe history across all servers; the oldest rows beyond it are pruned (`0` = no cap). Admins can also clean it under **Settings → Maintenance** |
+| `MAINTENANCE_SWEEP_INTERVAL_MS` | `30000` | How often occurrences are materialised, banners opened/closed and escalation runs advanced (`MAINTENANCE_SWEEP_ENABLED=false` disables the loop) |
+| `MAINTENANCE_MAX_WINDOW_SPAN_DAYS` | `31` | Longest window the API accepts — a window lasting over a month is a forgotten outage, not a plan |
+| `MAINTENANCE_RENOTIFY_ON_CLOSE` | `true` | Re-arm incidents suppressed by a window when it closes, so anything still down alerts |
+| `STATUS_PAGE_CACHE_SECONDS` | `30` | Cache lifetime for a public status-page payload (`0` disables it) |
+| `STATUS_PAGE_RATE_LIMIT_MAX` | `120` | Anonymous status-page requests per peer per minute |
 
 ### Backups
 
@@ -803,6 +810,10 @@ by the API; the UI hides what you cannot do.
 | Vault: unlock for your session | ✓ | ✓ | — |
 | Vault: initialise, global unlock, change passphrase | ✓ | — | — |
 | Settings → Maintenance (status history) | ✓ | — | — |
+| Maintenance windows, escalation policies, status pages: view | ✓ | ✓ | ✓ |
+| Acknowledge an alert or stop an escalation chain | ✓ | ✓ | — |
+| Maintenance windows & escalation policies: create, edit, delete | ✓ | — | — |
+| Status pages: create, edit, delete, reveal / rotate token | ✓ | — | — |
 | Users, license, checkout, audit log | ✓ | — | — |
 | Approve access requests | ✓ | — | — |
 
@@ -996,6 +1007,37 @@ GET|PATCH|DELETE    /api/v1/gpu/endpoints/:id
 POST   /api/v1/gpu/endpoints/:id/probe   Probe now (a policy refusal is a 200, not a 500)
 GET|PUT             /api/v1/gpu/prices                  Operator-entered $/GPU-hour (empty by default)
 DELETE /api/v1/gpu/prices/:id
+# Maintenance windows & escalation
+GET    /api/v1/maintenance-windows                   List (read)
+GET    /api/v1/maintenance-windows/active            Live windows incl. coversEverything
+GET    /api/v1/maintenance-windows/:id               Detail with targets + occurrences
+GET    /api/v1/maintenance-windows/:id/occurrences   Materialised occurrences
+POST   /api/v1/maintenance-windows                   Create (create; audited, 409 on overlap unless ?force)
+PATCH  /api/v1/maintenance-windows/:id               Update (update; audited; partial)
+DELETE /api/v1/maintenance-windows/:id               Delete (delete; audited)
+POST   /api/v1/maintenance-windows/ack               Acknowledge an alert or escalation step
+GET    /api/v1/maintenance-windows/acks/list         Acknowledgements
+GET    /api/v1/servers/:id/maintenance               Per-host maintenance state (badges)
+GET    /api/v1/services/:id/maintenance              Per-service state incl. dependent suppression
+GET    /api/v1/escalation-policies[/:id]             List / detail with steps
+POST   /api/v1/escalation-policies                   Create (create; audited)
+PATCH  /api/v1/escalation-policies/:id               Update steps / targets (update; audited)
+DELETE /api/v1/escalation-policies/:id               Delete (delete; audited)
+GET    /api/v1/escalation-runs[/:id]                 Open and past runs with steps
+POST   /api/v1/escalation-runs/:id/ack               Acknowledge — stops the chain (audited)
+POST   /api/v1/escalation-runs/:id/cancel            Cancel (audited)
+
+# Status pages (authenticated admin UI)
+GET    /api/v1/status-pages[/:id]                    List / detail
+POST   /api/v1/status-pages                          Create (statusPage; audited)
+PATCH  /api/v1/status-pages/:id                      Update (statusPage; audited)
+DELETE /api/v1/status-pages/:id                      Delete (statusPage; audited)
+POST   /api/v1/status-pages/:id/{rotate-token,reveal-token}   Token handling, always audited
+GET    /api/v1/status-pages/:id/view                 Authenticated preview of the public payload
+
+# Public status pages (anonymous, rate limited; token pages 404 without the token)
+GET    /api/v1/public/status/:slug                   Uptime, history, SSL, maintenance banners
+GET    /api/v1/public/status/:slug/history           History buckets only
 
 # Prometheus (session or API key; viewer is enough)
 GET    /api/v1/metrics                                Exporter

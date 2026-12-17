@@ -74,6 +74,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Not gated on the host, deliberately: `nvidia-smi -am/-pm/-rac/-lgc/-pl/-c`, `--reset*`, `--clear-*`,
     `dcgmi health/action/diag`, every `DCGM_FI_PROF_*` field (profiling mode must be enabled on the host),
     `rocm-smi --set*`/`amd-smi set`, `intel_gpu_top`'s streaming mode, and AMD's debugfs RAS counters (root-only).
+- **Maintenance windows with suppression (T1-3).** One-off or recurring windows (croner schedules in a per-window IANA
+  time zone) scoped to individual servers, a tag, or the whole fleet. New models: `MaintenanceWindow`,
+  `MaintenanceOccurrence` (+ target rows), `MaintenanceAck`, `EscalationPolicy`, `EscalationStep` and
+  `EscalationStepDelivery`, and `StatusPage` with `StatusPageComponent`; `StatusCheck` gains `windowId` and
+  `suppressedBy`.
+  - **A window suppresses alert *delivery*, never the data.** Probes keep running, downtime keeps being written, and the
+    row is labelled `maintenance` (or `dependent_host`) instead of being silently dropped, so status history tells the
+    truth: "down for 40 minutes, expected, window `core-switch-reboot`, ended 03:00". Suppressed deliveries are kept as
+    `AlertDelivery.status = "suppressed"` with a reason naming the window and when it ends.
+  - **Dependent suppression.** When a host is down, the services on it stop alerting too — the host is the incident. A
+    covered host silences its dependents only while it is actually down, and each window can opt out
+    (`suppressDependents: false`).
+  - **Escalation chains with acknowledgement.** Person → person → channel, each step with its own delay, driven by the
+    existing outbox dispatcher rather than a parallel delivery path. An acknowledgement stops the chain and is audited,
+    as is every window and policy change. Re-arming happens when a window *closes*: incidents it suppressed are reset
+    so anything still down alerts again (`MAINTENANCE_RENOTIFY_ON_CLOSE`).
+  - **An edit to a live window takes effect immediately.** Past occurrences are frozen when they are created — which is
+    what makes last week's history trustworthy — but the occurrence running *right now* follows the window, so
+    shortening a live window shortens the badge, the status-page banner and the suppression in the same request, and
+    un-listing a host from a live window stops suppressing that host. Occurrences somebody has acknowledged are never
+    rewritten away by an edit.
+  - **Per-channel quiet hours** with their own time zone. Quiet hours *defer* an outbox row to the next awake instant
+    instead of dropping it, and `ALERT_MAX_EVENT_AGE_MS` still bounds the wait. The `30 2 * * *` spring-forward
+    behaviour inherited from croner 11 is documented and tested.
+  - **Maintenance Windows**, **Escalation**, and **Status pages** pages in the sidebar (deliberately *not* called
+    just "Maintenance": **Settings → Maintenance** already exists and prunes probe history, which is unrelated), "under maintenance" badges on servers and
+    services, an app-wide banner while a fleet window is live, and acknowledge buttons. New permission
+    `maintenanceWindow` (`read|create|update|delete|acknowledge`) — deliberately named so it does not collide with the
+    pre-existing `maintenance.manage`, which prunes probe-history storage and is unrelated.
+- **Public status pages (T1-4).** Branded pages built entirely from the probes, services and heartbeats RackMap already
+  collects — no new collection, pure re-exposure at `GET /api/v1/public/status/:slug`, rendered at `/status/<slug>`
+  outside the login wall. Uptime percentage, per-service daily history, SSL expiry, and maintenance banners that follow
+  the windows above, so planned work shows as maintenance rather than an outage. Pages are `public` or `token`
+  protected: a token page answers **404** with the identical body used for "no such page" unless the exact
+  `X-Status-Page-Token` is supplied. The projection is a hand-written DTO list, not a spread of any database row — it
+  carries no hostnames, IPs, ids, credentials or anything about components that are not on the page.
+- New settings: `MAINTENANCE_SWEEP_ENABLED`, `MAINTENANCE_SWEEP_INTERVAL_MS`, `MAINTENANCE_OCCURRENCE_HORIZON_HOURS`,
+  `MAINTENANCE_MAX_WINDOW_SPAN_DAYS`, `MAINTENANCE_RENOTIFY_ON_CLOSE`, `STATUS_PAGE_CACHE_SECONDS`,
+  `STATUS_PAGE_RATE_LIMIT_MAX`. Alert channels gain `quietHours` / `quietTimezone`; a new `escalation` alert event type
+  is exempt from window suppression because it is a chain someone wrote on purpose.
+
+### Changed
+- **`STATUS_PAGE_HISTORY_BUCKETS` was never shipped and is gone.** The history bar is one bucket per calendar day with
+  the page's own `historyDays` as its length; a partial-day bucket at the left edge made the first bar look healthier
+  than the day was, and an axis that moves with a knob is not an axis.
 
 ### Changed
 - **Every dependency updated to its latest release.** The API and web apps, the shared package and the toolchain were

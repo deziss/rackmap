@@ -13,6 +13,7 @@ import {
   AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useMaintenanceFor } from "@/components/maintenance/maintenance-shared";
 import { toast } from "sonner";
 import {
   RefreshCw,
@@ -397,6 +398,7 @@ function ServicesPage() {
                         {svc.serviceName}
                       </button>
                       {svc.version && <span className="ml-2 text-xs text-muted-foreground bg-secondary px-1.5 py-0.5 rounded">v{svc.version}</span>}
+                      <ServiceMaintenanceTag serviceId={svc.id} />
                     </td>
                     <td className="px-3 py-2 text-muted-foreground whitespace-nowrap">
                       {svc.project || "—"}
@@ -511,5 +513,22 @@ function ServicesPage() {
 
       <ServiceDetailModal serviceId={detailServiceId} onClose={() => setDetailServiceId(null)} />
     </div>
+  );
+}
+
+/**
+ * One shared query backs every row (see useMaintenanceFor), so this is a map
+ * lookup per row rather than a request per row.
+ */
+function ServiceMaintenanceTag({ serviceId }: { serviceId: number }) {
+  const m = useMaintenanceFor("service", serviceId);
+  if (!m.underMaintenance) return null;
+  return (
+    <span
+      className="ml-2 text-[10px] text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded px-1 py-0.5 whitespace-nowrap"
+      title={m.windowName ? `${m.windowName} — alerts suppressed` : "Alerts suppressed"}
+    >
+      maintenance
+    </span>
   );
 }

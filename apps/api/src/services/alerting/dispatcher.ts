@@ -8,6 +8,8 @@ import { formatterFor } from "./formatters/index.js";
 import { sanitizeError } from "./formatters/common.js";
 import { getLicensedChannelIds, isLicensed, UNLICENSED_REASON } from "./license.js";
 import { policyForChannel, publicBaseUrl, sendFormatted, toFormatChannel, toFormatEvent } from "./send.js";
+import { applyQuietHours } from "../maintenance/store.js";
+import { parseQuietHours } from "../maintenance/quiet-hours.js";
 
 /**
  * Alert outbox dispatcher: sends AlertDelivery rows, from any replica.
@@ -191,6 +193,21 @@ async function deliverClaimed(
     if (!isLicensed(licensed, d.channelId)) {
       await finalize({ status: "suppressed", lastError: UNLICENSED_REASON });
       return "suppressed";
+    }
+
+    // Per-channel quiet hours (T1-3) DEFER the row instead of dropping it, and
+    // are re-read here rather than at emit time so an edit to the schedule takes
+    // effect on the next attempt. The existing ALERT_MAX_EVENT_AGE_MS check above
+    // bounds how long "deferred" can mean: a quiet channel cannot sit on an alert
+    // for a week.
+    const quiet = applyQuietHours(parseQuietHours(d.channel.quietHours), d.channel.quietTimezone, now);
+    if (!quiet.send) {
+      await finalize({
+        status: d.attempts > 0 ? "retrying" : "pending",
+        nextAttemptAt: quiet.nextAttemptAt,
+        lastError: quiet.reason,
+      });
+      return "deferred";
     }
 
     const formatter = formatterFor(d.channel.type);

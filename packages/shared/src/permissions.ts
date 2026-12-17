@@ -35,6 +35,14 @@ export const statement = {
   heartbeat: ["read", "create", "update", "delete"],
   runbook: ["read", "create", "update", "delete", "execute", "approve"],
   maintenance: ["manage"],
+  /**
+   * Maintenance WINDOWS (alert suppression + acknowledgement). Deliberately not
+   * called "maintenance": the existing `maintenance.manage` covers probe-history
+   * STORAGE maintenance (/status-history/prune) and means something else.
+   */
+  maintenanceWindow: ["read", "create", "update", "delete", "acknowledge"],
+  escalationPolicy: ["read", "create", "update", "delete"],
+  statusPage: ["read", "create", "update", "delete"],
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create", "revoke"],
   gpu: ["read", "manage", "delete"],
@@ -48,6 +56,10 @@ export const viewer = ac.newRole({
   vault: ["status"],
   heartbeat: ["read"],
   gpu: ["read"],
+  // Windows and status pages are read-only situational awareness, like heartbeats.
+  maintenanceWindow: ["read"],
+  escalationPolicy: ["read"],
+  statusPage: ["read"],
 });
 
 export const editor = ac.newRole({
@@ -61,6 +73,9 @@ export const editor = ac.newRole({
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create"],
   gpu: ["read", "manage"],
+  maintenanceWindow: ["read", "acknowledge"],
+  escalationPolicy: ["read"],
+  statusPage: ["read"],
 });
 
 export const admin = ac.newRole({
@@ -93,6 +108,9 @@ export const admin = ac.newRole({
   heartbeat: ["read", "create", "update", "delete"],
   runbook: ["read", "create", "update", "delete", "execute", "approve"],
   maintenance: ["manage"],
+  maintenanceWindow: ["read", "create", "update", "delete", "acknowledge"],
+  escalationPolicy: ["read", "create", "update", "delete"],
+  statusPage: ["read", "create", "update", "delete"],
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create", "revoke"],
   gpu: ["read", "manage", "delete"],

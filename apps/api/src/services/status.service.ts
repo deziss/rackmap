@@ -3,8 +3,16 @@ import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { tcpProbe } from "../lib/tcp-check.js";
 import { notifyFlip } from "./notify.service.js";
+import { decideServerSuppression, loadCoverage } from "./maintenance/store.js";
 
-/** Check a single server and persist result. Returns the probe result. */
+/**
+ * Check a single server and persist result. Returns the probe result.
+ *
+ * A maintenance window changes what we SHOUT, never what we RECORD: the probe
+ * still runs, the row is still written, and it carries `windowId` +
+ * `suppressedBy:"maintenance"` so status history shows labelled maintenance
+ * downtime rather than an outage or, worse, a gap.
+ */
 export async function runCheck(serverId: number) {
   const server = await prisma.server.findUnique({
     where: { id: serverId, deletedAt: null },
@@ -14,12 +22,13 @@ export async function runCheck(serverId: number) {
 
   const result = await tcpProbe(server.ip, server.sshPort, env.PING_TIMEOUT_MS);
   const now = new Date();
+  const suppression = decideServerSuppression(await loadCoverage(now), serverId, now);
 
   const isUp = result.status === "up";
   const prevStatus = server.lastStatus;
   const newStreak = isUp ? 0 : server.downStreak + 1;
 
-  const record = shouldRecordCheck(serverId, prevStatus, result.status, now.getTime());
+  const record = shouldRecordProbe(`server:${serverId}`, prevStatus, result.status, now.getTime());
   await prisma.$transaction([
     prisma.server.update({
       where: { id: serverId },
@@ -28,7 +37,10 @@ export async function runCheck(serverId: number) {
         lastCheckedAt: now,
         lastLatencyMs: result.latencyMs,
         downStreak: newStreak,
-        notifiedDown: isUp ? false : server.notifiedDown,
+        // Suppressing keeps notifiedDown FALSE, which is what holds the alert
+        // back (confirmedDown requires it). The maintenance sweeper clears it
+        // when the window closes so a host still down then alerts normally.
+        notifiedDown: isUp ? false : suppression.suppressed ? false : server.notifiedDown,
       },
     }),
     ...(record
@@ -40,15 +52,18 @@ export async function runCheck(serverId: number) {
               latencyMs: result.latencyMs,
               errorCode: result.errorCode,
               checkedAt: now,
+              ...(suppression.suppressed
+                ? { windowId: suppression.windowId, suppressedBy: suppression.suppressedBy }
+                : {}),
             },
           }),
         ]
       : []),
   ]);
-  if (record) lastRecordedAt.set(serverId, now.getTime());
+  if (record) markProbeRecorded(`server:${serverId}`, now.getTime());
 
   const flipped = prevStatus !== "unknown" && prevStatus !== result.status;
-  const confirmedDown = !isUp && newStreak >= env.STATUS_FLIP_THRESHOLD && !server.notifiedDown;
+  const confirmedDown = !isUp && newStreak >= env.STATUS_FLIP_THRESHOLD && !server.notifiedDown && !suppression.suppressed;
   const recovered = isUp && prevStatus === "down";
 
   if (confirmedDown) {
@@ -77,13 +92,29 @@ export async function runAll() {
  * sampled instead of stored one-for-one. In-process on purpose: the scheduler
  * runs on one replica at a time, and after a restart the first probe simply
  * writes a fresh row.
+ *
+ * Keys are namespaced ("server:7", "service:7") because server and service ids
+ * are independent sequences that would otherwise collide in the map.
  */
-const lastRecordedAt = new Map<number, number>();
+const lastRecordedAt = new Map<string, number>();
 
 /**
- * Record a probe when the status changed, when this server has no row yet in
+ * Record a probe when the status changed, when this resource has no row yet in
  * this process, or when the sample interval has passed since its last row.
  */
+export function shouldRecordProbe(
+  key: string,
+  prevStatus: string,
+  nextStatus: string,
+  nowMs: number,
+  intervalMs: number = env.STATUS_SAMPLE_INTERVAL_MS,
+): boolean {
+  if (intervalMs <= 0 || prevStatus !== nextStatus) return true;
+  const last = lastRecordedAt.get(key);
+  return last === undefined || nowMs - last >= intervalMs;
+}
+
+/** The server-shaped form used by the scheduler and the history tests. */
 export function shouldRecordCheck(
   serverId: number,
   prevStatus: string,
@@ -91,9 +122,12 @@ export function shouldRecordCheck(
   nowMs: number,
   intervalMs: number = env.STATUS_SAMPLE_INTERVAL_MS,
 ): boolean {
-  if (intervalMs <= 0 || prevStatus !== nextStatus) return true;
-  const last = lastRecordedAt.get(serverId);
-  return last === undefined || nowMs - last >= intervalMs;
+  return shouldRecordProbe(`server:${serverId}`, prevStatus, nextStatus, nowMs, intervalMs);
+}
+
+/** Callers that write a row must stamp the sampler, or sampling never engages. */
+export function markProbeRecorded(key: string, nowMs: number = Date.now()): void {
+  lastRecordedAt.set(key, nowMs);
 }
 
 /** Test hook: forget the sampling state. */

@@ -30,6 +30,7 @@ import {
   type OutboundRule,
 } from "../lib/outbound-http.js";
 import { openChannelSecret, sealChannelSecret, secretHintFor } from "./alerting/channel-secret.js";
+import { parseQuietHours } from "./maintenance/quiet-hours.js";
 import { hasScopeFilters, matchesFilters, parseFilters, resolveEventScope } from "./alerting/filters.js";
 import { formatterFor } from "./alerting/formatters/index.js";
 import { parseWebhookTemplate } from "./alerting/formatters/webhook.js";
@@ -115,6 +116,8 @@ export function toChannelDto(row: AlertChannel, licensed: LicensedChannels): Ale
     headerNames: Object.keys(secret.headers ?? {}),
     events: row.events as AlertEventType[],
     filters: parseFilters(row.filters),
+    quietHours: parseQuietHours(row.quietHours),
+    quietTimezone: row.quietTimezone,
     health: channelHealth(row),
     licensed: licensedForDisplay(row, licensed),
     createdAt: row.createdAt.toISOString(),
@@ -315,6 +318,32 @@ export async function updateChannel(
       ...("filters" in i ? { filters: filtersJson(i.filters) } : {}),
       ...(config !== undefined ? { config: nextConfig as Prisma.InputJsonValue } : {}),
       ...(secretChanged ? { secretEnc: sealChannelSecret(secret), secretHint: secretHintFor(type, secret) } : {}),
+    },
+  });
+  return { before, after: toChannelDto(row, await getLicensedChannelIds()) };
+}
+
+/**
+ * Per-channel quiet hours (T1-3), on its own route so an env-managed channel can
+ * have them too: `managedBy: "env"` gates the *credential* fields of the normal
+ * update, and delivery etiquette is not one of them.
+ *
+ * `quietHours: null` clears them, after which the channel is always live. The
+ * dispatcher re-reads this when it claims a row, so a change takes effect on the
+ * delivery's next attempt rather than needing a restart.
+ */
+export async function updateChannelQuietHours(
+  id: number,
+  input: { quietHours: { start: string; end: string; days?: number[] }[] | null; quietTimezone: string },
+): Promise<{ before: AlertChannelDto; after: AlertChannelDto }> {
+  const existing = await loadChannel(id);
+  const licensedBefore = await getLicensedChannelIds();
+  const before = toChannelDto(existing, licensedBefore);
+  const row = await prisma.alertChannel.update({
+    where: { id },
+    data: {
+      quietHours: input.quietHours ? (input.quietHours as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
+      quietTimezone: input.quietTimezone,
     },
   });
   return { before, after: toChannelDto(row, await getLicensedChannelIds()) };

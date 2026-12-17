@@ -7,6 +7,10 @@ import {
   type AlertEventType,
   type AlertSeverity,
 } from "../constants.js";
+// Quiet hours live in the maintenance schema (the feature that introduced them).
+// One definition, and `QuietHoursEntry` means the same thing on both surfaces.
+// No cycle: maintenance.ts depends only on heartbeat.ts.
+import { QuietHoursEntry } from "./maintenance.js";
 
 /**
  * Pluggable alert channels (Settings → Alerts).
@@ -65,6 +69,8 @@ export const ALERT_EVENT_LABELS: Record<AlertEventType, string> = {
   drift_detected: "Configuration drift detected",
   access_expired: "Temporary access expired",
   access_revoke_failed: "Temporary access revoke failed",
+  maintenance: "Maintenance windows",
+  escalation: "Escalation steps",
   system: "System notices",
   test: "Test alerts",
 };
@@ -72,6 +78,7 @@ export const ALERT_EVENT_LABELS: Record<AlertEventType, string> = {
 /** Grouping used by the channel dialog's event checkboxes. */
 export const ALERT_EVENT_GROUPS: { label: string; events: AlertEventType[] }[] = [
   { label: "Servers & services", events: ["server_down", "server_up", "service_down", "service_up"] },
+  { label: "Maintenance & escalation", events: ["maintenance", "escalation"] },
   { label: "Metrics & certificates", events: ["metric_alert", "ssl_expiring"] },
   { label: "Cron heartbeats", events: ["heartbeat_late", "heartbeat_fail", "heartbeat_recover"] },
   { label: "Runbooks", events: ["runbook_failed", "runbook_succeeded", "runbook_approval"] },
@@ -282,6 +289,9 @@ export const AlertChannelDto = z.object({
   headerNames: z.array(z.string()),
   events: z.array(AlertEventTypeSchema),
   filters: AlertChannelFilters.nullable(),
+  /** Per-channel quiet hours (T1-3), in `quietTimezone`. Null = always live. */
+  quietHours: z.array(QuietHoursEntry).nullable(),
+  quietTimezone: z.string(),
   health: AlertChannelHealth,
   /** False when the current license would suppress this channel's deliveries. */
   licensed: z.boolean(),

@@ -47,6 +47,10 @@ import { cronMonitorRoutes } from "./modules/heartbeats/cron-monitor.routes.js";
 import { runbookRoutes } from "./modules/runbooks/runbook.routes.js";
 import { runbookRunRoutes } from "./modules/runbooks/runbook-run.routes.js";
 import { gpuRoutes } from "./modules/gpu/gpu.routes.js";
+import { maintenanceWindowRoutes, serviceMaintenanceRoutes, serverMaintenanceRoutes } from "./modules/maintenance/maintenance-window.routes.js";
+import { escalationPolicyRoutes, escalationRunRoutes } from "./modules/maintenance/escalation.routes.js";
+import { statusPageRoutes } from "./modules/maintenance/status-page.routes.js";
+import { publicStatusRoutes } from "./modules/public/public-status.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -136,6 +140,10 @@ export function createApp() {
 
   // Unauthenticated: what the login screen needs before a session exists.
   app.route("/api/v1/public", publicRoutes);
+  // Public status pages (T1-4): UNAUTHENTICATED, before apiKeyAuth, and their own
+  // rate limits — same shape as the ping surface below. They answer with a
+  // projection that carries no hostname, IP or id of anything unlisted.
+  app.route("/api/v1/public/status", publicStatusRoutes);
 
   // Unauthenticated heartbeat check-ins from cron jobs on managed hosts. The
   // token in the path is the credential. Mounted before apiKeyAuth so a stray
@@ -189,6 +197,13 @@ export function createApp() {
   app.route("/api/v1/runbooks", runbookRoutes);
   app.route("/api/v1/runbook-runs", runbookRunRoutes);
   app.route("/api/v1/gpu", gpuRoutes);
+  app.route("/api/v1/maintenance-windows", maintenanceWindowRoutes);
+  app.route("/api/v1/escalation-policies", escalationPolicyRoutes);
+  app.route("/api/v1/escalation-runs", escalationRunRoutes);
+  app.route("/api/v1/status-pages", statusPageRoutes);
+  // "under maintenance" badges, off the resource's own path.
+  app.route("/api/v1/servers", serverMaintenanceRoutes);
+  app.route("/api/v1/services", serviceMaintenanceRoutes);
 
   app.onError(onError);
 

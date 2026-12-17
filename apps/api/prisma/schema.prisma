@@ -47,6 +47,10 @@ model User {
   accessGrantsCreated    AccessGrant[]           @relation("GrantCreator")
   accessGrantsRevoked    AccessGrant[]           @relation("GrantRevoker")
   driftEventsAcked       DriftEvent[]
+  maintenanceWindowsCreated MaintenanceWindow[]  @relation("MaintenanceWindowCreator")
+  escalationPoliciesCreated EscalationPolicy[]   @relation("EscalationPolicyCreator")
+  escalationSteps        EscalationStep[]        @relation("EscalationStepUser")
+  statusPagesCreated     StatusPage[]            @relation("StatusPageCreator")
 
   @@map("user")
 }
@@ -292,17 +296,29 @@ model Server {
   @@index([ip])
 }
 
+/// One stored probe sample. Rows exist for servers *and* services: `serverId`
+/// xor `serviceId` is set. Both were already probed before this table carried
+/// services — only the storage is new, no additional collection.
 model StatusCheck {
   id        Int      @id @default(autoincrement())
-  serverId  Int
-  server    Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  serverId  Int?
+  server    Server?  @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  serviceId Int?
+  service   Service? @relation(fields: [serviceId], references: [id], onDelete: Cascade)
   status    String
   latencyMs Int?
   /// Whitelisted error code only — never raw socket data
   errorCode String?
+  /// Plain ids (no FKs) so history outlives the window that covered it.
+  /// Set ⟺ this sample's downtime is maintenance, not an outage.
+  windowId Int?
+  /// "maintenance" | "dependent_host" — why dispatch was suppressed for this probe
+  suppressedBy String?
   checkedAt DateTime @default(now())
 
   @@index([serverId, checkedAt])
+  @@index([serviceId, checkedAt])
+  @@index([windowId])
 }
 
 // ─── Audit (append-only) ─────────────────────────────────────────────────────
@@ -432,6 +448,7 @@ model Service {
 
   sslStatuses    SslStatus[]
   accessRequests AccessRequest[]
+  statusChecks   StatusCheck[]
 
   @@map("services")
 }
@@ -634,6 +651,10 @@ model AlertChannel {
   events              String[]
   /// {serverIds?, tagIds?, environments?, minSeverity?, includeUnscoped?}
   filters             Json?
+  /// Per-channel quiet hours: [{start:"22:00",end:"07:00",days?:[0-6]}] in `quietTimezone`.
+  /// Empty/null means the channel is always live.
+  quietHours          Json?
+  quietTimezone       String         @default("UTC")
   consecutiveFailures Int             @default(0)
   lastSuccessAt       DateTime?
   lastFailureAt       DateTime?
@@ -641,6 +662,7 @@ model AlertChannel {
   createdById         String?
   createdBy           User?           @relation(fields: [createdById], references: [id], onDelete: SetNull)
   deliveries          AlertDelivery[]
+  escalationSteps     EscalationStep[]
   createdAt           DateTime        @default(now())
   updatedAt           DateTime        @updatedAt
 
@@ -1116,4 +1138,360 @@ model GpuPrice {
   updatedAt        DateTime @updatedAt
 
   @@map("gpu_price")
+}
+
+// ─── Maintenance windows (T1-3) ─────────────────────────────────────────────
+// A window suppresses alert DISPATCH for the servers/services it covers. It
+// never suppresses collection: probes keep running and downtime keeps being
+// stored, tagged `underMaintenance`, so status history and the status pages can
+// show "maintenance", not a hole and not an outage.
+//
+// Two shapes, one table:
+//   - one-off  : startsAt/endsAt are the occurrence itself (recurrence=null).
+//   - calendar : `recurrence` is a cron expression evaluated in `timezone`; each
+//                time it fires, a MaintenanceOccurrence of `durationMinutes` is
+//                materialised ahead of time. Recurring windows use startsAt as
+//                the first instant the schedule may produce and endsAt (nullable)
+//                as the moment the schedule itself stops being eligible.
+// Materialising occurrences (rather than computing them from cron on every
+// probe) is what makes the coverage check a single indexed range query.
+
+model MaintenanceWindow {
+  id          Int      @id @default(autoincrement())
+  name        String
+  description String?
+  /// "one_off" | "recurring"
+  kind        String   @default("one_off")
+  /// Cron/5-field expression (recurring only), evaluated in `timezone`.
+  recurrence  String?
+  timezone    String   @default("UTC")
+  /// Length of each occurrence, minutes (recurring) / ignored for one-off.
+  durationMinutes Int  @default(60)
+  /// One-off: the window. Recurring: first eligible instant / schedule end.
+  startsAt    DateTime
+  endsAt      DateTime?
+
+  /// "server" | "service" | "tag" | "all" — how `targets` is read. `service`
+  /// exists so one service can be maintained without silencing its whole host.
+  scope       String   @default("server")
+  targets     MaintenanceWindowTarget[]
+  occurrences MaintenanceOccurrence[]
+
+  /// Stop sending alerts for anything covered by this window (default true).
+  suppressAlerts Boolean @default(true)
+  /// When a covered host is down, also silence the services running on it.
+  suppressDependents Boolean @default(true)
+  /// Show a banner on status pages that list a covered component.
+  showOnStatusPages Boolean @default(true)
+  enabled     Boolean   @default(true)
+
+  /// Set by the scheduler when the window's last occurrence closes: the
+  /// suppressed alerts are re-evaluated (notifiedDown cleared) at that point.
+  renotifiedAt DateTime?
+
+  createdById String?
+  createdBy   User?   @relation("MaintenanceWindowCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  acks        MaintenanceAck[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([enabled, startsAt])
+  @@map("maintenance_window")
+}
+
+/// What a window covers. Rows rather than int[] so a window's scope is legible
+/// in the UI and auditable per target.
+model MaintenanceWindowTarget {
+  id       Int      @id @default(autoincrement())
+  windowId Int
+  window   MaintenanceWindow @relation(fields: [windowId], references: [id], onDelete: Cascade)
+  /// "server" | "service" | "tag" — mirrors MaintenanceWindow.scope
+  kind     String
+  /// Server.id / Service.id / Tag.id per `kind`. No FK on purpose:
+  /// one column cannot point at two tables, and a window must still explain
+  /// itself after the target is deleted.
+  targetId Int
+
+  @@unique([windowId, kind, targetId])
+  @@index([kind, targetId])
+  @@map("maintenance_window_target")
+}
+
+/// Mirror of the window's targets as they stood when this occurrence was
+/// materialised, so "is server 42 covered right now?" is ONE indexed range query
+/// on this table instead of a join through windows — the probe loop runs it for
+/// every host every PING_INTERVAL_MS, and the sweep and the public status pages
+/// ask the same question.
+///
+/// `kind`/`targetId` repeat MaintenanceWindowTarget rather than pointing at it:
+/// an occurrence is a fact about a moment in time, and editing the window's scope
+/// afterwards (adding a host, removing a tag) must not silently rewrite what an
+/// occurrence that is currently RUNNING was protecting. Rows are written in the
+/// same transaction as the occurrence and cascade with it.
+///
+/// `kind = "all"` is stored as the sentinel row `{kind:"all", targetId:0}` —
+/// "this occurrence covers every host" is explicit in the table. Expanding it to
+/// one row per host would be a write per host per window, re-done on every host
+/// created inside a long window, for an answer a reader can supply itself
+/// (`loadCoverage`'s `globalSpan`).
+///
+/// Tag scope is deliberately NOT expanded to servers/services here. A host
+/// labelled five minutes into a nightly window must be covered by it, so the tag
+/// → membership expansion happens on read (loadCoverage), against current data.
+model MaintenanceOccurrenceTarget {
+  id           Int      @id @default(autoincrement())
+  occurrenceId Int
+  occurrence   MaintenanceOccurrence @relation(fields: [occurrenceId], references: [id], onDelete: Cascade)
+  /// "server" | "service" | "tag" | "all" — MaintenanceWindowTarget.kind plus
+  /// the "all" sentinel, which carries targetId 0.
+  kind         String
+  targetId     Int
+
+  @@unique([occurrenceId, kind, targetId])
+  @@index([kind, targetId])
+  @@map("maintenance_occurrence_target")
+}
+
+/// One concrete span of a window: the one-off window produces exactly one row,
+/// a recurring window produces one row per scheduled occurrence, materialised in
+/// advance by the maintenance sweeper.
+model MaintenanceOccurrence {
+  id         Int      @id @default(autoincrement())
+  windowId   Int
+  window     MaintenanceWindow @relation(fields: [windowId], references: [id], onDelete: Cascade)
+  startsAt   DateTime
+  endsAt      DateTime
+  /// "open" | "notified" | "suppressed" — whether the occurrence was ever
+  /// reported on (the maintenance banner on a status page counts).
+  scope       String    @default("server")
+  state       String    @default("open")
+  targets     MaintenanceOccurrenceTarget[]
+  acks        MaintenanceAck[]
+  createdAt   DateTime  @default(now())
+
+  @@index([windowId, startsAt])
+  @@index([startsAt, endsAt])
+  @@map("maintenance_occurrence")
+}
+
+/// An operator saying "yes, we know". Acknowledging an incident stops an
+/// escalation run and stamps the history rows, so history shows who was on it.
+model MaintenanceAck {
+  id            Int       @id @default(autoincrement())
+  /// What was acknowledged: a window (all current occurrences) or one occurrence.
+  windowId      Int?
+  window        MaintenanceWindow? @relation(fields: [windowId], references: [id], onDelete: Cascade)
+  occurrenceId  Int?
+  occurrence    MaintenanceOccurrence? @relation(fields: [occurrenceId], references: [id], onDelete: Cascade)
+  /// Incident key the ack applies to, e.g. "rackmap:server:12".
+  dedupKey      String?
+  /// "escalation" | "window" | "occurrence" | "incident"
+  kind          String    @default("window")
+  note          String?
+  acknowledgedBy String
+  acknowledgedAt DateTime @default(now())
+  /// "active" | "expired" — an ack stops escalation until the incident resolves.
+  status        String     @default("active")
+
+  @@index([dedupKey, status])
+  @@index([windowId])
+  @@index([occurrenceId])
+  @@map("maintenance_ack")
+}
+
+// ─── Escalation (T1-3) ──────────────────────────────────────────────────────
+// person → person → channel. RackMap has no on-call rotation, so the chain is
+// written by hand on a policy: an ordered list of targets, each either a RackMap
+// user (notified by email, and recorded as a step they must acknowledge) or an
+// existing alert channel (delivered through the outbox — there is deliberately
+// no second delivery path).
+
+model EscalationPolicy {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  description String?
+  enabled     Boolean  @default(true)
+  /// Minutes after a trigger before step 1 fires (0 = immediately).
+  initialDelayMinutes Int @default(0)
+  /// Minutes to wait for an acknowledgement before moving to the next step.
+  stepTimeoutMinutes  Int @default(15)
+  /// Keep cycling the chain after the last step (0 = stop after the last step).
+  maxCycles  Int       @default(1)
+  /// Windows covering the resource also silence this policy.
+  respectMaintenance Boolean @default(true)
+  /// Which ALERT_EVENT_TYPES open a run for this policy. Defaults to the
+  /// down-events an operator expects to be woken for.
+  eventTypes  String[]   @default(["server_down", "service_down", "heartbeat_fail"])
+  /// Which resources this policy is responsible for, and the lowest severity it
+  /// reacts to. Same shape and semantics as AlertChannel.filters
+  /// ({serverIds?, tagIds?, environments?, minSeverity?, includeUnscoped?}),
+  /// evaluated by the one matcher in services/alerting/filters.ts — a policy and
+  /// a channel must never disagree about what "the database hosts" means.
+  filters     Json?
+  steps       EscalationStep[]
+  runs        EscalationRun[]
+  createdById String?
+  createdBy   User?    @relation("EscalationPolicyCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("escalation_policy")
+}
+
+/// One link in the chain. `afterMinutes` is the delay since the RUN started at
+/// which this step fires, so a chain is a timeline, not just an order.
+model EscalationStep {
+  id           Int      @id @default(autoincrement())
+  policyId     Int
+  policy       EscalationPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  position     Int
+  /// "user" | "channel"
+  targetKind   String
+  /// Set when targetKind = "user": the person paged by email.
+  userId       String?
+  /// SetNull: deleting a user must not silently delete an escalation policy. A
+  /// step whose target disappeared is skipped with a reason instead.
+  user         User?    @relation("EscalationStepUser", fields: [userId], references: [id], onDelete: SetNull)
+  /// Set when targetKind = "channel": an AlertChannel, delivered via the outbox.
+  channelId    Int?
+  channel      AlertChannel? @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  /// Minutes after the run began.
+  afterMinutes Int      @default(0)
+  deliveries   EscalationStepDelivery[]
+
+  @@unique([policyId, position])
+  @@index([policyId, afterMinutes])
+  @@map("escalation_step")
+}
+
+/// A single open incident being escalated. One row per dedupKey; the sweeper
+/// advances `stepIndex` when a step's deadline passes without an acknowledgement.
+model EscalationRun {
+  id            Int      @id @default(autoincrement())
+  policyId      Int
+  policy        EscalationPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  /// Stable incident key, e.g. "rackmap:server:12".
+  dedupKey      String
+  title         String
+  summary       String
+  /// "open" | "acknowledged" | "resolved" | "exhausted" | "cancelled"
+  status        String   @default("open")
+  /// Index into the policy's steps of the next step to fire.
+  stepIndex     Int      @default(0)
+  cycle         Int      @default(1)
+  startedAt     DateTime @default(now())
+  /// When the current step fires (null once the chain is exhausted).
+  nextAt        DateTime?
+  acknowledgedAt   DateTime?
+  acknowledgedBy   String?
+  resolvedAt       DateTime?
+  /// Last step notification's alert event, for the delivery log link.
+  lastEventId      Int?
+  /// Windows covering the target suppressed escalation (count, for the UI).
+  suppressedCount  Int    @default(0)
+  /// Plain ids (no FKs): what this incident is about.
+  serverId    Int?
+  serviceId   Int?
+  heartbeatId Int?
+  steps       EscalationStepDelivery[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([status, nextAt])
+  @@index([dedupKey, status])
+  @@map("escalation_run")
+}
+
+/// Record of one step having fired for one run: the audit trail of who was paged
+/// when, and the link to the outbox rows that carried it.
+model EscalationStepDelivery {
+  id           Int      @id @default(autoincrement())
+  runId        Int
+  run          EscalationRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  stepId       Int?
+  step         EscalationStep? @relation(fields: [stepId], references: [id], onDelete: SetNull)
+  position     Int
+  cycle        Int      @default(1)
+  targetKind   String
+  userId       String?
+  channelId    Int?
+  eventId      Int?
+  /// "pending" | "sent" | "suppressed" — suppressed when quiet hours/windows/ack stopped it
+  status       String   @default("pending")
+  reason       String?
+  sentAt       DateTime?
+  createdAt    DateTime @default(now())
+
+  @@index([runId, position])
+  @@map("escalation_step_delivery")
+}
+
+// ─── Public status pages (T1-4) ─────────────────────────────────────────────
+// Pure re-exposure: a page is a saved selection of components plus branding,
+// rendered from StatusCheck / Server / Service / Heartbeat / SslStatus rows that
+// already exist. The public API never reads a column this table does not name.
+
+model StatusPage {
+  id           Int      @id @default(autoincrement())
+  name         String
+  /// URL segment: /status/:slug. Unique among non-deleted pages.
+  slug         String   @unique
+  headline     String?
+  description  String?
+  /// Hex colour for the banner/accents, e.g. "#0ea5e9". Null = theme default.
+  accentColor  String?
+  logoUrl      String?
+  /// "public" | "token" — token pages require ?token= (or X-Status-Page-Token).
+  visibility   String   @default("public")
+  /// sha256 hex of the access token; the raw token is stored encrypted in `tokenEnc`.
+  tokenHash    String?  @unique
+  tokenEnc     String?
+  tokenPrefix  String?
+  /// Show the per-component uptime / history bar.
+  showUptime   Boolean  @default(true)
+  showHistory  Boolean  @default(true)
+  /// Include SSL certificate expiry in each component's indicator.
+  showSsl      Boolean  @default(true)
+  /// Include the uptime for the host the service runs on, not just the service.
+  showHeartbeats Boolean @default(true)
+  /// Number of days of history bars to render.
+  historyDays  Int      @default(90)
+  enabled      Boolean  @default(true)
+  components   StatusPageComponent[]
+
+  createdById  String?
+  createdBy    User?    @relation("StatusPageCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("status_page")
+}
+
+/// A component a status page advertises. `displayName` is the ONLY name the
+/// public page ever shows for a component — the underlying hostname/domain is
+/// never included in a public payload.
+model StatusPageComponent {
+  id         Int      @id @default(autoincrement())
+  pageId     Int
+  page       StatusPage @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  /// "server" | "service" | "heartbeat"
+  kind       String
+  serverId   Int?
+  serviceId  Int?
+  heartbeatId Int?
+  displayName String
+  /// Optional customer-facing description.
+  description String?
+  position    Int     @default(0)
+  /// "operational | degraded | down | maintenance | unknown" override for the UI
+  hidden      Boolean @default(false)
+
+  /// Uniqueness (one row per page+kind+target) is enforced in the service
+  /// layer: a composite unique over three nullable FK columns would let Postgres
+  /// treat NULL ≠ NULL and admit duplicates.
+  @@index([pageId, position])
+  @@index([serverId])
+  @@index([serviceId])
+  @@index([heartbeatId])
+  @@map("status_page_component")
 }

@@ -2,6 +2,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { useQuery } from "@tanstack/react-query";
 import { fetchService, serviceKeys } from "@/lib/queries";
 import { StatusDot } from "@/components/status-dot";
+import { MaintenanceBadge, useMaintenanceFor } from "@/components/maintenance/maintenance-shared";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Server, Activity, Lock, Database, Globe, Tag, ExternalLink } from "lucide-react";
@@ -52,6 +53,7 @@ export function ServiceDetailModal({ serviceId, onClose }: ServiceDetailModalPro
               )}
               {service?.serviceName ?? `Service #${serviceId}`}
             </DialogTitle>
+            {service && <ServiceMaintenanceBadge serviceId={service.id} />}
             {service?.project && <Badge variant="secondary" className="text-xs">{service.project}</Badge>}
             {service?.type && <Badge variant="outline" className="text-xs">{service.type}</Badge>}
           </div>
@@ -182,4 +184,10 @@ export function ServiceDetailModal({ serviceId, onClose }: ServiceDetailModalPro
       </DialogContent>
     </Dialog>
   );
+}
+
+/** Kept in its own component so the hook's rules of hooks stay honest. */
+function ServiceMaintenanceBadge({ serviceId }: { serviceId: number }) {
+  const m = useMaintenanceFor("service", serviceId);
+  return m.underMaintenance ? <MaintenanceBadge endsAt={m.endsAt} /> : null;
 }

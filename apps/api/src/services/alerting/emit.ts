@@ -3,6 +3,10 @@ import type { AlertEventType, AlertSeverity } from "@inv/shared";
 import { hasScopeFilters, matchesFilters, parseFilters, resolveEventScope, type EventScope } from "./filters.js";
 import { getLicensedChannelIds, isLicensed, UNLICENSED_REASON } from "./license.js";
 import { kickDispatcher } from "./dispatcher.js";
+import { decideAlertSuppression, NOT_SUPPRESSED, type SuppressionDecision } from "../maintenance/store.js";
+// escalation.ts imports emitAlert back, so the cycle is broken with a dynamic
+// import at the call site rather than a static one here.
+const escalation = () => import("../maintenance/escalation.js");
 
 /**
  * The single entry point for raising an alert. Every feature (status flips,
@@ -39,6 +43,27 @@ export interface AlertEventInput {
   /** Used for channel filters when a serverId is not enough. */
   tagIds?: number[];
   environment?: string | null;
+}
+
+/**
+ * The delivery-log explanation for a window-suppressed alert. Wording matters:
+ * this string is the entire answer to "why did Slack not get this?", so it names
+ * the window, says when it ends, and (for dependent suppression) names the host
+ * whose downtime did the silencing.
+ */
+export function suppressionReason(d: SuppressionDecision): string {
+  if (d.suppressedBy === "dependent_host") {
+    return (
+      `Suppressed: host ${d.windowName ? `"${d.windowName}" is under maintenance` : "is down"}, ` +
+      `so alerts for services running on it are silenced until ${d.windowEndsAt?.toISOString() ?? "the host recovers"}`
+    );
+  }
+  return `Suppressed: maintenance window "${d.windowName}" until ${d.windowEndsAt?.toISOString() ?? "unknown"}`;
+}
+
+/** A resolve must never be dropped: it closes the incident the trigger opened. */
+function suppressible(e: AlertEventInput, decision: SuppressionDecision): boolean {
+  return decision.suppressed && (e.action ?? "info") !== "resolve";
 }
 
 /** Postgres text columns reject NUL; titles/summaries come from hosts and job output. */
@@ -94,16 +119,33 @@ export async function emitAlert(e: AlertEventInput): Promise<{ eventId: number; 
       environment: e.environment ?? null,
       scoped: !!(e.serverId || e.serviceId || e.tagIds?.length || e.environment),
     };
-    if (parsed.some((c) => hasScopeFilters(c.filters))) scope = await resolveEventScope(e);
+    const needsScope = parsed.some((c) => hasScopeFilters(c.filters));
+
+    // Maintenance windows (T1-3). Resolved BEFORE the scope lookup so a covered
+    // host skips that query too. The event row above is already written and stays
+    // written: suppression hides the delivery, never the data, which is what lets
+    // the UI and a status page say "this was maintenance" instead of nothing.
+    //
+    // Exception: an "escalation" event is a chain the operator explicitly wrote,
+    // and the policy itself decides whether it respects maintenance
+    // (EscalationPolicy.respectMaintenance). Silencing it here too would overrule
+    // a policy that deliberately says otherwise.
+    const window = e.type === "escalation" ? NOT_SUPPRESSED : await decideAlertSuppression({ serverId: e.serverId, serviceId: e.serviceId });
+    const windowed = suppressible(e, window);
+    if (windowed || needsScope) scope = await resolveEventScope(e);
 
     const licensed = await getLicensedChannelIds();
     const action = e.action ?? "info";
+    // One reason string per (channel, suppression) pair is enough; compute once.
+    const reason = windowed ? suppressionReason(window) : null;
     const rows = parsed
       .filter((c) => matchesFilters(c.filters, { severity: e.severity, action }, scope))
       .map((c) =>
-        isLicensed(licensed, c.id)
-          ? { eventId: event.id, channelId: c.id, status: "pending" }
-          : { eventId: event.id, channelId: c.id, status: "suppressed", lastError: UNLICENSED_REASON },
+        windowed
+          ? { eventId: event.id, channelId: c.id, status: "suppressed", lastError: reason }
+          : isLicensed(licensed, c.id)
+            ? { eventId: event.id, channelId: c.id, status: "pending" }
+            : { eventId: event.id, channelId: c.id, status: "suppressed", lastError: UNLICENSED_REASON },
       );
     if (rows.length > 0) {
       await prisma.alertDelivery.createMany({ data: rows });
@@ -113,6 +155,39 @@ export async function emitAlert(e: AlertEventInput): Promise<{ eventId: number; 
     // The event itself is recorded; a fan-out failure must not break the caller
     // (a status flip, a heartbeat ping). Log without payload — it can be large.
     console.error(`[alerts] fan-out failed for event ${event.id}:`, (err as Error).message);
+  }
+
+  // Escalation chains (T1-3) ride the same event: a trigger opens a run for every
+  // policy that claims it, a resolve closes the matching run. Wrapped separately
+  // from the fan-out above so a channel problem cannot stop a person from being
+  // paged, and a policy problem cannot lose a channel delivery.
+  //
+  // A window does NOT stop a run from opening. `respectMaintenance` freezes the
+  // chain while the window is open and resumes it when it closes — so a host that
+  // was broken before the maintenance started is still escalated afterwards,
+  // rather than quietly dropping off the radar because someone scheduled a window.
+  try {
+    // Never let an escalation's own channel delivery open another run: a policy
+    // that subscribes to "escalation" would otherwise feed itself.
+    if (e.type !== "escalation") {
+      if ((e.action ?? "info") === "resolve" && e.dedupKey) {
+        const { resolveRunForEvent } = await escalation();
+        await resolveRunForEvent(e.dedupKey);
+      } else if (e.action === "trigger") {
+        const { openRunForEvent } = await escalation();
+        await openRunForEvent({
+          type: e.type,
+          severity: e.severity,
+          action: "trigger",
+          dedupKey: e.dedupKey ?? null,
+          title: e.title,
+          summary: e.summary,
+          target: { serverId: e.serverId, serviceId: e.serviceId, heartbeatId: e.heartbeatId, tagIds: e.tagIds, environment: e.environment },
+        });
+      }
+    }
+  } catch (err) {
+    console.error(`[alerts] escalation hook failed for event ${event.id}:`, (err as Error).message);
   }
 
   if (queued > 0) kickDispatcher();

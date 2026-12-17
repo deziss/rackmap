@@ -32,3 +32,6 @@ export * from "./schemas/drift.js";
 export * from "./schemas/access-grant.js";
 export * from "./schemas/gpu.js";
 export * from "./schemas/prometheus.js";
+export * from "./schemas/maintenance.js";
+export * from "./schemas/escalation.js";
+export * from "./schemas/status-page.js";

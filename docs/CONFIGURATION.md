@@ -452,6 +452,54 @@ ALERT_DELIVERY_RETENTION_DAYS=30
 ALERT_MAX_EVENT_AGE_MS=21600000
 ```
 
+### Maintenance windows, escalation and quiet hours
+
+A window suppresses **alert delivery only**. Probes keep running and the downtime
+keeps being stored — it is labelled `maintenance` (or `dependent_host`) in status
+history, never dropped. Windows are one-off or recurring (croner expressions in a
+per-window IANA timezone); the sweeper materialises upcoming occurrences.
+Quiet hours **defer** a delivery (the outbox row is rescheduled to the next awake
+instant) rather than dropping it, and `ALERT_MAX_EVENT_AGE_MS` still bounds the
+wait. An `escalation` event is exempt from *window* suppression — a chain someone
+wrote on purpose is not silently muted — but a channel's quiet hours still defer it.
+
+```ini
+MAINTENANCE_SWEEP_ENABLED=true
+MAINTENANCE_SWEEP_INTERVAL_MS=30000
+# How far ahead recurring occurrences are materialised. Must exceed the longest
+# window duration plus one sweep interval, or a long nightly window can be missed.
+MAINTENANCE_OCCURRENCE_HORIZON_HOURS=48
+# Longest accepted window (or single occurrence). A window that lasts a year is a
+# forgotten outage, not a maintenance plan.
+MAINTENANCE_MAX_WINDOW_SPAN_DAYS=31
+# When a window closes, previously-suppressed incidents are re-armed so anything
+# still down alerts again. Set false to leave them silent until the status flips.
+MAINTENANCE_RENOTIFY_ON_CLOSE=true
+```
+
+Dependent suppression (host down ⇒ silence the services on it) and quiet hours are
+configured **per window**, not here: a window carries `suppressDependents`, while
+per-channel `AlertChannel.quietHours` / `quietTimezone` are set in Settings → Alerts
+(DST is handled by croner — a fixed time falling in a spring-forward gap fires at
+the first valid instant, so a `30 2 * * *` schedule in `America/New_York` fires
+once at 03:00 on the day the clocks jump).
+
+### Public status pages
+
+Status pages are branded, read-only re-exposures of data RackMap already collects
+(probes, services, heartbeats) — no new collection at all. Pages are `public` or
+`token` protected; a token page **404`s** without the exact `X-Status-Page-Token`,
+so an unauthorised visitor cannot tell it exists. The anonymous projection never
+includes hostnames, IPs, credentials or anything about unlisted components.
+
+```ini
+# The history bar is one bucket per calendar day, length = the page's historyDays.
+# There is deliberately no bucket-count knob: a partial-day bucket made the first
+# bar look healthier than it was, and an axis that moves with a knob is not an axis.
+STATUS_PAGE_CACHE_SECONDS=30      # 0 disables the cache
+STATUS_PAGE_RATE_LIMIT_MAX=120    # anonymous requests per peer per minute
+```
+
 ### Browser SSH terminal (admin-only)
 
 `SSH_ENABLED` gates **only** the interactive terminal; other features still run
