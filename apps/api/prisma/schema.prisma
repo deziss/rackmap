@@ -47,6 +47,12 @@ model User {
   accessGrantsCreated    AccessGrant[]           @relation("GrantCreator")
   accessGrantsRevoked    AccessGrant[]           @relation("GrantRevoker")
   driftEventsAcked       DriftEvent[]
+  // ── T1-2 SSH CA / session governance ──
+  sshCaKeysCreated       SshCaKey[]             @relation("SshCaCreator")
+  sshCaKeysRetired       SshCaKey[]             @relation("SshCaRetirer")
+  sshCertificates        SshUserCertificate[]   @relation("SshCertHolder")
+  sshPublicKeys          UserSshPublicKey[]     @relation("UserSshKeys")
+  sshSessions            SshSessionRecord[]     @relation("SshSessionActor")
 
   @@map("user")
 }
@@ -277,6 +283,9 @@ model Server {
   snapshots          ServerSnapshot[]
   driftEvents        DriftEvent[]
   accessGrants       AccessGrant[]
+  // ── T1-2 SSH CA / session governance ──
+  sshCertificates    SshUserCertificate[] @relation("SshCertServer")
+  sshSessions        SshSessionRecord[]   @relation("SshSessionServer")
 
   @@index([cloudProviderId])
   @@index([gpuTypeId])
@@ -349,6 +358,25 @@ model AccessRequest {
   resolver    User?     @relation("Resolver", fields: [resolvedBy], references: [id], onDelete: SetNull)
   /// Approval valid until (null = indefinite)
   expiresAt   DateTime?
+  // ── T1-2: what the approval is *for*, when it was created by a machine ──
+  /// Ceiling on any SSH certificate minted under this approval, in minutes. Set
+  /// to the time left on a temporary access grant so a cert can never outlive the
+  /// grant it was derived from. Null = the configured CA default.
+  maxTtlMinutes Int?
+  /// Principals a certificate minted under this approval may carry, when they are
+  /// not simply the caller's login. Set from a grant's username.
+  principals    String?
+  /// Null for a human approval, which is what `type` alone used to describe.
+  /// "access_grant" when RackMap created the approval on a grant's behalf, so
+  /// certificate signing can require an approval row without duplicating the
+  /// grant's own authorization logic.
+  source        String?
+  sourceId      String?
+
+  sshCertificates SshUserCertificate[] @relation("SshCertRequest")
+  sshSessions     SshSessionRecord[]   @relation("SshSessionRequest")
+
+  @@index([source, sourceId])
 
   @@index([requesterId])
   @@index([serverId])
@@ -985,4 +1013,244 @@ model AccessGrant {
   @@index([status, expiresAt])
   @@index([serverId])
   @@map("access_grant")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// T1-2 — SSH certificate authority, session recording, command filtering
+//
+// The security answer to "RackMap stores reusable credentials and reveals them
+// under approval". RackMap becomes an OpenSSH *user* certificate authority:
+// after an approval it mints a short-lived, principal-limited ssh_user_certificate
+// for the user's OWN public key, and target hosts opt in by putting the CA
+// public key in TrustedUserCAKeys. Nothing is installed on the targets — the
+// signing happens here, and a certificate that expires cannot be replayed, so
+// the reusable-credential objection goes away for every host that trusts the CA.
+//
+// The CA private key is never stored in this database in plaintext: it goes
+// through the same envelope encryption as server passwords (lib/crypto.ts v3
+// envelope, or a vault-DEK "v2." blob while the unlocking session is live).
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// One OpenSSH certificate authority key pair. The newest active row is the
+/// signing CA; older rows are retired but their public keys stay listed so an
+/// operator can keep TrustedUserCAKeys populated during a rotation (both the old
+/// and the new CA line may be trusted at once, OpenSSH allows that).
+model SshCaKey {
+  id           Int       @id @default(autoincrement())
+  /// "ed25519" | "rsa" | "ecdsa" — whatever `ssh-keygen -t` was given.
+  keyType      String
+  bitSize      Int?
+  /// OpenSSH fingerprint of the PUBLIC key ("SHA256:..."), matches `ssh-keygen -lf`.
+  fingerprint  String    @unique
+  /// Single-line `ssh-ed25519 AAAA... rackmap-ca` line — the thing operators paste
+  /// into TrustedUserCAKeys. Public, therefore stored in the clear.
+  publicKey    String
+  /// CA private key in PEM, envelope-encrypted (see the model comment above).
+  /// NEVER returned by any route, and never written to the audit log.
+  privateKeyEnc String
+  /// "rackmap-ca:<id>" — carried in every certificate's Key ID so a host-side
+  /// log line can be traced back to the exact CA row that signed it.
+  caId          String
+  comment       String
+  /// "active" | "retired". Only one active CA at a time.
+  status        String    @default("active")
+  /// Serial counter for certificates issued by this CA. Monotonic per CA, which
+  /// is what an OpenSSH KRL needs in order to revoke by serial.
+  nextSerial    BigInt    @default(1)
+  /// How long a certificate minted by this CA is valid, in minutes.
+  ttlMinutes    Int       @default(480)
+  /// Default certificate extensions (JSON array of "permit-pty" style names).
+  extensionsJson String   @default("[\"permit-pty\",\"permit-agent-forwarding\",\"permit-port-forwarding\",\"permit-X11-forwarding\"]")
+  rotatedAt     DateTime?
+  createdById   String?
+  createdBy     User?     @relation("SshCaCreator", fields: createdById, references: id, onDelete: SetNull)
+  retiredById   String?
+  retiredBy     User?     @relation("SshCaRetirer", fields: retiredById, references: id, onDelete: SetNull)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  certificates SshUserCertificate[]
+
+  @@index([status])
+  @@map("ssh_ca_key")
+}
+
+/// One certificate RackMap minted. Retained deliberately: the certificate
+/// itself is public, and this table is what proves *who* was authorised to hold
+/// it, for how long and under which approval — the audit trail a Teleport-style
+/// evaluation asks for.
+model SshUserCertificate {
+  id           Int       @id @default(autoincrement())
+  caId         Int
+  ca           SshCaKey  @relation(fields: [caId], references: [id], onDelete: Restrict)
+  userId       String?
+  user         User?     @relation("SshCertHolder", fields: userId, references: id, onDelete: SetNull)
+  serverId     Int?
+  server       Server?   @relation("SshCertServer", fields: serverId, references: id, onDelete: SetNull)
+  /// Request this certificate required for ssh access — "ssh" | "access_grant" |
+  /// "break_glass". Never "none": signing without a request is refused.
+  requestId    Int?
+  request      AccessRequest? @relation("SshCertRequest", fields: requestId, references: id, onDelete: SetNull)
+  /// "active" | "expired". A certificate is only useful inside its validity window.
+  status       String    @default("active")
+  /// Certificate body (the `ssh-ed25519-cert-v01@openssh.com AAAA...` line). Public.
+  certificate  String
+  /// Fingerprint of the USER key that was signed, so the audit trail survives the
+  /// certificate expiring. "SHA256:...".
+  keyFingerprint String
+  /// Certificate principals, comma-separated as issued.
+  principals   String
+  /// Certificate `Key ID` field — always contains the user, request and CA ids.
+  keyId        String
+  serial       BigInt
+  validFrom    DateTime
+  validTo      DateTime
+  /// Minutes granted, so a report can show the TTL without recomputing it.
+  ttlMinutes   Int
+  /// Extensions granted, JSON array.
+  extensionsJson String  @default("[]")
+  ip           String?
+  createdAt    DateTime  @default(now())
+
+  @@index([userId, validTo])
+  @@index([serverId])
+  @@index([keyFingerprint])
+  @@index([status, validTo])
+  @@map("ssh_user_certificate")
+}
+
+/// A public key a user says is theirs. Public material, so it is stored in the
+/// clear — but a certificate is never minted for a key that has not been
+/// *proven* usable, which is what the verification handshake in
+/// services/ssh-ca.service.ts does.
+model UserSshPublicKey {
+  id           Int       @id @default(autoincrement())
+  userId       String
+  user         User      @relation("UserSshKeys", fields: userId, references: id, onDelete: Cascade)
+  /// Single-line authorized_keys format. Unique per user so the same key cannot
+  /// be registered twice under different labels.
+  publicKey    String
+  label        String?
+  /// "ssh-ed25519" | "ssh-rsa" | "ecdsa-sha2-nistp256" | ...
+  keyType      String
+  fingerprint  String
+  /// "unverified" | "verified". Only verified keys may be signed.
+  status       String    @default("unverified")
+  verifiedAt   DateTime?
+  lastSeenAt   DateTime?
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([userId, fingerprint])
+  @@index([userId])
+  @@map("user_ssh_public_key")
+}
+
+/// One recorded browser-terminal session. The bytes live on disk (recording
+/// dir); this row is the index, the search key and the access-control point.
+model SshSessionRecord {
+  id          Int       @id @default(autoincrement())
+  /// Deterministic on-disk name stem, e.g. "s42-3-1765000000000-a1b2c3d4".
+  /// Only [A-Za-z0-9._-] is ever produced, so it cannot escape the recording
+  /// directory when it is joined onto the base path.
+  slug        String    @unique
+  serverId    Int?
+  server      Server?   @relation("SshSessionServer", fields: serverId, references: id, onDelete: SetNull)
+  /// Inventory snapshot — survives server deletion, which matters because the
+  /// recording is evidence.
+  hostname    String?
+  targetHost  String?
+  targetUser  String?
+  actorId     String?
+  actor       User?     @relation("SshSessionActor", fields: actorId, references: id, onDelete: SetNull)
+  actorEmail  String?
+  serverUsername String?
+  actorRole   String?
+  /// The approval that authorised the connection: AccessRequest id, or
+  /// "grant:<id>", or "role" when the caller's role allowed SSH directly.
+  authBasis   String
+  accessRequestId Int?
+  accessRequest AccessRequest? @relation("SshSessionRequest", fields: accessRequestId, references: id, onDelete: SetNull)
+  /// "recording" | "closed" | "failed"; "deleted" once retention removed the files
+  status      String    @default("recording")
+  startedAt   DateTime  @default(now())
+  endedAt     DateTime?
+  endReason   String?
+  cols        Int       @default(80)
+  rows        Int       @default(24)
+  width       Int       @default(80)
+  height      Int       @default(24)
+  idleTimeoutMs Int?
+  maxSessionMs  Int?
+  ip          String?
+  /// asciicast v1.1 header JSON actually written to disk.
+  headerJson  String    @default("{}")
+  fileName    String?
+  fileSizeBytes Int?
+  commandCount Int      @default(0)
+  blockedCount Int      @default(0)
+  inputBytes  Int       @default(0)
+  outputBytes Int       @default(0)
+  closedAt    DateTime?
+  purgedAt    DateTime?
+
+  commands SshSessionCommand[]
+
+  @@index([serverId, startedAt])
+  @@index([actorId, startedAt])
+  @@index([status, startedAt])
+  @@index([startedAt])
+  @@map("ssh_session_record")
+}
+
+/// One command line a user actually submitted in a recorded session, with the
+/// verdict of the command filter at the moment it was about to reach the host.
+/// This is the table the transcript search runs against.
+model SshSessionCommand {
+  id         BigInt     @id @default(autoincrement())
+  sessionId  Int
+  session    SshSessionRecord @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// Seconds since the recording started, so a hit can be jumped to in the player.
+  offsetSec  Float
+  line       String
+  /// "allow" | "block" | "bypass"
+  action     String
+  /// Rule ids that matched (block/bypass), empty for a plain allow.
+  matchedRuleIds String @default("")
+  ruleAction String?
+  actorId    String?
+  serverId   Int?
+  createdAt  DateTime   @default(now())
+
+  @@index([sessionId, offsetSec])
+  @@index([createdAt])
+  @@index([action, createdAt])
+  @@map("ssh_session_command")
+}
+
+/// A command-filter rule. Rules are evaluated against the REASSEMBLED command
+/// line the instant before it is forwarded, not against individual keystrokes.
+model SshCommandRule {
+  id           Int      @id @default(autoincrement())
+  /// Fixed pattern, or a source string for the user-supplied JavaScript RegExp.
+  pattern      String
+  /// "fixed" | "regex" — regex is compiled with the "i" flag only.
+  kind         String   @default("fixed")
+  action       String   @default("block")
+  enabled      Boolean  @default(true)
+  /// Admin-only rule: an editor cannot create a bypass, and a viewer cannot
+  /// create anything.
+  adminOnly    Boolean  @default(true)
+  description  String?
+  /// Built-in rule: it can be disabled by an admin but not deleted, so the
+  /// documented baseline is always visible in the UI.
+  builtinKey   String?  @unique
+  createdById  String?
+  updatedById  String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([enabled, action])
+  @@map("ssh_command_rule")
 }
