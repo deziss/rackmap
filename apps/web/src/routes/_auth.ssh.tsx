@@ -1,12 +1,13 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { fetchServers, serverKeys, fetchMe, systemKeys } from "@/lib/queries";
 import { authClient } from "@/lib/auth-client";
 import { SshTerminal } from "@/components/ssh-terminal";
-import { Server, Terminal, Plus, X, Search } from "lucide-react";
+import { Server, Terminal, Plus, X, Search, ShieldCheck, FileClock } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { z } from "zod";
 import { cn } from "@/lib/utils";
 
@@ -113,9 +114,30 @@ function SshPage() {
   return (
     <div className="flex flex-col h-[calc(100vh-3rem)]">
       {/* Page header */}
-      <div className="flex flex-col gap-1 mb-4 shrink-0">
-        <h1 className="text-3xl font-bold tracking-tight">SSH Terminal</h1>
-        <p className="text-muted-foreground text-sm">Connect directly to your servers via WebSocket SSH tunnel.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3 mb-4 shrink-0">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-3xl font-bold tracking-tight">SSH Terminal</h1>
+          <p className="text-muted-foreground text-sm">Connect directly to your servers via WebSocket SSH tunnel.</p>
+        </div>
+        {/* What this page does with the connection it opens. Gated by the same
+            permissions the two pages check for themselves, so nothing here
+            promises access the API would refuse. */}
+        <div className="flex flex-wrap items-center gap-2">
+          {me?.can?.["sshCa.read"] && (
+            <Button asChild size="sm" variant="outline" className="gap-2">
+              <Link to="/ssh-ca">
+                <ShieldCheck className="h-4 w-4" /> Certificate authority
+              </Link>
+            </Button>
+          )}
+          {me?.can?.["sshSession.read"] && (
+            <Button asChild size="sm" variant="outline" className="gap-2">
+              <Link to="/ssh-sessions">
+                <FileClock className="h-4 w-4" /> Session recordings
+              </Link>
+            </Button>
+          )}
+        </div>
       </div>
 
       <div className="flex gap-4 flex-1 min-h-0">

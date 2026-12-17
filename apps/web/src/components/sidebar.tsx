@@ -32,6 +32,8 @@ import {
   PackageCheck,
   GitCompareArrows,
   TimerReset,
+  ShieldCheck,
+  FileClock,
 } from "lucide-react";
 
 interface User {
@@ -63,13 +65,22 @@ type NavPath =
   | "/runbooks"
   | "/patches"
   | "/drift"
-  | "/access-grants";
+  | "/access-grants"
+  | "/ssh-ca"
+  | "/ssh-sessions";
 
 interface NavItem {
   to: NavPath;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   roles?: string[];
+  /**
+   * `/me` permission key (see `can` in lib/queries.ts fetchMe). Used instead of
+   * `roles` where the page itself is gated by a permission rather than by a role,
+   * so the nav entry and the page's own gate can never disagree. Hidden until
+   * `/me` has answered, like the page's own "loaded" check.
+   */
+  permission?: string;
 }
 
 interface NavSection {
@@ -90,6 +101,8 @@ const navSections: NavSection[] = [
       { to: "/services", label: "Services", icon: Globe },
       { to: "/ssl", label: "SSL Certs", icon: Lock },
       { to: "/ssh", label: "SSH Terminal", icon: Terminal, roles: ["admin"] },
+      { to: "/ssh-ca", label: "SSH Certificates", icon: ShieldCheck, permission: "sshCa.read" },
+      { to: "/ssh-sessions", label: "SSH Recordings", icon: FileClock, permission: "sshSession.read" },
     ],
   },
   {
@@ -189,6 +202,7 @@ export function Sidebar({ user }: SidebarProps) {
             .filter((item) => !item.roles || item.roles.includes(role))
             .filter((item) => {
               if (item.to === "/ssh" && me && !me.features.sshEnabled) return false;
+              if (item.permission) return !!me?.can?.[item.permission];
               return true;
             });
 
