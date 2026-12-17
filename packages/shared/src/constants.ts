@@ -130,6 +130,21 @@ export const AUDIT_ACTIONS = [
   "access_grant.create",
   "access_grant.extend",
   "access_grant.revoke",
+  "maintenance_window.create",
+  "maintenance_window.update",
+  "maintenance_window.delete",
+  "maintenance_window.acknowledge",
+  "maintenance_window.occurrence_generate",
+  "escalation_policy.create",
+  "escalation_policy.update",
+  "escalation_policy.delete",
+  "escalation.acknowledge",
+  "escalation.resolve",
+  "status_page.create",
+  "status_page.update",
+  "status_page.delete",
+  "status_page.rotate_token",
+  "status_page.view_public",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -157,6 +172,10 @@ export const ALERT_EVENT_TYPES = [
   "drift_detected",
   "access_expired",
   "access_revoke_failed",
+  /** Maintenance window opened/closed (also drives the status-page banner). */
+  "maintenance",
+  /** One step of an escalation chain fired. */
+  "escalation",
   "system",
   "test",
 ] as const;

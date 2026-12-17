@@ -89,6 +89,38 @@ export const EnvSchema = z.object({
   // are pruned with the retention sweep. 0 disables the cap.
   STATUS_MAX_ROWS: z.coerce.number().int().min(0).default(10_000),
   STATUS_FLIP_THRESHOLD: z.coerce.number().int().min(1).default(2),
+  // ── Maintenance windows & escalation (T1-3) ────────────────────────────────
+  // How far past `now` the sweeper materialises occurrences of a recurring
+  // window. Must be at least the longest window duration plus a full sweep
+  // interval, or a long nightly window could be missed by the sweep that was
+  // supposed to create it.
+  MAINTENANCE_OCCURRENCE_HORIZON_HOURS: z.coerce.number().int().min(1).max(168).default(48),
+  // Longest window (or single occurrence) the API accepts, in days. A window
+  // that silently lasts a year is a forgotten outage, not a maintenance plan.
+  MAINTENANCE_MAX_WINDOW_SPAN_DAYS: z.coerce.number().int().min(1).max(366).default(31),
+  // Interval of the sweeper that materialises occurrences, opens/closes
+  // banners, resets suppressed incidents and advances escalation runs.
+  MAINTENANCE_SWEEP_INTERVAL_MS: z.coerce.number().int().min(5_000).default(30_000),
+  MAINTENANCE_SWEEP_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  // When a maintenance window closes, suppressed incidents are re-armed:
+  // notifiedDown is cleared so anything still down alerts again. Set false to
+  // leave a host that was down through the whole window silent until it flips.
+  MAINTENANCE_RENOTIFY_ON_CLOSE: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  // ── Public status pages (T1-4) ─────────────────────────────────────────────
+  // Number of segments in a public page's history bar (one per bucket over
+  // historyDays). 60 buckets × N components × N pages is bounded and cheap to
+  // compute with two grouped queries.
+  STATUS_PAGE_HISTORY_BUCKETS: z.coerce.number().int().min(10).max(365).default(60),
+  /** seconds a public status-page payload may be cached (0 disables). */
+  STATUS_PAGE_CACHE_SECONDS: z.coerce.number().int().min(0).max(3600).default(30),
+  /** Anonymous requests per peer per minute across all public status pages. */
+  STATUS_PAGE_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(10_000).default(120),
   // How long a background job's database lease stays valid before another replica
   // may take it (services/job-lock.service.ts). The holder renews it every TTL/3
   // while the job is running, so in practice it only ever expires when that process

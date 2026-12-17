@@ -65,6 +65,8 @@ export const ALERT_EVENT_LABELS: Record<AlertEventType, string> = {
   drift_detected: "Configuration drift detected",
   access_expired: "Temporary access expired",
   access_revoke_failed: "Temporary access revoke failed",
+  maintenance: "Maintenance windows",
+  escalation: "Escalation steps",
   system: "System notices",
   test: "Test alerts",
 };
@@ -72,6 +74,7 @@ export const ALERT_EVENT_LABELS: Record<AlertEventType, string> = {
 /** Grouping used by the channel dialog's event checkboxes. */
 export const ALERT_EVENT_GROUPS: { label: string; events: AlertEventType[] }[] = [
   { label: "Servers & services", events: ["server_down", "server_up", "service_down", "service_up"] },
+  { label: "Maintenance & escalation", events: ["maintenance", "escalation"] },
   { label: "Metrics & certificates", events: ["metric_alert", "ssl_expiring"] },
   { label: "Cron heartbeats", events: ["heartbeat_late", "heartbeat_fail", "heartbeat_recover"] },
   { label: "Runbooks", events: ["runbook_failed", "runbook_succeeded", "runbook_approval"] },
