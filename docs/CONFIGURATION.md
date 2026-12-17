@@ -364,6 +364,75 @@ ALERT_THRESHOLD_RAM=95
 ALERT_THRESHOLD_DISK=90
 ```
 
+### GPU / AI-inference fleet mode
+
+GPU utilisation, ECC, XID and NVLink state are read **agentless**: one fixed,
+read-only shell script over the same SSH path as the live metrics, which runs
+whatever vendor tools already exist on the host. Nothing is installed, nothing is
+enabled, and RackMap never opens a shell string built from host data — the script
+is a constant with no interpolation.
+
+The one thing RackMap stores here is GPU sample history, because "under 5% for six
+hours" and "what did this fleet cost" have no answer from a snapshot.
+`GPU_SAMPLE_RETENTION_DAYS` is what keeps that from becoming the TSDB the project
+avoids, and it must cover `GPU_IDLE_SUSTAINED_HOURS` with margin (the idle rule
+also refuses to guess when less than half the window has samples).
+
+```ini
+GPU_COLLECT_ENABLED=true
+GPU_SSH_TIMEOUT_MS=12000
+GPU_SAMPLE_INTERVAL_MS=300000
+# "gpu" only probes hosts the inventory says have GPUs; "all" probes every server,
+# so a newly added card is found without an inventory edit.
+GPU_SAMPLE_TARGETS=gpu
+GPU_SAMPLE_RETENTION_DAYS=14
+
+# The idle rule: at or below this percent for this many consecutive hours.
+GPU_IDLE_UTIL_PCT=5
+GPU_IDLE_SUSTAINED_HOURS=6
+GPU_IDLE_ALERT_ENABLED=true
+# Right-sizing: the utilisation a shrunk fleet should be able to carry.
+GPU_RIGHTSIZING_TARGET_UTIL_PCT=70
+# Currency label only — every dollar figure is unitless maths.
+GPU_PRICE_CURRENCY=USD
+```
+
+Prices are **operator-entered and empty by default**. RackMap ships no price index
+and never fetches one (no phone-home), so an unpriced GPU type contributes its
+utilisation but no money; dollar figures stay `null` rather than reporting a
+fleet as free. Set them under **GPU fleet → Price table** or `PUT /api/v1/gpu/prices`,
+matched against `GpuType` names case-insensitively.
+
+#### Inference endpoint probing
+
+vLLM (`/metrics`), Ollama (`/_/metrics`) and llama.cpp (`/metrics`, `/v1/models`)
+are polled for queue depth, KV-cache utilisation, tokens/sec and
+time-to-first-token. Probes go through the same outbound-HTTP policy as alert
+webhooks — the same address classes, the same DNS-rebinding pin, the same response
+cap and no redirect following — but have their **own** switches, so allowing a
+private inference server does not widen what a webhook may reach:
+
+```ini
+INFERENCE_ENABLED=true
+INFERENCE_PROBE_INTERVAL_MS=60000
+INFERENCE_PROBE_TIMEOUT_MS=5000
+# A busy vLLM serves MBs of metrics; only a prefix is parsed.
+INFERENCE_MAX_RESPONSE_BYTES=1048576
+INFERENCE_SAMPLE_RETENTION_DAYS=14
+# Defaults differ from ALERT_OUTBOUND_* on purpose: vLLM and Ollama are plain
+# http on a LAN address almost always, and the URL is typed in by the operator
+# exactly like a server IP.
+INFERENCE_OUTBOUND_ALLOW_PRIVATE=true
+INFERENCE_OUTBOUND_ALLOW_HTTP=true
+INFERENCE_OUTBOUND_ALLOWLIST=
+```
+
+Always refused regardless of these settings: link-local, cloud-metadata, multicast
+and reserved addresses; a checked address that differs from the pinned one;
+redirects; and bodies larger than `INFERENCE_MAX_RESPONSE_BYTES`. A refused probe
+is stored as `lastStatus=blocked` with a `policyMessage` naming the variable to
+change — it is not an outage and not a 500.
+
 ### Alert channels
 
 Deliveries go through a database outbox and are retried with backoff. Outbound

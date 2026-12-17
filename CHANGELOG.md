@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **GPU / AI-inference fleet mode.** A GPU-aware console that stays fully agentless: nothing is installed, enabled or
+  changed on a monitored host, and the probe is a fixed read-only script with no host data interpolated into it.
+  - **Vendor-agnostic collection with graceful degradation.** Per host the probe detects what already exists and runs
+    only that: `nvidia-smi` (CSV plus `-q -d ECC` plus `nvlink -s`), `dcgmi` when a host engine is already running,
+    `rocm-smi`/`amd-smi`, the `amdgpu` sysfs interface, `intel_gpu_top -c 1 -J`, `xpu-smi`, falling back to PCI
+    device identity when a card is present but unreadable. A host with no GPU, a missing tool, a tool that errors, or
+    output that is truncated produces **no rows plus a reason** — never a plausible 0% reading. Remote output is
+    byte-capped and parsed defensively (no unvalidated `JSON.parse`, capped rows and fields).
+  - **New signal depth:** XID error codes read from the host kernel log (`journalctl -k`, `dmesg` fallback), ECC
+    correctable/uncorrectable counts — NVIDIA volatile *and* aggregate, DRAM/SRAM, row-remap pending/failed — per-link
+    NVLink state, power draw and limit, temperatures including AMD junction, P-state and clocks, and the per-process
+    compute owners NVIDIA/DCGM report. Stored in `gpu_metric_sample`, the one time series RackMap keeps, pruned by
+    `GPU_SAMPLE_RETENTION_DAYS`.
+  - **Inference endpoint probing** for vLLM (`/metrics`), Ollama (`/_/metrics`) and llama.cpp (`/metrics`,
+    `/v1/models`), parsed from the Prometheus text format into queue depth, KV-cache utilisation, tokens/sec and
+    time-to-first-token, with the model list bound to the existing `Server`/`GpuType`/`Allocated To` records. Probes
+    reuse the existing outbound-HTTP guard (SSRF, pinned DNS answer, size cap, no redirects) under a separate
+    `metrics` rule so watching a LAN engine does not widen what an alert webhook may reach; a policy refusal is stored
+    as `status="blocked"` with an explanatory message rather than a failure.
+  - **Derived economics, no phone-home.** Sustained-idle detection (≤`GPU_IDLE_UTIL_PCT` for `GPU_IDLE_SUSTAINED_HOURS`,
+    implemented as a pure function and emitted through the existing alert pipeline with a per-GPU dedup key),
+    `$/GPU-hour` from a **local, editable, empty-by-default** price table, `$/token`, monthly cost and a "right-size
+    this fleet" recommendation. RackMap ships no price index and never fetches one, so an unpriced GPU type produces
+    `null` dollars rather than $0, and missing data reads as *unknown* — never as idle, and never as free.
+  - **`gpu:read` / `gpu:manage` / `gpu:delete`** permissions, a **GPU fleet** page (fleet, idle, endpoints, prices) with
+    a per-host GPU card on the server page, and `GET /api/v1/gpu/*` routes — every mutating one behind a permission
+    check and an audit row. Not license-gated: roadmap §6 gates scale and governance features, not monitoring depth.
+  - **Observability contract:** the Prometheus exporter gains ~28 GPU/inference series with a documented, stable label
+    set (`server`, `server_id`, `gpu`, `gpu_name`, `gpu_type`, `vendor`, `source`, `uuid`; `source` distinguishes
+    "0% because idle" from "0% because that is all that host reports") and the rule that a value RackMap does not have
+    is **omitted, never zeroed**. `contrib/grafana/rackmap-fleet.json` gains a GPU row, an inference row and
+    `gpu_type` / `gpu_host` / `endpoint` variables.
+  - Not gated on the host, deliberately: `nvidia-smi -am/-pm/-rac/-lgc/-pl/-c`, `--reset*`, `--clear-*`,
+    `dcgmi health/action/diag`, every `DCGM_FI_PROF_*` field (profiling mode must be enabled on the host),
+    `rocm-smi --set*`/`amd-smi set`, `intel_gpu_top`'s streaming mode, and AMD's debugfs RAS counters (root-only).
+
 ### Changed
 - **Every dependency updated to its latest release.** The API and web apps, the shared package and the toolchain were
   all moved to current versions. The majors worth knowing about:
@@ -24,6 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     new shape. Stored password hashes are unchanged and still work.
 
 ### Fixed
+- **Two validation gaps found by the new GPU route tests.** `z.string().url()` accepts `javascript:` URLs, so the
+  inference-endpoint `url` now additionally requires an `http:`/`https:` scheme; and `.min(1)` accepts an all-whitespace
+  name, which the trim then turned into an empty string — so an endpoint could be created with a blank name and a price
+  row could be written against a `gpuTypeName` that matches nothing. Both fields now use a shared `trimmedName()`
+  refine that rejects whitespace-only input.
 - **`pnpm typecheck` now passes.** It failed on 4 errors in `apps/api/src/modules/health/ssl-checker.ts` that
   predate this upgrade — an inline `tls.connect` options object carrying `family`, which `tls.ConnectionOptions`
   does not declare (TypeScript blames the last overload, so the error claimed the argument had to be a `number`),

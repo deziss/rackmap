@@ -201,7 +201,7 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 - **Live status monitoring** — TCP probe on a configurable interval, with alerts to every configured channel. History is sampled (a row per status change, otherwise one per 15 minutes) and capped, and admins can review and clean it under **Settings → Maintenance**
 - **Agentless live metrics** — CPU load, memory, disk, network I/O, and per-process tables, collected via a single SSH exec
-- **Multi-vendor GPU metrics** — NVIDIA (`nvidia-smi`), AMD sysfs (`amdgpu`), AMD ROCm (`rocm-smi`), and Intel (`xpu-smi`)
+- **Multi-vendor GPU metrics** — NVIDIA (`nvidia-smi`, plus `dcgmi` when a host engine already runs), AMD ROCm (`rocm-smi`, `amd-smi`) and sysfs (`amdgpu`), and Intel (`intel_gpu_top`, `xpu-smi`) — including XID errors, ECC counts and NVLink state
 - **Forensic logs & storage footprint** — query `journalctl`, syslog, `auth.log`, and kernel `dmesg` with live `/var/log` size and journal disk usage badges, evidence search, auto-refresh (5s / 10s / 30s / 60s / manual), and `.log` export
 - **ATOP historical replay** — browse historical activity dates and interval snapshots, and extract top CPU / memory / disk processes per interval
 - **SSL certificate monitoring** — auto-discovered and manual domains, wildcard support, expiry badges, and a daily scan that alerts 30, 14, 7, and 1 days before expiry
@@ -621,6 +621,9 @@ by the API; the UI hides what you cannot do.
 | Patch report | ✓ | ✓ | ✓ |
 | Patch scan | ✓ | ✓ | — |
 | Apply patches | ✓ | — | — |
+| GPU fleet: report, idle list, CSV, endpoints, prices (view) | ✓ | ✓ | ✓ |
+| GPU fleet: collect now, probe endpoint, manage endpoints & prices | ✓ | ✓ | — |
+| GPU fleet: delete endpoint or price | ✓ | — | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |
 | Drift: accept a new baseline | ✓ | — | — |
 | Access grants: create; extend or revoke your own | ✓ | ✓ ¹ | — |
@@ -660,23 +663,63 @@ expiry window. Several features also need a Pro license — see [Licensing tiers
 Nothing is installed on monitored servers. Each poll:
 
 1. SSHs into the target using the stored (encrypted) credentials
-2. Runs a single compound shell command reading from `/proc`, `ps`, `df`, and GPU tools
+2. Runs a single read-only compound shell command reading from `/proc`, `ps`, `df`, and whatever GPU tools that host already has
 3. Parses the output server-side and returns typed JSON
 4. The browser polls every 5 seconds while the detail view is open
 
 ### GPU vendor support
 
-Detection runs in priority order:
+Detection is per host and per vendor: the probe script checks what exists and runs
+only that. A host with no GPU, a tool that is missing, or a tool that errors
+produces **no rows and a reason** — never a 0%-utilisation row invented from
+nothing.
 
-| Priority | Vendor | Detection | Tools required |
-|:--------:|--------|-----------|----------------|
-| 1 | NVIDIA | `nvidia-smi -L` | `nvidia-smi` |
-| 2 | AMD (sysfs) | `/sys/class/drm/card*/device/gpu_busy_percent` exists | Kernel `amdgpu` driver — no extra tools |
-| 3 | AMD (ROCm) | `rocm-smi` on `PATH` | `rocm-smi` |
-| 4 | Intel | `xpu-smi` on `PATH` | `xpu-smi` |
-| — | None | fallback | — |
+| Priority | Vendor | Detection | Tools used |
+|:--------:|--------|-----------|------------|
+| 1 | NVIDIA | `nvidia-smi -L` | `nvidia-smi` (CSV + `-q -d ECC` + `nvlink -s`), `dcgmi` when a host engine already runs |
+| 2 | AMD (ROCm) | `rocm-smi` on `PATH` | `rocm-smi --showcsv`, `amd-smi` |
+| 3 | AMD (sysfs) | `/sys/class/drm/card*/device/gpu_busy_percent` | kernel `amdgpu` driver — no extra tools |
+| 4 | Intel | `intel_gpu_top` / `xpu-smi` on `PATH`, or `/sys/class/drm` | `intel_gpu_top -c 1 -J`, `xpu-smi dump` |
+| — | Identity only | `/sys/bus/pci/devices` vendor+device ids | none — a present card you cannot read is still counted, with the reason recorded |
 
-All vendors normalize to the same shape: utilization %, VRAM used/total (MiB), and temperature (°C, or `null` when unavailable).
+Every vendor normalizes to **utilization %, VRAM used/total (MiB), temperature and
+junction temperature, power draw and power limit, P-state and clocks, ECC
+correctable/uncorrectable (NVIDIA volatile *and* aggregate, plus row-remap state),
+XID codes read from the host kernel log, per-link NVLink state, and the compute
+processes on each card** — with `null` rather than 0 wherever the vendor could not
+answer. The `source` label on the Prometheus export records which tool produced a
+number, which is how you tell "idle" from "this is all that host would report".
+
+Everything is read-only and nothing is installed: the probe excludes every
+`nvidia-smi` flag that changes host state (`-am`, `-pm`, `-rac`, `-lgc`, `-pl`,
+`-c`, `--reset*`, `--clear-*`), every `dcgmi health/action/diag` subcommand and all
+`DCGM_FI_PROF_*` fields (profiling mode has to be enabled on the host), all
+`rocm-smi --set*` / `amd-smi set`, and the streaming mode of `intel_gpu_top`. A
+capability that needs a host change is left out rather than silently enabled.
+
+### GPU fleet economics and inference endpoints
+
+`GET /api/v1/gpu/report` (and the **GPU fleet** page) joins the inventory you
+already keep — `Server.gpuCount`, `Server.gpuType`, `Allocated To` — with sample
+history:
+
+- **idle GPUs** — at or below `GPU_IDLE_UTIL_PCT` (5%) for `GPU_IDLE_SUSTAINED_HOURS`
+  (6 h) continuously, with an alert on the same rule; a gap in the data reads as
+  "unknown", never "idle", so an unmonitored card is never silently reclaimed
+- **$/GPU-hour and $/month** from prices **you** enter — RackMap ships no price
+  index and never fetches one, so an unpriced type contributes utilisation but no
+  dollars, and costs are never understated as $0
+- **$/token** from the endpoint's measured throughput
+- **right-size this fleet** — how many GPUs carry today's load at
+  `GPU_RIGHTSIZING_TARGET_UTIL_PCT`, and what that saves per month
+
+Inference endpoints are polled agentlessly over HTTP: **vLLM** `/metrics`, **Ollama**
+`/_/metrics`, **llama.cpp** `/metrics` + `/v1/models`, giving queue depth, KV-cache
+utilisation, tokens/sec and time-to-first-token. Probes go through the same SSRF /
+timeout / size-cap discipline as alert webhooks, under separate `INFERENCE_OUTBOUND_*`
+switches, so monitoring a LAN inference server never widens what a webhook may reach.
+Prometheus series and the Grafana panels are documented in
+[contrib/README.md](contrib/README.md).
 
 ---
 
@@ -782,6 +825,17 @@ POST   /api/v1/access-grants/:id/{extend,revoke}     Creator or admin
 # Status history (admin)
 GET    /api/v1/status-history/stats
 POST   /api/v1/status-history/prune                  {olderThanDays?, keepNewest?}
+
+# GPU / AI-inference fleet (gpu:read / gpu:manage / gpu:delete)
+GET    /api/v1/gpu/report                Inventory x history x price table, incl. right-sizing
+GET    /api/v1/gpu/idle                  Per-GPU sustained-idle verdicts and the rule behind them
+GET    /api/v1/gpu/utilization.csv       Raw window for Grafana or a spreadsheet
+POST   /api/v1/gpu/collect/:serverId     Run the read-only SSH GPU probe now
+GET|POST            /api/v1/gpu/endpoints               Inference endpoints (vLLM/Ollama/llama.cpp)
+GET|PATCH|DELETE    /api/v1/gpu/endpoints/:id
+POST   /api/v1/gpu/endpoints/:id/probe   Probe now (a policy refusal is a 200, not a 500)
+GET|PUT             /api/v1/gpu/prices                  Operator-entered $/GPU-hour (empty by default)
+DELETE /api/v1/gpu/prices/:id
 
 # Prometheus (session or API key; viewer is enough)
 GET    /api/v1/metrics                                Exporter
@@ -1051,7 +1105,10 @@ team, tag, probe status, and whether they have GPUs. See [contrib/README.md](con
 
 `GET /api/v1/metrics` exposes fleet state in the Prometheus text format. RackMap
 deliberately does not store a time series of its own — Prometheus does that job
-better than an inventory database would.
+better than an inventory database would. The single exception is GPU sample
+history, because idle detection and cost are windowed questions with no answer
+from a snapshot; it is pruned on `GPU_SAMPLE_RETENTION_DAYS` so it stays a buffer
+rather than becoming a TSDB.
 
 ```yaml
 scrape_configs:
@@ -1144,6 +1201,7 @@ functional without it — the Free Community Edition is the default when no lice
 | Patch scan now & apply | `patch_management` | — | ✓ | ✓ |
 | Drift detection | `drift_detection` | — | ✓ | ✓ |
 | Time-boxed access grants | `access_expiry` | — | ✓ | ✓ |
+| **GPU fleet mode** (`/api/v1/gpu/*`) | — | ✓ | ✓ | ✓ |
 
 ¹ Free allows one channel of type Slack, Discord, Telegram, email, or webhook, without filters or custom templates,
 plus the legacy `NOTIFY_*` channels and per-user email preferences. Pro adds unlimited channels, Microsoft Teams,
