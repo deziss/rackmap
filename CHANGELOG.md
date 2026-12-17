@@ -1,10 +1,3 @@
-# Changelog
-
-All notable changes to RackMap are documented here.
-
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
 ## [Unreleased]
 
 ### Added
@@ -114,11 +107,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MAINTENANCE_MAX_WINDOW_SPAN_DAYS`, `MAINTENANCE_RENOTIFY_ON_CLOSE`, `STATUS_PAGE_CACHE_SECONDS`,
   `STATUS_PAGE_RATE_LIMIT_MAX`. Alert channels gain `quietHours` / `quietTimezone`; a new `escalation` alert event type
   is exempt from window suppression because it is a chain someone wrote on purpose.
-
-### Changed
-- **`STATUS_PAGE_HISTORY_BUCKETS` was never shipped and is gone.** The history bar is one bucket per calendar day with
-  the page's own `historyDays` as its length; a partial-day bucket at the left edge made the first bar look healthier
-  than the day was, and an axis that moves with a knob is not an axis.
 - **OpenSSH user certificate authority (agentless).** RackMap now mints short-lived OpenSSH user
   certificates with `ssh-keygen` so operators stop putting long-lived keys in every host's
   `authorized_keys`. An operator registers their own public key and proves possession of the private
@@ -159,21 +147,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files, refusal to write inside the checkout), and route-level RBAC covering 401/403/200 for every new
   endpoint.
 
-### Fixed
-- **A recorded session's database row and its `.cast` file could not be correlated.** The recording slug
-  embedded `Date.now()` and random bytes and was computed twice per session — once for the row, once for
-  the filename — so the two never agreed. Retention and delete could then never find the file, and the
-  row's own `slug` did not describe the artifact on disk. `buildSlug` is now a pure function of the
-  session id, with one caller for both.
-- **The terminal could record a session it never started, and could fail to seal one it did.** The
-  recording hook (uncommitted work from an earlier attempt) wrote a `failed` row whenever recording was
-  disabled, left rows open when no recorder existed, and evaluated the command filter against keystrokes
-  that arrived before the rules had loaded — those keystrokes were dropped instead of going through the
-  same filter path as live input. Rules now load behind a bounded buffer (64 chunks) that is released
-  through the one filter implementation, disabled recording no longer mints a `failed` row, and
-  `cleanup()` seals every row it owns.
-
 ### Changed
+- **`STATUS_PAGE_HISTORY_BUCKETS` was never shipped and is gone.** The history bar is one bucket per calendar day with
+  the page's own `historyDays` as its length; a partial-day bucket at the left edge made the first bar look healthier
+  than the day was, and an axis that moves with a knob is not an axis.
 - **Every dependency updated to its latest release.** The API and web apps, the shared package and the toolchain were
   all moved to current versions. The majors worth knowing about:
   - **Prisma 6 → 7.** Prisma no longer ships a query engine, so every client needs a driver adapter and the
@@ -190,6 +167,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     new shape. Stored password hashes are unchanged and still work.
 
 ### Fixed
+- **A recorded session's database row and its `.cast` file could not be correlated.** The recording slug
+  embedded `Date.now()` and random bytes and was computed twice per session — once for the row, once for
+  the filename — so the two never agreed. Retention and delete could then never find the file, and the
+  row's own `slug` did not describe the artifact on disk. `buildSlug` is now a pure function of the
+  session id, with one caller for both.
+- **The terminal could record a session it never started, and could fail to seal one it did.** The
+  recording hook (uncommitted work from an earlier attempt) wrote a `failed` row whenever recording was
+  disabled, left rows open when no recorder existed, and evaluated the command filter against keystrokes
+  that arrived before the rules had loaded — those keystrokes were dropped instead of going through the
+  same filter path as live input. Rules now load behind a bounded buffer (64 chunks) that is released
+  through the one filter implementation, disabled recording no longer mints a `failed` row, and
+  `cleanup()` seals every row it owns.
 - **`LICENSE` was not the AGPL-3.0 text, and GitHub reported the repo as `NOASSERTION`.** The
   committed file was 402 lines with **zero blank lines**, and that was the least of it: it had
   been produced by pasting a *truncated, terminal-rendered* copy of the license, so every
