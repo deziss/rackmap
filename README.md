@@ -232,6 +232,9 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **Credential vault** — envelope encryption (PBKDF2, 100k iterations, SHA-512) where the master passphrase is never stored in the database. Unlocking sends the passphrase to the server, which performs the key derivation, so run RackMap behind TLS. Opting in to auto-unlock writes the passphrase to `.env` on the host
 - **SSH dual-mode auth** — public key first, with automatic fallback to password and PAM keyboard-interactive; host keys are pinned per endpoint (`SSH_HOST_POLICY`)
 - **Browser SSH terminal** — full xterm.js terminal over WebSocket, admin-only, off by default behind `SSH_ENABLED`
+- **SSH certificate authority** — OpenSSH user CA with short-lived certificates (`SSH_CA_DEFAULT_TTL_MINUTES`, default 8 h) instead of long-lived keys in `authorized_keys`. Operators register their own public key and prove possession by signing a challenge; the certificate is capped by the expiry of the access request it belongs to. On the host the only change is one `TrustedUserCAKeys` line — **no agent, no package, nothing installed**. `ssh-keygen` does all the crypto
+- **Session recording** — every browser terminal session is recorded server-side as asciicast v1.1 (`asciinema play` reads it; so can `grep`). Replayable in-app, searchable transcripts, download as `.cast`, an hourly retention sweep (`SSH_RECORDING_RETENTION_DAYS`, default 90 days), a per-file byte cap, and every read and search is itself audited
+- **Command filtering** — an optional deny-list evaluated on the command text in the terminal before it reaches the host, with every refusal recorded and the matching rule named. It is a policy signal that stops the obvious catastrophic typo, and the product says so in its own banner: it cannot see history recall or an interpreter, so it is **not** a sandbox
 - **OS user & sudoers management** — create, update, lock/unlock, and delete Linux accounts with full options (`-m`, `-r`, custom shells, secondary groups, custom UID/GID, sudoers rules). Root work runs as an uploaded script with sudo probed first, so the password never appears on the remote command line. Editors cannot grant sudo or privileged groups or touch root-equivalent accounts. If sudo rejects the stored password, the dialog asks for it once, and the password is never stored
 - **Sign-in protection** — per-IP and per-account sign-in rate limits
 - **Audit log** — every data mutation, root action, and auth event with actor, IP, and a before/after JSON diff viewer
@@ -461,6 +464,16 @@ Alert channels (Slack, Teams, Discord, PagerDuty, Telegram, email, webhooks) are
 | `SSH_REAUTH_INTERVAL_MS` | `60000` | How often a live terminal re-checks that the operator is still authorised |
 | `SSH_HOST_POLICY` | `accept-any` | Host-key verification. `accept-any` pins keys and warns loudly on a change but still connects; `tofu` refuses the connection. See below |
 | `SSH_PRIVATE_KEY_PATH` | — | Private key tried first. If unset, `/data`, `/root/.ssh`, and the API user's `~/.ssh` are probed |
+| `SSH_CA_ENABLED` | `true` | Gate on certificate **signing**. With it off you can still initialise and read the CA, so you can prepare `TrustedUserCAKeys` before switching it on |
+| `SSH_CA_DEFAULT_TTL_MINUTES` | `480` | Certificate lifetime, 5 minutes to 7 days. Short on purpose — the credential dying is the feature. An approval that expires sooner wins |
+| `SSH_CA_WORK_DIR` | OS temp dir | Scratch directory for the decrypted CA key during one signing call. A path inside the checkout is refused at boot |
+| `SSH_RECORDING_ENABLED` | `true` | Record browser terminal sessions |
+| `SSH_RECORDING_DIR` | `<BACKUP_DIR>/ssh-recordings` | Where `.cast` files live. Created `0700`, files `0600`. A path inside the checkout is refused at boot |
+| `SSH_RECORDING_RETENTION_DAYS` | `90` | Age-based deletion, swept hourly. `0` disables it |
+| `SSH_RECORDING_MAX_BYTES` | `33554432` | Per-recording ceiling; a runaway `yes` truncates the recording with a visible marker instead of filling the volume |
+| `SSH_RECORDING_READ_LIMIT_BYTES` | `2147483648` | Refuse to stream a recording larger than this into a browser |
+| `SSH_RECORDING_FLUSH_EVENTS` | `64` | Captured events buffered before a flush |
+| `SSH_COMMAND_FILTER_ENABLED` | `true` | Consult the command deny-list. Off stops the evaluation only — rules and audit plumbing stay |
 | `DOCKER_HOST_OVERRIDE` / `HOST_GATEWAY` | — | Advanced: the address used when a server's IP is loopback and the API runs in a container. By default it is detected from `host.docker.internal` or the default route |
 
 ### SSH host-key verification
@@ -642,6 +655,15 @@ by the API; the UI hides what you cannot do.
 | Settings → Maintenance (status history) | ✓ | — | — |
 | Users, license, checkout, audit log | ✓ | — | — |
 | Approve access requests | ✓ | — | — |
+| SSH CA: view status, public key and certificates | ✓ | ✓ | ✓ |
+| SSH CA: issue a certificate for your own verified key | ✓ | ✓ | ✓ |
+| SSH CA: initialise, rotate, retire, set policy, self-test | ✓ | — | — |
+| Your own SSH public keys: register, verify, revoke | ✓ | ✓ | ✓ |
+| Session recordings: list, search, replay, download | all | own | — |
+| Session recordings: delete a recording | ✓ | — | — |
+| Command filter: view rules and block events | ✓ | ✓ | ✓ |
+| Command filter: create, edit, delete rules | ✓ | — | — |
+| Command filter: create a `bypass` rule (break-glass) | ✓ | — | — |
 
 ¹ Not root, root-equivalent accounts (uid 0, a privileged group, or any sudoers rule), sudo, or privileged groups
 (`sudo`, `wheel`, `admin`, `docker`, `lxd`, `disk`, `root`, `adm`, `shadow`, plus any group a `%group` sudoers rule or
@@ -815,6 +837,38 @@ DELETE /api/v1/ssh-keys/:id               (admin)
 POST   /api/v1/ssh-keys/test-server/:serverId   (editor+)
 GET    /api/v1/ssh-host-keys              Review pinned host keys (editor+); ?serverId= / ?fingerprint=
 DELETE /api/v1/ssh-host-keys/:id          Forget a pin so the next connection re-pins (admin, audited)
+
+# SSH certificate authority (OpenSSH user CA — ssh-keygen only, no agent on the host)
+GET    /api/v1/ssh-ca                     Status + public key (sshCa.read)
+POST   /api/v1/ssh-ca                     Initialise the CA (sshCa.manage)
+POST   /api/v1/ssh-ca/rotate              New CA key (sshCa.manage)
+POST   /api/v1/ssh-ca/:id/retire          Stop issuing from a CA (sshCa.manage)
+PUT    /api/v1/ssh-ca/:id/policy          Principals, extensions, TTL cap (sshCa.manage)
+POST   /api/v1/ssh-ca/:id/selftest        Round-trip the CA through ssh-keygen (sshCa.manage)
+GET    /api/v1/ssh-ca/certificates        Issued certificates (sshCa.read; non-managers see their own)
+GET    /api/v1/ssh-ca/certificates/:id    Detail with parsed validity (sshCa.read)
+GET|POST /api/v1/ssh-ca/me                Your registered public keys (sshCredential.manage)
+DELETE /api/v1/ssh-ca/me/:id              Revoke one of your keys (sshCredential.manage)
+POST   /api/v1/ssh-ca/me/challenge        Proof-of-possession challenge (sshCredential.manage)
+POST   /api/v1/ssh-ca/me/verify           Complete proof of possession (sshCredential.manage)
+POST   /api/v1/ssh-ca/me/certificate/preview  Show what would be issued, sign nothing (sshCa.sign)
+POST   /api/v1/ssh-ca/me/certificate      Mint a certificate (sshCa.sign, audited)
+
+# Recorded terminal sessions (reads and downloads are audited)
+GET    /api/v1/ssh-sessions              List (sshSession.read)
+GET    /api/v1/ssh-sessions/search       Search transcripts (sshSession.search)
+GET    /api/v1/ssh-sessions/live/active  Who is on a host right now (sshSession.read)
+GET    /api/v1/ssh-sessions/:id          Metadata + command verdicts + transcript (sshSession.read)
+GET    /api/v1/ssh-sessions/:id/events   Recorded events (sshSession.read)
+GET    /api/v1/ssh-sessions/:id/cast     Download the .cast (sshSession.download)
+DELETE /api/v1/ssh-sessions/:id          Delete a recording (sshSession.manage, audited)
+
+# Command filter (a deny-list, not a sandbox)
+GET    /api/v1/ssh-command-filter         Rules + counts (commandFilter.read)
+POST   /api/v1/ssh-command-filter         Create (commandFilter.manage; a bypass rule needs commandFilter.bypass)
+PUT    /api/v1/ssh-command-filter/:id     Update (commandFilter.manage)
+DELETE /api/v1/ssh-command-filter/:id     Delete (commandFilter.manage)
+GET    /api/v1/ssh-command-filter/events  Block events (commandFilter.read)
 
 # Credential vault
 GET    /api/v1/vault/status
