@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Per-channel quiet hours** with their own time zone. Quiet hours *defer* an outbox row to the next awake instant
     instead of dropping it, and `ALERT_MAX_EVENT_AGE_MS` still bounds the wait. The `30 2 * * *` spring-forward
     behaviour inherited from croner 11 is documented and tested.
-  - Settings → **Maintenance**, **Escalation**, and **Status pages** pages, "under maintenance" badges on servers and
+  - **Maintenance Windows**, **Escalation**, and **Status pages** pages in the sidebar (deliberately *not* called
+    just "Maintenance": **Settings → Maintenance** already exists and prunes probe history, which is unrelated), "under maintenance" badges on servers and
     services, an app-wide banner while a fleet window is live, and acknowledge buttons. New permission
     `maintenanceWindow` (`read|create|update|delete|acknowledge`) — deliberately named so it does not collide with the
     pre-existing `maintenance.manage`, which prunes probe-history storage and is unrelated.

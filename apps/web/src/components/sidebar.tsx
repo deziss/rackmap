@@ -117,7 +117,7 @@ const navSections: NavSection[] = [
   {
     title: "Alerting",
     items: [
-      { to: "/maintenance", label: "Maintenance", icon: Wrench, permission: "maintenanceWindow.read" },
+      { to: "/maintenance", label: "Maintenance Windows", icon: Wrench, permission: "maintenanceWindow.read" },
       { to: "/escalation", label: "Escalation", icon: PhoneCall, permission: "escalationPolicy.read" },
       { to: "/status-pages", label: "Status Pages", icon: MonitorDot, permission: "statusPage.read" },
     ],
