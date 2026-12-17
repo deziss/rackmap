@@ -1159,7 +1159,8 @@ model UserSshPublicKey {
 /// dir); this row is the index, the search key and the access-control point.
 model SshSessionRecord {
   id          Int       @id @default(autoincrement())
-  /// Deterministic on-disk name stem, e.g. "s42-3-1765000000000-a1b2c3d4".
+  /// Deterministic on-disk name stem, e.g. "s42-3". Derived only from the session
+  /// and server ids so the row and the files it names can never disagree.
   /// Only [A-Za-z0-9._-] is ever produced, so it cannot escape the recording
   /// directory when it is joined onto the base path.
   slug        String    @unique

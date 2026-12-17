@@ -96,16 +96,23 @@ export function resetRecordingDirCache(): void {
 }
 
 /**
- * Deterministic, inert filename stem: `s<id>-<serverId>-<epoch>-<rand>`, then run
- * through `safeFileStem` so nothing but [A-Za-z0-9._-] can ever reach a path join.
- * The random suffix keeps two sessions in the same millisecond apart without
- * relying on a database unique violation to do it.
+ * The ONE definition of a recording's name: `s<sessionId>-<serverId>`.
+ *
+ * It must stay a pure function of the session id. `createSessionRow` writes this
+ * value into the row, and `startRecording` derives the `.cast` and `.index.json`
+ * filenames from it independently — so anything non-deterministic here (a
+ * timestamp, a random suffix) makes the row and the files disagree. That is not
+ * cosmetic: `recordingPaths()`, retention and purge all rebuild the name from the
+ * stored slug, so a divergent slug leaves every recording un-deletable and its
+ * index unreadable while the database happily reports it as purged.
+ *
+ * Uniqueness comes from the primary key, which is why no nonce is needed. The
+ * result is still pushed through `safeFileStem` so nothing but [A-Za-z0-9._-] can
+ * ever reach a path join.
  */
-export function buildSlug(input: { sessionId: number; serverId?: number | null; at?: number }): string {
-  const at = input.at ?? Date.now();
+export function buildSlug(input: { sessionId: number; serverId?: number | null }): string {
   const server = input.serverId ?? 0;
-  const raw = `s${input.sessionId}-${server}-${at}-${randomBytes(4).toString("hex")}`;
-  return safeFileStem(raw, 100);
+  return safeFileStem(`s${input.sessionId}-${server}`, 100);
 }
 
 // ── open / write / close ────────────────────────────────────────────────────
