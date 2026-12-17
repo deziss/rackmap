@@ -53,12 +53,23 @@ function sslSeverity(daysRemaining: number): AlertSeverity {
 export function cleanDomain(domain: string): string {
   let cleaned = domain.trim();
   cleaned = cleaned.replace(/^https?:\/\//i, "");
-  cleaned = cleaned.split("/")[0].split("?")[0];
+  // split() always yields at least one element, but with noUncheckedIndexedAccess
+  // the index still reads as possibly undefined.
+  cleaned = (cleaned.split("/")[0] ?? "").split("?")[0] ?? "";
   if (!cleaned.startsWith("*.") && cleaned.includes(":")) {
-    cleaned = cleaned.split(":")[0];
+    cleaned = cleaned.split(":")[0] ?? cleaned;
   }
   return cleaned;
 }
+
+/**
+ * `family` is a `net.connect` option that `tls.connect` accepts and forwards,
+ * and Node's docs list it, but `tls.ConnectionOptions` does not declare it (it
+ * omits every inherited `net` option that is not also a TLS option). Passing it
+ * inline makes all four `tls.connect` overloads fail to match, which TypeScript
+ * reports against the last one. A named type keeps the option without a cast.
+ */
+type TlsConnectOptions = tls.ConnectionOptions & { family?: number };
 
 function connectAndGetCert(
   host: string,
@@ -69,15 +80,16 @@ function connectAndGetCert(
   return new Promise((resolve, reject) => {
     let resolved = false;
     try {
+      const options: TlsConnectOptions = {
+        host: targetHost,
+        port: 443,
+        servername: sni,
+        family: 4, // A record only: an AAAA target is probed on IPv6 by its own entry
+        rejectUnauthorized: false, // We want to parse expired certs too
+        timeout: timeoutMs,
+      };
       const socket = tls.connect(
-        {
-          host: targetHost,
-          port: 443,
-          servername: sni,
-          family: 4,
-          rejectUnauthorized: false, // We want to parse expired certs too
-          timeout: timeoutMs,
-        },
+        options,
         () => {
           const cert = socket.getPeerCertificate();
           socket.destroy();
