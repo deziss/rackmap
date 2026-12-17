@@ -1,4 +1,4 @@
-import type { QuietHoursEntry } from "@inv/shared";
+import { QuietHours, type QuietHoursEntry } from "@inv/shared";
 
 /**
  * Per-channel quiet hours (T1-3).
@@ -14,6 +14,17 @@ import type { QuietHoursEntry } from "@inv/shared";
  * Window boundaries are half-open: [start, end). A quiet span that ends at
  * 07:00 lets a delivery through at exactly 07:00.
  */
+
+/**
+ * Read a channel's stored `quietHours` jsonb. Anything malformed is treated as
+ * "no quiet hours": a broken schedule must never become a mute button on the
+ * whole channel, which is the opposite of what the feature is for.
+ */
+export function parseQuietHours(raw: unknown): QuietHoursEntry[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const parsed = QuietHours.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
 
 /** "HH:mm" → minutes past local midnight. Throws on anything else. */
 export function parseHHMM(v: string): number {

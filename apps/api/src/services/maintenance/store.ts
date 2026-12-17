@@ -328,7 +328,7 @@ export interface SuppressionDecision {
   underMaintenance: boolean;
 }
 
-const NOT_SUPPRESSED: SuppressionDecision = {
+export const NOT_SUPPRESSED: SuppressionDecision = {
   suppressed: false,
   suppressedBy: null,
   windowId: null,
@@ -409,6 +409,39 @@ export async function downHostsWithWindows(
     select: { id: true, ip: true },
   });
   return new Map(down.map((h) => [h.ip, h.id]));
+}
+
+/**
+ * Should this alert be silenced? The one question every caller asks, asked in
+ * one place: a server covered by its window, or a service covered by its own
+ * window or by its down host's window.
+ *
+ * Empty coverage (no windows at all, the normal case) costs no queries, so the
+ * alert path pays nothing when nobody is doing maintenance.
+ */
+export async function decideAlertSuppression(
+  target: { serverId?: number | null; serviceId?: number | null },
+  now: Date = new Date(),
+): Promise<SuppressionDecision> {
+  const coverage = await loadCoverage(now);
+  if (!coverage.globalSpan && coverage.byServer.size === 0 && coverage.byService.size === 0 && coverage.dependentHosts.size === 0) {
+    return NOT_SUPPRESSED;
+  }
+  if (target.serviceId != null) {
+    if (target.serverId != null || coverage.dependentHosts.size === 0) {
+      return decideServiceSuppression(coverage, { id: target.serviceId, serverIp: null }, now);
+    }
+    // Dependent suppression needs the service's host, which is the one fact not
+    // on the event. Only fetched when a dependent-suppressing window exists.
+    const svc = await prisma.service.findUnique({
+      where: { id: target.serviceId },
+      select: { serverIp: true },
+    });
+    const down = svc?.serverIp ? await downHostsWithWindows(now, coverage) : new Map<string, number>();
+    return decideServiceSuppression(coverage, { id: target.serviceId, serverIp: svc?.serverIp ?? null }, now, down);
+  }
+  if (target.serverId != null) return decideServerSuppression(coverage, target.serverId, now);
+  return NOT_SUPPRESSED;
 }
 
 /**
