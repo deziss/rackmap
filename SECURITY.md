@@ -3,15 +3,27 @@
 RackMap stores SSH credentials, runs root commands, and opens shells on production infrastructure. Security reports
 are taken seriously.
 
+> **Telemetry, the threat model, and exactly what the licence activation request sends** live
+> in **[docs/SECURITY.md](docs/SECURITY.md)** — including the field-by-field statement of the
+> Licencia ping and the offline / air-gap activation path. This file is the reporting channel
+> GitHub renders (only a root `SECURITY.md` feeds the "Report a vulnerability" form), plus the
+> scope and hardening checklists.
+
 ## Supported versions
 
 | Version | Supported |
 |---------|:---------:|
-| 1.0.x   | ✅ Security fixes and bug fixes |
-| 0.8.x   | ⚠️ Critical security fixes only — please plan your [upgrade to 1.0](MIGRATION.md#upgrading-08x--100) |
+| 1.2.x   | ✅ Security fixes and bug fixes |
+| 1.1.x   | ⚠️ Critical and High security fixes only |
+| 1.0.x   | ⚠️ Critical security fixes only — please plan your [upgrade](MIGRATION.md#upgrading-08x--100) |
+| 0.8.x   | ⚠️ Critical security fixes only, no deadline |
 | < 0.8   | ❌ |
 
 Security fixes land on the latest minor release. Please upgrade before reporting an issue against an older version.
+The response-time targets behind that table (7 days for Critical/High on the latest minor,
+21 days on the previous one, ≥12 months of fixes per release, published advisories) and what
+we explicitly do *not* promise are written down in
+[docs/SECURITY.md — Supported versions and our CVE commitment](docs/SECURITY.md#1-supported-versions-and-our-cve-commitment).
 
 ## Reporting a vulnerability
 
