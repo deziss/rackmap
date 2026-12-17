@@ -3,15 +3,19 @@ import { ALERT_DELIVERY_STATUSES, HEARTBEAT_STATUSES, RUNBOOK_RUN_STATUSES } fro
 import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
+import { byStatus, escapeLabel, renderMetric, type Sample } from "./prom-format.js";
+import { renderGpuSeries } from "./gpu-series.js";
 
 /**
  * Prometheus exposition endpoint.
  *
  * RackMap deliberately does not persist a time series of its own: live CPU,
- * memory, disk and GPU readings are collected over SSH on demand and discarded.
- * Building a TSDB inside the application database would be the wrong tool. Exposing the current
- * state here instead lets Prometheus do the storing, Grafana the graphing and
- * Alertmanager the alerting — all of which already exist in most fleets.
+ * memory and disk readings are collected over SSH on demand and discarded.
+ * Building a TSDB inside the application database would be the wrong tool.
+ * Exposing the current state here instead lets Prometheus do the storing,
+ * Grafana the graphing and Alertmanager the alerting — all of which already
+ * exist in most fleets. The single exception is the GPU series below, which must
+ * be stored because "under 5% for six hours" has no answer from a snapshot.
  *
  * Mounted under /api/v1 so it inherits API-key authentication. Scrape it with:
  *
@@ -33,45 +37,15 @@ import { requirePermission } from "../../middleware/require-permission.js";
  * Series added for heartbeats, patches and drift carry `server_id` next to the
  * hostname: hostnames are not unique, and the id joins against the
  * `rackmap_server_id` label that service discovery attaches to exporter targets.
+ *
+ * The GPU and inference series (see gpu-series.ts for the full label contract)
+ * come from the two history tables the GPU feature maintains. They are the only
+ * series here read from stored samples rather than current state, because idle
+ * and right-sizing are windowed questions.
  */
 
 /** Window for the "recent activity" gauges (runbook runs, alert deliveries). */
 const RECENT_WINDOW_MS = 24 * 3600 * 1000;
-
-/** Escape a Prometheus label value per the exposition format. */
-function escapeLabel(value: string): string {
-  return value
-    .replace(/\\/g, "\\\\")
-    .replace(/\n/g, "\\n")
-    .replace(/"/g, '\\"')
-    // The format defines no other escapes; a raw CR or NUL confuses some parsers.
-    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, " ");
-}
-
-type Sample = { labels?: Record<string, string>; value: number };
-
-/**
- * One sample per known status, zero-filled, plus any status the database holds
- * that the constants do not know yet. A status that drops to zero then reads 0
- * rather than vanishing, so dashboards and alerts on it keep working.
- */
-function byStatus(known: readonly string[], rows: Array<{ status: string; _count: { _all: number } }>): Sample[] {
-  const counts = new Map<string, number>(known.map((s) => [s, 0]));
-  for (const row of rows) counts.set(row.status, (counts.get(row.status) ?? 0) + row._count._all);
-  return [...counts].map(([status, value]) => ({ labels: { status }, value }));
-}
-
-function renderMetric(name: string, help: string, type: "gauge" | "counter", samples: Sample[]): string {
-  const lines = [`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`];
-  for (const { labels, value } of samples) {
-    if (!Number.isFinite(value)) continue;
-    const labelPart = labels && Object.keys(labels).length > 0
-      ? "{" + Object.entries(labels).map(([k, v]) => `${k}="${escapeLabel(v)}"`).join(",") + "}"
-      : "";
-    lines.push(`${name}${labelPart} ${value}`);
-  }
-  return lines.join("\n");
-}
 
 export const metricsExportRoutes = new Hono()
   .use(requireSession)
@@ -360,6 +334,10 @@ export const metricsExportRoutes = new Hono()
         [{ value: activeGrants }],
       ),
     );
+
+    // GPU + inference sections. Read-only queries; a deployment with no GPU
+    // history yields nothing here and the rest of the scrape is unaffected.
+    blocks.push(...(await renderGpuSeries(now)));
 
     return c.text(blocks.join("\n\n") + "\n", 200, {
       // Prometheus text exposition format, version 0.0.4.
