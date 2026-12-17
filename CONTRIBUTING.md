@@ -112,21 +112,22 @@ this on every start). To change the schema:
    NAME=$(date -u +%Y%m%d%H%M%S)_add_widget_table
    pnpm exec prisma migrate diff \
      --from-migrations prisma/migrations \
-     --to-schema-datamodel prisma/schema.prisma \
-     --shadow-database-url "$SHADOW_DATABASE_URL" \
+     --to-schema prisma/schema.prisma \
      --script --output /tmp/migration.sql
    mkdir prisma/migrations/$NAME && mv /tmp/migration.sql prisma/migrations/$NAME/migration.sql
    ```
 
-   The shadow database is scratch space that Prisma wipes; never point it at real data.
+   The shadow database is scratch space that Prisma wipes; never point it at real data. Prisma 7 has no
+   `--shadow-database-url` flag: it reads `SHADOW_DATABASE_URL` through `prisma.config.ts`, so the export above is
+   what takes effect. It also renamed `--to-schema-datamodel` to `--to-schema`. Prisma refuses to run when the
+   shadow and main URLs name the same database, so `DATABASE_URL` must point somewhere else.
 3. Read the generated SQL, then apply it to your dev database with `pnpm --filter @inv/api db:deploy`.
 4. Confirm there is no drift left. This is the check CI runs, and it fails the build on any difference (exit code 2):
 
    ```bash
    pnpm exec prisma migrate diff \
      --from-migrations prisma/migrations \
-     --to-schema-datamodel prisma/schema.prisma \
-     --shadow-database-url "$SHADOW_DATABASE_URL" \
+     --to-schema prisma/schema.prisma \
      --exit-code
    ```
 

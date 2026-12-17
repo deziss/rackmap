@@ -68,6 +68,9 @@ COPY --from=builder /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=builder /app/apps/api/package.json ./apps/api/package.json
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
 COPY --from=builder /app/apps/api/prisma ./apps/api/prisma
+# Prisma 7 moved the CLI's connection URL out of schema.prisma and into this
+# file. `migrate deploy` below cannot find a database without it.
+COPY --from=builder /app/apps/api/prisma.config.ts ./apps/api/prisma.config.ts
 COPY --chmod=755 apps/api/entrypoint.sh ./apps/api/entrypoint.sh
 
 WORKDIR /app/apps/api

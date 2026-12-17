@@ -40,7 +40,8 @@ jobs:
       TEST_DATABASE_URL: postgresql://rackmap:rackmap_ci@localhost:5432/rackmap_ci_test?schema=public
       # Scratch database for `migrate diff --from-migrations`; Prisma wipes it.
       SHADOW_DATABASE_URL: postgresql://rackmap:rackmap_ci@localhost:5432/rackmap_ci_shadow?schema=public
-      # schema.prisma reads env("DATABASE_URL"); point it at the test database.
+      # Prisma 7 reads the CLI's connection URL from prisma.config.ts, which
+      # reads this variable (schema.prisma can no longer carry a `url`).
       DATABASE_URL: postgresql://rackmap:rackmap_ci@localhost:5432/rackmap_ci_test?schema=public
 
     steps:
@@ -73,12 +74,17 @@ jobs:
       # Fails when schema.prisma and the committed migrations disagree — a
       # model changed without a migration, or a migration edited or truncated
       # after the fact. Exit code 2 means "there is a diff".
+      #
+      # Prisma 7 renamed --to-schema-datamodel to --to-schema and dropped
+      # --shadow-database-url: the shadow URL now comes from prisma.config.ts,
+      # which reads SHADOW_DATABASE_URL from the environment. Prisma refuses to
+      # run if the shadow database and DATABASE_URL name the same database, so
+      # this job needs both variables.
       - name: Check for migration drift
         run: >-
           pnpm --filter @inv/api exec prisma migrate diff
           --from-migrations prisma/migrations
-          --to-schema-datamodel prisma/schema.prisma
-          --shadow-database-url "$SHADOW_DATABASE_URL"
+          --to-schema prisma/schema.prisma
           --exit-code
 
       # Must run before typecheck: apps/web's TanStack route tree

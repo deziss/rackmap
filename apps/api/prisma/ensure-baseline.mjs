@@ -24,6 +24,22 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
+
+/**
+ * Prisma 7 needs a driver adapter on every client. This stays inline rather
+ * than importing src/db-client.js: that is TypeScript built into hashed tsup
+ * chunks with no standalone entry, and this script must run from the repo and
+ * from the image alike, before the app has started.
+ */
+function prismaFromEnvironment() {
+  return new PrismaClient({
+    adapter: new PrismaPg({
+      connectionString: process.env.DATABASE_URL,
+      connectionTimeoutMillis: 5_000,
+    }),
+  });
+}
 
 /** The first migration; the one a truncated 0.9-dev baseline left failed. */
 const BASELINE = "20260921000000_postgres_baseline";
@@ -49,9 +65,18 @@ function prismaCli() {
   return ["exec", "prisma"];
 }
 
-/** Prisma's "database does not exist" — expected on a first boot against a bare server. */
+/**
+ * Prisma's "database does not exist" — expected on a first boot against a bare server.
+ *
+ * Under Prisma 7 the pg adapter reports every connection failure as P2010 and
+ * puts the real reason in meta.driverAdapterError.cause, so the old P1003 test
+ * alone would turn a normal first boot into "could not inspect the database"
+ * and abort container start. Both forms are matched.
+ */
 function isMissingDatabase(err) {
-  return err?.errorCode === "P1003" || err?.code === "P1003";
+  if (err?.errorCode === "P1003" || err?.code === "P1003") return true;
+  const cause = err?.meta?.driverAdapterError?.cause;
+  return cause?.kind === "DatabaseDoesNotExist" || cause?.originalCode === "3D000";
 }
 
 /**
@@ -62,7 +87,7 @@ function isMissingDatabase(err) {
  * "Server" is an unmapped model, so its table name is case-sensitive.
  */
 async function needsBaseline() {
-  const prisma = new PrismaClient();
+  const prisma = prismaFromEnvironment();
   try {
     const tables = await prisma.$queryRaw`
       SELECT table_name AS name
@@ -132,7 +157,7 @@ async function main() {
   // aborts rather than dropping anything, which is exactly the guarantee we
   // want here. The old image passed --accept-data-loss; this deliberately does
   // not.
-  execFileSync("pnpm", [...prismaCli(), "db", "push", "--skip-generate"], {
+  execFileSync("pnpm", [...prismaCli(), "db", "push"], {
     stdio: "inherit",
   });
 

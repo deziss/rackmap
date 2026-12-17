@@ -1,11 +1,23 @@
 import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { PrismaClient } from "@prisma/client";
+import { configDotenv } from "dotenv";
+import { createPrismaClient } from "../src/db-client.js";
 
-const prisma = new PrismaClient({
-  log: ["error", "warn"],
-});
+// This script runs standalone (`tsx scripts/migrate-sqlite-to-postgres.ts`),
+// so it loads .env itself instead of going through src/env.js and its schema
+// validation. DATABASE_URL is the PostgreSQL target; Prisma 7 cannot read it
+// from the schema any more, so the client would have nothing to connect to
+// without it.
+configDotenv();
+
+const targetUrl = process.env["DATABASE_URL"];
+if (!targetUrl) {
+  console.error("DATABASE_URL is not set. Add it to apps/api/.env or export it before running.");
+  process.exit(1);
+}
+
+const prisma = createPrismaClient(targetUrl, ["error", "warn"]);
 
 const SQLITE_DB_PATH = path.resolve(process.cwd(), "prisma/dev.db");
 
@@ -176,10 +188,10 @@ sys.stdout.write(json.dumps({'data': data, 'seqs': seqs}))
     }
 
     // Check inserted count
-    const [{ count }]: Array<{ count: bigint | number }> = await prisma.$queryRawUnsafe(
+    const counted = await prisma.$queryRawUnsafe<Array<{ count: bigint | number }>>(
       `SELECT count(*) FROM "${table}";`
     );
-    const insertedCount = Number(count);
+    const insertedCount = Number(counted[0]?.count ?? 0);
     const match = sourceCount === insertedCount;
 
     migrationResults.push({

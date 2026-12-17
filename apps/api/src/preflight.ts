@@ -20,7 +20,8 @@
  * CMD. Bare-metal: `pnpm --filter @inv/api preflight`.
  */
 
-import { PrismaClient } from "@prisma/client";
+import type { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "./db-client.js";
 
 // ── Group 1: schema ──────────────────────────────────────────────────────────
 // This import IS the check. ./env.js loads .env exactly as the app does —
@@ -58,25 +59,33 @@ function databaseHost(raw: string): string {
   }
 }
 
-/**
- * Bound the connect attempt. Without this a wrong host hangs on the OS TCP
- * timeout — well over a minute — and the container looks stuck rather than
- * misconfigured.
- */
-function withConnectTimeout(raw: string): string {
-  try {
-    const url = new URL(raw);
-    if (!url.searchParams.has("connect_timeout")) url.searchParams.set("connect_timeout", "5");
-    return url.toString();
-  } catch {
-    return raw;
-  }
-}
-
 function prismaErrorCode(err: unknown): string | undefined {
   const e = err as { errorCode?: unknown; code?: unknown } | null;
   const code = e?.errorCode ?? e?.code;
   return typeof code === "string" ? code : undefined;
+}
+
+/**
+ * What the driver adapter said the failure was.
+ *
+ * Prisma 7 connects through `pg`, so a connection problem no longer arrives as
+ * P1000/P1001/P1003. It arrives as P2010 ("the driver reported this") with the
+ * real diagnosis in `meta.driverAdapterError.cause`, whose `kind` is one of
+ * DatabaseNotReachable / AuthenticationFailed / DatabaseDoesNotExist. The old
+ * codes are still matched below because $connect() can still produce them.
+ */
+type AdapterFailure = "unreachable" | "credentials" | "missing" | "none";
+
+function adapterFailure(err: unknown): AdapterFailure {
+  const e = err as {
+    meta?: { driverAdapterError?: { cause?: { kind?: unknown; originalCode?: unknown } } };
+  } | null;
+  const cause = e?.meta?.driverAdapterError?.cause;
+  if (!cause) return "none";
+  if (cause.kind === "DatabaseNotReachable") return "unreachable";
+  if (cause.kind === "AuthenticationFailed" || cause.originalCode === "28P01") return "credentials";
+  if (cause.kind === "DatabaseDoesNotExist" || cause.originalCode === "3D000") return "missing";
+  return "none";
 }
 
 function errorMessage(err: unknown): string {
@@ -150,23 +159,29 @@ async function checkConnectivity(prisma: PrismaClient): Promise<DatabaseState> {
     // errorCode undefined — every case below would collapse into the generic
     // branch. $connect() sets P1000/P1001/P1003; SELECT 1 then proves the
     // connection is actually usable and not merely open.
+    //
+    // Under Prisma 7 the adapter connects lazily, so $connect() alone resolves
+    // even with a wrong password and every diagnosis arrives from the query.
+    // Both calls stay: $connect() still reports what it can, and the query is
+    // what actually proves usability.
     await prisma.$connect();
     await prisma.$queryRaw`SELECT 1`;
     return "reachable";
   } catch (err) {
     const code = prismaErrorCode(err);
+    const failure = adapterFailure(err);
     const target: StartupProblem["name"] = "DATABASE_URL";
     const status = redactDatabaseUrl(env.DATABASE_URL);
     const host = databaseHost(env.DATABASE_URL);
 
-    if (code === "P1003") {
+    if (code === "P1003" || failure === "missing") {
       // Not fatal, and deliberately so: `migrate deploy` creates the database a
       // moment later. ensure-baseline.mjs treats P1003 the same way.
       console.log("[preflight] Database does not exist yet; migrate deploy will create it.");
       return "missing";
     }
 
-    if (code === "P1001") {
+    if (code === "P1001" || failure === "unreachable") {
       if (IN_DOCKER && (host === "localhost" || host === "127.0.0.1" || host === "::1")) {
         // Nothing in the compose stack ever points the API at its own
         // loopback, so this is the built-in development default showing
@@ -220,7 +235,7 @@ async function checkConnectivity(prisma: PrismaClient): Promise<DatabaseState> {
       ], closingLine(IN_DOCKER));
     }
 
-    if (code === "P1000") {
+    if (code === "P1000" || failure === "credentials") {
       die("the database rejected the credentials:", [
         {
           name: target,
@@ -306,7 +321,7 @@ async function main(): Promise<void> {
   emitWarnings();
   checkDatabaseUrlShape();
 
-  const prisma = new PrismaClient({ datasourceUrl: withConnectTimeout(env.DATABASE_URL) });
+  const prisma = createPrismaClient(env.DATABASE_URL);
   let state: DatabaseState;
   try {
     state = await checkConnectivity(prisma);

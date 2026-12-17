@@ -1,5 +1,5 @@
 import { execSync } from "node:child_process";
-import { PrismaClient } from "@prisma/client";
+import { createPrismaClient } from "../db-client.js";
 
 /**
  * Runs once per `vitest run`, before any spec file: bring the test database's
@@ -22,9 +22,15 @@ export default async function globalSetup() {
 
   const apiDir = new URL("../..", import.meta.url).pathname;
   try {
-    execSync("pnpm exec prisma db push --skip-generate --schema=./prisma/schema.prisma", {
+    // --url, not just the DATABASE_URL environment variable: prisma.config.ts
+    // loads .env with override enabled, and in the child process NODE_ENV is
+    // still unset, so the env var alone would be replaced by the real database
+    // from .env and this command would push the test schema onto it. --url wins
+    // over the config file. (--skip-generate, needed on Prisma 6, no longer
+    // exists: generate is a separate step and db push never runs it.)
+    execSync(`pnpm exec prisma db push --url=${JSON.stringify(url)}`, {
       cwd: apiDir,
-      env: { ...process.env, DATABASE_URL: url },
+      env: { ...process.env, DATABASE_URL: url, NODE_ENV: "test" },
       stdio: "pipe",
     });
   } catch (err: any) {
@@ -32,7 +38,7 @@ export default async function globalSetup() {
     throw err;
   }
 
-  const prisma = new PrismaClient({ datasourceUrl: url });
+  const prisma = createPrismaClient(url);
   try {
     const tables = await prisma.$queryRaw<{ tablename: string }[]>`
       SELECT tablename FROM pg_tables

@@ -4,5 +4,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src", "prisma/seed.ts", "tsup.config.ts", "vitest.config.ts"]
+  "include": ["src", "prisma/seed.ts", "prisma.config.ts", "scripts", "tsup.config.ts", "vitest.config.ts"]
 }
