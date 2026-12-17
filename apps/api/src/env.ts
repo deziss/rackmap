@@ -122,6 +122,64 @@ export const EnvSchema = z.object({
   ALERT_THRESHOLD_CPU: z.coerce.number().min(0).max(100).default(90),
   ALERT_THRESHOLD_RAM: z.coerce.number().min(0).max(100).default(95),
   ALERT_THRESHOLD_DISK: z.coerce.number().min(0).max(100).default(90),
+  // T1-1 — GPU / AI-inference fleet mode. All agentless: the GPU sampler reuses
+  // the metrics SSH path, the inference probes reuse the outbound HTTP policy.
+  GPU_COLLECT_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /** Budget for the read-only GPU probe script on the host. */
+  GPU_SSH_TIMEOUT_MS: z.coerce.number().int().min(2000).default(12_000),
+  GPU_SAMPLE_INTERVAL_MS: z.coerce.number().int().min(30_000).default(300_000),
+  /**
+   * "gpu" probes only hosts the inventory says have GPUs (gpuCount > 0 or a
+   * GpuType); "all" probes every server, so a newly added GPU is found without
+   * an inventory edit — at the cost of one extra SSH round-trip per host.
+   */
+  GPU_SAMPLE_TARGETS: z.enum(["gpu", "all"]).default("gpu"),
+  /**
+   * Days of GPU history kept. This is the one time series RackMap stores, and
+   * the prune is what keeps it from becoming the TSDB the project avoids; it
+   * must be long enough to cover GPU_IDLE_SUSTAINED_HOURS with margin.
+   */
+  GPU_SAMPLE_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(14),
+  /** A GPU at or below this utilization counts as idle. */
+  GPU_IDLE_UTIL_PCT: z.coerce.number().min(0).max(100).default(5),
+  /** …for at least this many consecutive hours before it is reported as idle. */
+  GPU_IDLE_SUSTAINED_HOURS: z.coerce.number().min(0.5).max(720).default(6),
+  /** Right-sizing target: the util a shrunk fleet should be running at. */
+  GPU_RIGHTSIZING_TARGET_UTIL_PCT: z.coerce.number().min(10).max(100).default(70),
+  /** Alert when a GPU stays under GPU_IDLE_UTIL_PCT for GPU_IDLE_SUSTAINED_HOURS. */
+  GPU_IDLE_ALERT_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /** Currency label for $/GPU-hour; purely cosmetic, the maths is unitless. */
+  GPU_PRICE_CURRENCY: z.string().length(3).default("USD"),
+  // Inference endpoint probing (vLLM /metrics, Ollama /_/metrics, llama.cpp).
+  INFERENCE_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  INFERENCE_PROBE_INTERVAL_MS: z.coerce.number().int().min(15_000).default(60_000),
+  INFERENCE_PROBE_TIMEOUT_MS: z.coerce.number().int().min(500).default(5000),
+  /** Metrics bodies are MBs on a busy vLLM; parse a header-sized prefix. */
+  INFERENCE_MAX_RESPONSE_BYTES: z.coerce.number().int().min(16_384).default(1_048_576),
+  INFERENCE_SAMPLE_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(14),
+  // Policy for probe destinations. Separate from ALERT_OUTBOUND_* on purpose
+  // (see lib/outbound-http.ts): inference servers are plain http on a LAN IP,
+  // so these default to permissive on private space while link-local/metadata
+  // addresses stay refused.
+  INFERENCE_OUTBOUND_ALLOW_PRIVATE: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  INFERENCE_OUTBOUND_ALLOW_HTTP: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  INFERENCE_OUTBOUND_ALLOWLIST: z.string().default(""),
+
   // M13 — gates ONLY the browser SSH terminal websocket (ws/ssh.ws.ts), off by default.
   // This is not a general remote-execution kill-switch: /os-users, /logs, /atop/*,
   // /auto-discover and /auto-update still run remote commands over SSH when it is false.
