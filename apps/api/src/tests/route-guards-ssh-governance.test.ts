@@ -3,6 +3,7 @@ import { createApp } from "../app.js";
 import { resetRateLimits } from "../middleware/rate-limit.js";
 import { loginAs } from "./helpers.js";
 import { buildPermissionMap } from "../lib/permissions.js";
+import { prisma } from "../db.js";
 
 /**
  * Route authorization for the three new T1-2 modules.
@@ -210,30 +211,76 @@ describe("bypass rules need break-glass, not merely rule management", () => {
 });
 
 describe("certificate issuance is refused at the HTTP layer without an approval", () => {
-  it("a viewer with no approval cannot mint a certificate", async () => {
-    const added = await req(
-      { name: "add key", method: "POST", path: "/api/v1/ssh-ca/me", body: { publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFOUFw66U5x/XDsVcluRqeHCBEixYDThoQd23QUFXSfU rbac-test-key", label: "rbac" } },
+  /**
+   * This one is deliberately airtight: a viewer holding a registered key must not
+   * be able to mint a certificate, because a CA that signs for anyone with a
+   * public key is a CA that hands out root access. An earlier version of this test
+   * early-returned whenever a fixture was missing, which let it pass while asserting
+   * nothing (the real run reached `ca_not_found` — a 404 that looks like a refusal
+   * but proves only that no CA exists). So every fixture is created here and each
+   * guard has to produce a refusal, not a skip.
+   *
+   * The CA row is inserted directly rather than through POST /ssh-ca: that route
+   * needs the vault unlocked, which is a different test's problem. `no_approval` is
+   * checked before anything touches the private key, so the placeholder ciphertext
+   * is never decrypted.
+   */
+  it("a viewer with a registered key and a live CA still cannot mint a certificate", async () => {
+    const viewerRow = await prisma.user.findUniqueOrThrow({ where: { email: "viewer@inventory.local" } });
+    const server = await prisma.server.create({
+      data: { hostname: "ca-rbac.example.com", ip: "192.0.2.199", username: "ops" },
+    });
+    const ca = await prisma.sshCaKey.create({
+      data: {
+        keyType: "ed25519",
+        fingerprint: "SHA256:ca-rbac-fixture-not-a-real-key",
+        publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICAFIXTUREonly-not-a-real-ca-key rackmap-ca",
+        privateKeyEnc: "not-real-ciphertext",
+        caId: "rackmap-ca:rbac-fixture",
+        comment: "rbac-fixture",
+      },
+    });
+    expect(ca.status).toBe("active");
+
+    // Registered as verified, so `key_unverified` cannot be the reason for the
+    // refusal — the test must fail for the reason it claims to test.
+    const key = await prisma.userSshPublicKey.create({
+      data: {
+        userId: viewerRow.id,
+        publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFOUFw66U5x/XDsVcluRqeHCBEixYDThoQd23QUFXSfU rbac-test-key",
+        label: "rbac",
+        keyType: "ssh-ed25519",
+        fingerprint: "SHA256:rbac-test-fingerprint-not-used-for-crypto",
+        status: "verified",
+        verifiedAt: new Date(),
+      },
+    });
+
+    // The viewer can reach the endpoint at all (sshCa.sign is a viewer permission),
+    // so what stops them is the issuance rule, not the RBAC middleware.
+    const gate = await req({ name: "list my keys", method: "GET", path: "/api/v1/ssh-ca/me" }, viewer);
+    expect(gate.status).toBe(200);
+
+    const mint = await req(
+      { name: "mint", method: "POST", path: "/api/v1/ssh-ca/me/certificate", body: { serverId: server.id, publicKeyId: key.id } },
       viewer,
     );
-    // A pre-existing key from another spec is fine; either way we need an id.
-    const list = await req({ name: "list", method: "GET", path: "/api/v1/ssh-ca/me" }, viewer);
-    const items = (await list.json()).items ?? [];
-    if (items.length === 0) {
-      // ssh-keygen absent in this environment means no fingerprint can be computed.
-      expect([201, 400, 503]).toContain(added.status);
-      return;
-    }
-    const keyId = items[0].id;
-    const server = await req({ name: "servers", method: "GET", path: "/api/v1/servers?take=1" }, admin);
-    if (![200, 201].includes(server.status)) return;
-    const body = await server.json();
-    const serverId = (body.items ?? body)[0]?.id;
-    if (!serverId) return;
+    expect(mint.status).toBe(403);
+    expect(((await mint.json()) as { error: { code: string } }).error.code).toBe("no_approval");
 
-    const mint = await req({ name: "mint", method: "POST", path: "/api/v1/ssh-ca/me/certificate", body: { serverId, publicKeyId: keyId } }, viewer);
-    // 403 no_approval / 403 key_unverified / 404 / 423 are all refusals. 2xx is not.
-    expect(mint.status).toBeGreaterThanOrEqual(400);
-    expect(mint.status).toBeLessThan(500);
+    // Preview is informational, so it answers 200 — with an explicit refusal
+    // instead of a signed certificate. A `allowed: true` here would be the bug.
+    const preview = await req(
+      { name: "preview", method: "POST", path: "/api/v1/ssh-ca/me/certificate/preview", body: { serverId: server.id, publicKeyId: key.id } },
+      viewer,
+    );
+    expect(preview.status).toBe(200);
+    const pv = (await preview.json()) as { allowed: boolean; reason?: string };
+    expect(pv.allowed).toBe(false);
+    expect(pv.reason).toBe("no_valid_approval");
+
+    // And nothing was written: a refusal must not leave a usable certificate row.
+    expect(await prisma.sshUserCertificate.count({ where: { userId: viewerRow.id } })).toBe(0);
   });
 });
 

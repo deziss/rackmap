@@ -213,7 +213,7 @@ describe("capture fidelity", () => {
     const { id, recorder } = await openSession();
     const row0 = await prisma.sshSessionRecord.findUniqueOrThrow({ where: { id } });
     expect(row0.status).toBe("recording");
-    const firstLine = fs.readFileSync(castPath(row0.slug), "utf8").split("\n")[0];
+    const firstLine = fs.readFileSync(castPath(row0.slug), "utf8").split("\n")[0] ?? "";
     expect(JSON.parse(firstLine).version).toBe(1);
     // Facts learned at close go in the row/index, NOT back into the cast header.
     recorder!.output("x");

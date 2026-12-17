@@ -199,10 +199,10 @@ describe("tracker lifecycle", () => {
   it("keeps per-tracker state isolated (two operators must not splice sequences)", () => {
     const a = createInputLineTracker();
     const b = createInputLineTracker();
-    a.push("hostA\u001b");
-    b.push("hostB\r");
-    expect(b.lines?.length ?? 0).toBe(0);
+    // `a` is left holding a truncated escape sequence; `b` must not complete it.
+    expect(a.push("hostA\u001b").lines).toEqual([]);
     expect(b.push("hostB\r").lines).toEqual(["hostB"]);
+    // `a`'s buffer survives untouched, so the escape resolves against `a`'s line.
     expect(a.push("[D" + "!" + "\r").lines).toEqual(["host!A"]);
   });
 
