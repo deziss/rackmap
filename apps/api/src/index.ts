@@ -16,6 +16,7 @@ import { startRunbookBackground, stopRunbookBackground } from "./services/runboo
 import { startPatchScheduler, stopPatchScheduler } from "./services/patch-scheduler.js";
 import { startDriftScheduler, stopDriftScheduler } from "./services/drift-scheduler.js";
 import { startAccessGrantSweeper, stopAccessGrantSweeper } from "./services/access-grant-sweeper.js";
+import { startRecordingRetention, stopRecordingRetention } from "./services/ssh-session.service.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
 import type { Server } from "node:http";
@@ -51,6 +52,10 @@ async function main() {
     startPatchScheduler();
     startDriftScheduler();
     startAccessGrantSweeper();
+    // Recording retention mirrors the status-history retention it sits beside:
+    // a .cast is a record of everything typed on a production host, so it has to
+    // expire on its own rather than by someone remembering to clean up.
+    startRecordingRetention();
   });
 
   injectWebSocket(server as unknown as Server);
@@ -71,6 +76,7 @@ async function main() {
     stopPatchScheduler();
     stopDriftScheduler();
     stopAccessGrantSweeper();
+    stopRecordingRetention();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
     (server as unknown as Server).close();
     await prisma.$disconnect().catch(() => {});

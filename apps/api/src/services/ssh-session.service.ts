@@ -385,7 +385,14 @@ function createRecorder(state: RecorderState): SessionRecorder {
 
 // ── session rows ────────────────────────────────────────────────────────────
 
-export interface CreateSessionRowInput extends StartRecordingInput {}
+/**
+ * `sessionId` is deliberately absent: the caller cannot know it before the row
+ * exists. The recording file name embeds the row id, so the row is always inserted
+ * first and its id handed to `startRecording` — a recording that exists only on
+ * disk would be invisible to search, retention and the permission checks that gate
+ * reads.
+ */
+export type CreateSessionRowInput = Omit<StartRecordingInput, "sessionId">;
 
 /**
  * Insert the row first, then open the files: the `.cast` filename embeds the row

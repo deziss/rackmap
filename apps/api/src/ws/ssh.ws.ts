@@ -10,6 +10,15 @@ import { writeAuditDirect } from "../lib/audit.js";
 import { connectToServer, sshErrorToHttp, type SshTarget } from "../services/ssh.service.js";
 import type { Client } from "ssh2";
 import { prisma } from "../db.js";
+import {
+  createSessionRow,
+  recordCommandBestEffort,
+  startRecording,
+  type SessionRecorder,
+} from "../services/ssh-session.service.js";
+import { evaluateCommand, FILTER_DISCLAIMER, type CompiledRule } from "../lib/command-filter.js";
+import { createInputLineTracker, alternateScreenChange } from "../lib/tty-input-parser.js";
+import { loadCompiledRules } from "../modules/ssh-command-filter/command-filter.service.js";
 
 // Global + per-user concurrency caps for an RCE-capable feature.
 let activeCount = 0;
@@ -26,8 +35,17 @@ const MAX_SSH_AUTH_ATTEMPTS = 5;
 
 type SessionUser = { id: string; email: string; role?: string | null; banned?: boolean | null };
 
-/** Result of an authorization evaluation — ok, or why not. */
-type AuthzResult = { ok: true; user: SessionUser } | { ok: false; reason: string };
+/**
+ * Result of an authorization evaluation — ok (and WHAT authorised it), or why not.
+ *
+ * `authBasis` exists for the session recording: a recording that cannot say which
+ * approval let the person in is much harder to turn into "should this have
+ * happened?". It is derived from the same query that already decides access, so it
+ * cannot disagree with the decision.
+ */
+type AuthzResult =
+  | { ok: true; user: SessionUser; authBasis: string; accessRequestId: number | null }
+  | { ok: false; reason: string };
 
 /**
  * Evaluate, from scratch, whether the holder of these request headers may hold an
@@ -56,10 +74,7 @@ async function evaluateAuthorization(headers: Headers, id: number): Promise<Auth
   if (user.banned) return { ok: false, reason: "account banned" };
 
   const role = user.role ?? "viewer";
-  // Admin has direct SSH permission; viewers/editors need an approved AccessRequest.
-  if (can(role, "server", "ssh")) return { ok: true, user };
-
-  const req = await prisma.accessRequest.findFirst({
+  const approved = await prisma.accessRequest.findFirst({
     where: {
       requesterId: user.id,
       serverId: id,
@@ -67,8 +82,26 @@ async function evaluateAuthorization(headers: Headers, id: number): Promise<Auth
       status: "approved",
       OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
     },
+    select: { id: true },
+    orderBy: [{ expiresAt: "desc" }, { id: "desc" }],
   });
-  if (req) return { ok: true, user };
+
+  // The DECISION below is unchanged from before recording existed, on purpose:
+  // adding an audit feature must not silently widen who may hold a root terminal.
+  // Admin has direct SSH permission; viewers/editors need an approved AccessRequest.
+  if (can(role, "server", "ssh")) {
+    // Attribute to the request when one exists; "role:admin" only when the role
+    // alone is what put them here.
+    return {
+      ok: true,
+      user,
+      authBasis: approved ? `request:${approved.id}` : "role:admin",
+      accessRequestId: approved?.id ?? null,
+    };
+  }
+  if (approved) {
+    return { ok: true, user, authBasis: `request:${approved.id}`, accessRequestId: approved.id };
+  }
 
   return { ok: false, reason: "ssh access no longer granted" };
 }
@@ -97,10 +130,14 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
         return { onOpen: (_e, ws) => ws.close(1008, "unauthorized") };
       }
       const actor = initial.user;
+      const authBasis = initial.authBasis;
+      const accessRequestId = initial.accessRequestId;
 
       // Per-connection state (this factory runs once per socket).
       let client: Client | null = null;
       let stream: ClientChannel | null = null;
+      // Resolved once the shell channel exists; the command filter is meaningless
+      // without one and must not swallow keystrokes before it does.
       let target: SshTarget | null = null;
       let startedAt = 0;
       let counted = false;
@@ -115,8 +152,42 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
       let authAttempts = 0;
       let closeReason: string | null = null;
 
+      // ── recording + command filter (per socket) ────────────────────────────
+      // Null when SSH_RECORDING_ENABLED is false or the file could not be opened;
+      // every use below is optional-chained, because a broken recording must never
+      // take a working terminal down with it.
+      let recorder: SessionRecorder | null = null;
+      let sessionId = 0;
+      let filterRules: CompiledRule[] = [];
+      let filterEnabled = env.SSH_COMMAND_FILTER_ENABLED;
+      // Break-glass is the permission, not a rule: it is recorded as action
+      // "bypass" so a reviewer can see the filter was skipped rather than satisfied.
+      const breakGlass = can(actor.role ?? "viewer", "commandFilter", "bypass");
+      const inputTracker = createInputLineTracker();
+      // The filter is only meaningful against a SHELL prompt. While a full-screen
+      // program owns the terminal (vim, less, top, a REPL) there is no command line
+      // to read, and claiming the filter is working there would be a lie.
+      let inAlternateScreen = false;
+      let started = false;
+      // Inbound keystrokes that arrived BEFORE the rule set finished loading. The
+      // filter can only judge a line once it has the rules, so frames that arrive in
+      // that window are held rather than forwarded: passing them straight through
+      // would mean the earliest commands of every session are the only ones never
+      // evaluated, which is exactly the gap a policy is supposed to close. Bounded,
+      // because a held queue is memory an unauthenticated-by-now socket can grow.
+      let filterReady = false;
+      const pendingInbound: string[] = [];
+      const MAX_PENDING_INBOUND = 64;
+
       const ctx = { actorId: actor.id, actorEmail: actor.email, ip };
 
+      /**
+       * Tear the socket down, then seal the recording.
+       *
+       * `stream?.end()`/`client?.end()` happen first so no further output can arrive
+       * while the recorder is being closed; `finish()` is idempotent and serialised,
+       * so the max-duration timer racing this path cannot double-close the file.
+       */
       const cleanup = () => {
         if (cleanedUp) return;
         cleanedUp = true;
@@ -138,8 +209,31 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
             action: "server.ssh_close",
             entity: "server",
             entityId: String(id),
-            after: { durationMs, hostname: target?.hostname ?? null, reason: closeReason },
+            after: {
+              durationMs,
+              hostname: target?.hostname ?? null,
+              reason: closeReason,
+              authBasis,
+              sessionId: sessionId || null,
+            },
           });
+        }
+        // Keystrokes still held for a rule set that never arrived are dropped, not
+        // flushed: the socket is gone, and forwarding them anywhere is impossible.
+        pendingInbound.length = 0;
+        if (recorder) {
+          void recorder.finish(closeReason ?? "closed").catch((err) => console.error("[ssh] recording finish failed:", err));
+        } else if (sessionId) {
+          // A row exists but no recorder does: recording was off, or the file could
+          // not be opened. The recorder's own finish() is what normally seals a row,
+          // so without this the row stays "recording" until the 6-hour orphan sweep
+          // and the UI lists a finished session as live.
+          void prisma.sshSessionRecord
+            .update({
+              where: { id: sessionId },
+              data: { status: "closed", endedAt: new Date(), closedAt: new Date(), endReason: closeReason ?? "closed" },
+            })
+            .catch((err) => console.error("[ssh] could not seal session row:", err));
         }
       };
 
@@ -206,6 +300,264 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
         reauthTimer.unref?.();
       }
 
+      /**
+       * Open the session row and the .cast. Called once, from openShell, because a
+       * recording with no SSH activity behind it would be noise and a failed connect
+       * should not look like a session in the recorder.
+       *
+       * Returns false when recording could not start. The terminal still opens — an
+       * audit facility that takes a working console down with it gets switched off,
+       * and its absence is stated to the operator and in the log instead.
+       */
+      async function beginSession(
+        conn: { client: Client; target: SshTarget },
+        ws: { send: (data: any) => void },
+      ): Promise<void> {
+        if (started) return;
+        started = true;
+        try {
+          filterRules = await loadCompiledRules();
+        } catch (err) {
+          console.error("[ssh] command rules could not be loaded; filtering disabled for this session:", err);
+          filterRules = [];
+          filterEnabled = false;
+          try {
+            ws.send(JSON.stringify({ t: "filter", enabled: false, reason: "rules-unavailable" }));
+          } catch { /* socket gone */ }
+        }
+        try {
+          sessionId = await createSessionRow({
+            serverId: id,
+            hostname: conn.target.hostname,
+            targetHost: conn.target.ip,
+            targetUser: conn.target.username,
+            actorId: actor.id,
+            actorEmail: actor.email,
+            serverUsername: conn.target.username,
+            actorRole: actor.role ?? null,
+            authBasis,
+            accessRequestId,
+            ip,
+            cols: 80,
+            rows: 24,
+            idleTimeoutMs: env.SSH_IDLE_TIMEOUT_MS,
+            maxSessionMs: env.SSH_MAX_SESSION_MS,
+          });
+          recorder = startRecording({
+            sessionId,
+            serverId: id,
+            hostname: conn.target.hostname,
+            targetHost: conn.target.ip,
+            targetUser: conn.target.username,
+            actorId: actor.id,
+            actorEmail: actor.email,
+            serverUsername: conn.target.username,
+            actorRole: actor.role ?? null,
+            authBasis,
+            accessRequestId,
+            ip,
+            cols: 80,
+            rows: 24,
+            idleTimeoutMs: env.SSH_IDLE_TIMEOUT_MS,
+            maxSessionMs: env.SSH_MAX_SESSION_MS,
+          });
+          if (recorder) {
+            recorder.note(`session ${sessionId} — ${actor.email} → ${conn.target.username}@${conn.target.ip} (${conn.target.hostname}) authorised by ${authBasis}`);
+            ws.send(JSON.stringify({ t: "recording", sessionId, slug: recorder.slug }));
+          } else if (env.SSH_RECORDING_ENABLED) {
+            // Only a genuine failure to open the file is a "failed" session. When
+            // recording is simply switched off the row is an accurate log of a
+            // session that happened, not an error someone has to explain.
+            await prisma.sshSessionRecord.update({
+              where: { id: sessionId },
+              data: { status: "failed", endReason: "recording file could not be opened", endedAt: new Date(), closedAt: new Date() },
+            });
+          }
+        } catch (err) {
+          console.error("[ssh] session recording could not start:", err);
+          recorder = null;
+        }
+      }
+
+      /**
+       * Flush keystrokes that arrived while the rules were still loading, then open
+       * the filter for business. Runs only after beginSession has resolved, so every
+       * line that reaches the host has been judged against a real rule set.
+       */
+      function releasePendingInbound(ws: { send: (data: any) => void }): void {
+        filterReady = true;
+        const held = pendingInbound.splice(0, pendingInbound.length);
+        for (const frame of held) {
+          try {
+            handleInboundData(frame, ws);
+          } catch (err) {
+            console.error("[ssh] could not replay buffered input:", err);
+          }
+        }
+      }
+
+      /** Write a blocked command to the audit log and the recording. */
+      function auditBlock(line: string, matched: string[], reason: string): void {
+        void writeAuditDirect({
+          ctx,
+          category: "security",
+          action: "ssh_command.block",
+          entity: "server",
+          entityId: String(id),
+          after: {
+            line: line.slice(0, 2000),
+            matchedRuleIds: matched,
+            hostname: target?.hostname ?? null,
+            targetUser: target?.username ?? null,
+            sessionId: sessionId || null,
+            reason,
+            historyRecallUsed: false,
+            note: "Deny-list on the typed command line; not a sandbox (see docs).",
+          },
+        }).catch((err) => console.error("[ssh] block audit failed:", err));
+      }
+
+      /**
+       * Filter one submitted line, before its Enter keystroke is forwarded.
+       * Returns true when the line must NOT reach the host.
+       */
+      function filterLine(line: string, historyRecallUsed: boolean, ws: { send: (data: any) => void }): boolean {
+        const offsetSec = startedAt > 0 ? (Date.now() - startedAt) / 1000 : 0;
+        if (!filterEnabled || !stream) {
+          recordCommandBestEffort({ sessionId, offsetSec, line, action: "allow", ruleAction: "filter-disabled", actorId: actor.id, serverId: id });
+          return false;
+        }
+        if (inAlternateScreen) {
+          // A full-screen program owns the terminal: there is no shell command line
+          // to read. Saying so beats pretending the line was checked.
+          recordCommandBestEffort({ sessionId, offsetSec, line, action: "allow", ruleAction: "alternate-screen", actorId: actor.id, serverId: id });
+          return false;
+        }
+        const decision = evaluateCommand(line, filterRules, { enabled: true, breakGlass, historyRecallUsed });
+        if (decision.blocked) {
+          recordCommandBestEffort({
+            sessionId,
+            offsetSec,
+            line,
+            action: "block",
+            matchedRuleIds: decision.matched.join(","),
+            ruleAction: "block",
+            actorId: actor.id,
+            serverId: id,
+          });
+          auditBlock(line, decision.matched, decision.reason);
+          recorder?.note(`blocked: ${line}`);
+          try {
+            ws.send(enc.encode(`\r\n*** command blocked by RackMap policy: ${decision.message} ***\r\n`));
+            ws.send(JSON.stringify({ t: "blocked", line: line.slice(0, 500), ruleIds: decision.matched, message: decision.message }));
+          } catch { /* socket gone */ }
+          return true;
+        }
+        if (decision.action === "bypass") {
+          // Break-glass and bypass rules are recorded as bypass, never as allow.
+          recordCommandBestEffort({
+            sessionId,
+            offsetSec,
+            line,
+            action: "bypass",
+            matchedRuleIds: decision.matched.join(","),
+            ruleAction: decision.reason,
+            actorId: actor.id,
+            serverId: id,
+          });
+          if (decision.reason === "break-glass") {
+            void writeAuditDirect({
+              ctx,
+              category: "security",
+              action: "ssh_command.break_glass_use",
+              entity: "server",
+              entityId: String(id),
+              after: { line: line.slice(0, 2000), sessionId: sessionId || null, hostname: target?.hostname ?? null },
+            }).catch(() => undefined);
+          }
+          return false;
+        }
+        recordCommandBestEffort({
+          sessionId,
+          offsetSec,
+          line,
+          action: "allow",
+          ruleAction: decision.reason || null,
+          actorId: actor.id,
+          serverId: id,
+        });
+        if (decision.reason === "history-recall") {
+          recorder?.note(`command recalled from shell history — text not visible to the filter`);
+        }
+        return false;
+      }
+
+      /**
+       * Erase the shell's half-typed line after a refusal.
+       *
+       * The keystrokes of that line were already forwarded (the PTY echoed them and
+       * the shell has them in its line editor), so the Enter that was withheld is not
+       * enough: leaving the text in readline's buffer would mean the next thing the
+       * operator types continues the blocked command. Ctrl-U is what the operator
+       * would have pressed themselves, and a bare CR then gets a clean prompt back.
+       * No fake prompt is printed — the shell's own prompt is what should appear.
+       */
+      function abortFilteredLine(line: string): void {
+        try {
+          stream?.write("\x15\x15\r");
+          stream?.write("\r\n\x1b[31m[RackMap] command blocked by policy — the line was cleared.\x1b[0m\r\n");
+        } catch (err) {
+          console.error("[ssh] could not clear blocked line:", err);
+        }
+        inputTracker.clear();
+        // Say it again where a scrolling operator will still see it.
+        void line;
+      }
+
+      /**
+       * Record one inbound keystroke frame, judge any command lines it completes,
+       * and forward it to the shell.
+       *
+       * Keystrokes are recorded verbatim first, then reassembled into command lines.
+       * The filter can only act at the Enter that ENDS a line, and that Enter may not
+       * be the last character of this frame (a paste can contain several lines), so
+       * the frame is forwarded up to — but never past — a blocked line.
+       */
+      function handleInboundData(data: string, ws: { send: (data: any) => void }): void {
+        if (!stream || cleanedUp) return;
+        recorder?.input(data);
+        const result = inputTracker.push(data);
+        if (result.interrupted) {
+          // Ctrl-C: whatever was typed was never submitted, so nothing to judge.
+          // Recorded as the raw keystroke only.
+          stream.write(data);
+          return;
+        }
+        if (result.lines.length === 0) {
+          stream.write(data);
+          return;
+        }
+        let offset = 0;
+        for (const line of result.lines) {
+          // Forward everything typed since the previous line, including this line's
+          // Enter, so the shell sees exactly what the operator typed.
+          const cr = data.indexOf("\r", offset);
+          const upto = cr >= 0 ? cr + 1 : data.length;
+          const chunk = data.slice(offset, Math.min(upto, data.length));
+          offset = upto;
+          if (filterLine(line, result.historyRecallUsed, ws)) {
+            abortFilteredLine(line);
+            // Anything typed after the blocked line in the same frame is dropped with
+            // it: forwarding the tail would resume a command the operator has NOT seen
+            // the refusal for.
+            return;
+          }
+          if (chunk.length > 0) stream.write(chunk);
+        }
+        const tail = data.slice(offset);
+        if (tail.length > 0) stream.write(tail);
+      }
+
       // Shared shell-open logic used from both onOpen (stored creds) and
       // onMessage (client-supplied password after need_password prompt).
       function openShell(conn: { client: Client; target: SshTarget }, ws: { send: (data: any) => void; close: (code?: number, reason?: string) => void }) {
@@ -228,7 +580,34 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
             action: "server.ssh_open",
             entity: "server",
             entityId: String(id),
-            after: { hostname: target?.hostname ?? null },
+            after: { hostname: target?.hostname ?? null, authBasis },
+          });
+
+          // Recording/command-filter setup runs OUT OF BAND: nothing a user types is
+          // forwarded or judged until it resolves, which is what keeps a filtered
+          // command from reaching the host in the window before the rules are loaded.
+          void beginSession(conn, ws).then(() => {
+            if (cleanedUp || !stream) return;
+            // Rules and recording now exist: judge and release anything typed while
+            // they were loading, before this session's first command can slip past.
+            releasePendingInbound(ws);
+            if (filterEnabled) {
+              ws.send(
+                JSON.stringify({
+                  t: "filter",
+                  enabled: true,
+                  denyRules: filterRules.filter((r) => r.action === "block").length,
+                  breakGlass,
+                  disclaimer: FILTER_DISCLAIMER,
+                }),
+              );
+            }
+          }).catch((err) => {
+            // beginSession swallows its own failures, so reaching here is a bug, not
+            // an expected state. Unblocking the terminal is the right response to a
+            // bug; freezing it with buffered keystrokes would be worse.
+            console.error("[ssh] session setup rejected:", err);
+            if (!cleanedUp && stream) releasePendingInbound(ws);
           });
 
           resetIdle(ws);
@@ -240,8 +619,36 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
             ws.close(4001, "max session duration");
           }, env.SSH_MAX_SESSION_MS);
 
-          st.on("data", (d: Buffer) => ws.send(new Uint8Array(d)));
-          st.stderr.on("data", (d: Buffer) => ws.send(new Uint8Array(d)));
+          // Output is recorded, and it is also where full-screen programs are
+          // detected: the alternate-screen switch is the only reliable signal that
+          // what follows is a vim/less/top session with no shell command line.
+          st.on("data", (d: Buffer) => {
+            const text = d.toString("utf8");
+            const screen = alternateScreenChange(text);
+            if (screen === "enter" && !inAlternateScreen) {
+              inAlternateScreen = true;
+              inputTracker.reset();
+              recorder?.note("full-screen program started (alternate screen): command filtering not in effect");
+              try {
+                ws.send(JSON.stringify({ t: "filter", enabled: false, reason: "alternate-screen" }));
+              } catch { /* socket gone */ }
+            } else if (screen === "leave" && inAlternateScreen) {
+              inAlternateScreen = false;
+              inputTracker.reset();
+              recorder?.note("full-screen program exited: command filtering active again");
+              if (filterEnabled) {
+                try {
+                  ws.send(JSON.stringify({ t: "filter", enabled: true, reason: "shell" }));
+                } catch { /* socket gone */ }
+              }
+            }
+            recorder?.output(text);
+            ws.send(new Uint8Array(d));
+          });
+          st.stderr.on("data", (d: Buffer) => {
+            recorder?.output(d.toString("utf8"));
+            ws.send(new Uint8Array(d));
+          });
           st.on("close", () => ws.close(1000, "shell closed"));
         });
       }
@@ -367,10 +774,29 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
           // by dribbling junk at it.
           if (msg.t === "d" && typeof msg.d === "string") {
             resetIdle(ws);
-            stream.write(msg.d);
+            // Until beginSession has resolved there is no rule set to judge this
+            // frame against. Hold it (bounded) rather than letting the first commands
+            // of a session bypass a filter that is about to be applied to the rest.
+            if (!filterReady) {
+              if (pendingInbound.length < MAX_PENDING_INBOUND) pendingInbound.push(msg.d);
+              else {
+                // Overflow: flush what we have so the operator is not frozen, and
+                // say plainly that this session's input was not fully filtered.
+                recorder?.note("input buffered past the cap: some keystrokes were forwarded before the filter was ready");
+                filterReady = true;
+                const held = pendingInbound.splice(0, pendingInbound.length);
+                for (const frame of held) stream?.write(frame);
+                stream?.write(msg.d);
+              }
+              return;
+            }
+            handleInboundData(msg.d, ws);
           } else if (msg.t === "r") {
             resetIdle(ws);
-            stream.setWindow(Number(msg.r) || 24, Number(msg.c) || 80, 0, 0);
+            const rows = Number(msg.r) || 24;
+            const cols = Number(msg.c) || 80;
+            recorder?.resize(cols, rows);
+            stream.setWindow(rows, cols, 0, 0);
           }
         },
 
