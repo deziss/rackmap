@@ -1,0 +1,39 @@
+# GitHub reads this file and renders a "Sponsor" button on the repo and on every
+# issue and PR. It is also what curated lists and self-hosted readers look for as
+# a signal that the project is not a marketing stunt.
+#
+# ---------------------------------------------------------------------------
+# ACTION REQUIRED BY THE MAINTAINER — the placeholders below are deliberately
+# left empty so that nothing publishes a link to an account that does not exist.
+# Uncomment ONLY the entries you have actually created, and delete the rest.
+# Creating an account and then filling the value in is the whole task; there is
+# nothing else to build for this file to work.
+# ---------------------------------------------------------------------------
+
+# GitHub Sponsors (github.com/sponsors). Create the profile at
+# https://github.com/sponsors — this is the single highest-value entry because
+# GitHub renders a Sponsor button everywhere and adds the repo to the sponsors
+# directory.
+# github: # e.g. deziss
+
+# Open Collective — a fiscal-sponsorship artefact procurement departments
+# recognise, and the model Uptime Kuma uses alongside GitHub Sponsors.
+# https://opencollective.com/apply
+# open_collective: # e.g. rackmap
+
+# LibrePay — how awesome-selfhosted itself is funded; useful for donors who
+# avoid both GitHub's and Open Collective's payment rails.
+# liberapay: # e.g. rackmap
+
+# Ko-fi / Buy Me a Coffee / Patreon / issuehunt / tidelift / custom:
+# these all render as extra buttons. Add a `custom:` list with full URLs only
+# for pages that already exist.
+# custom:
+#   - https://opencollective.com/rackmap
+
+# Notes for future editors of this file:
+#   - Never list a platform you have not enabled. A 404 sponsor link is worse
+#     for trust than no sponsor button at all.
+#   - RackMap is AGPL-3.0 and carries a paid tier (see docs/open-core.md).
+#     Individual sponsorship is separate from and does not grant any licence
+#     entitlement, feature flag, or support SLA. Say so on the sponsor page.

@@ -181,4 +181,23 @@ Common scopes: `api`, `web`, `shared`, `db`, `ssh`, `ssl`, `servers`, `services`
 ## License
 
 By contributing, you agree that your contributions are licensed under the
-[GNU AGPL-3.0](LICENSE), the same license that covers this project.
+[GNU AGPL-3.0](LICENSE), the same license that covers this project. The repository is
+`AGPL-3.0-only` — declared as `"license": "AGPL-3.0-only"` in the root and every workspace
+`package.json`, and as the full canonical GNU text in [`LICENSE`](LICENSE) (the file must stay
+byte-identical to <https://www.gnu.org/licenses/agpl-3.0.txt>; GitHub's license detector
+fingerprints it, and a reflowed or trimmed copy reports `NOASSERTION` instead of AGPL-3.0).
+
+### SPDX headers
+
+Source files do **not** carry license headers today, and we are not mass-editing the ~370
+TypeScript, TSX, Python and `.mjs` files to add them. The convention going forward, one line at
+the top of a new file:
+
+```ts
+// SPDX-License-Identifier: AGPL-3.0-only
+```
+
+Add it when you are already editing a file's first lines; do not open a header-only PR. If a
+separately-licensed tree is ever introduced (the `ee/` proposal in
+[docs/open-core.md](docs/open-core.md)), files in it use that tree's identifier instead —
+headers are how the boundary stays auditable.

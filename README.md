@@ -20,6 +20,15 @@ complete audit trail — **without installing a single agent on a target host.**
 
 ![RackMap dashboard — fleet overview with live status, environment split, project allocation, and GPU inventory](docs/screenshots/dashboard.png)
 
+<!-- HERO GIF SLOT (launch kit) — replace this HTML comment with ONE image line once the
+     ~60-second demo is recorded and committed, e.g.:
+
+     ![RackMap demo — fleet dashboard, live GPU metrics, browser SSH terminal, runbook approval](docs/screenshots/rackmap-demo.gif)
+
+     Intended content: dashboard → live metrics on a GPU host → browser terminal → a runbook
+     run with the second-admin approval step → the audit entry it writes. Until the file
+     actually exists, do NOT add the image line: a broken hero image is worse than none. -->
+
 </div>
 
 ---
@@ -43,6 +52,155 @@ Nothing is installed on the machines you manage. That makes it a good fit for:
 | **Credentials encrypted at rest** | AES-256-GCM, plus an optional envelope-encryption vault (PBKDF2 → KEK → DEK) whose passphrase is never stored in the database. |
 | **RBAC + approvals** | admin / editor / viewer, request-and-approve for SSH and password reveal, and a second admin to approve sensitive runbook runs. |
 | **Self-hosted, AGPL-3.0** | Your inventory stays on your infrastructure. One `make up`, PostgreSQL 18 included. |
+
+---
+
+## 🧭 How it compares
+
+RackMap is not the best tool at most of the things it touches, and several excellent free
+tools do one slice of it far better. Here is the honest version — what each neighbour wins on,
+not a feature grid where we tick everything.
+
+Star counts are from the GitHub API, **2026-12-17**; commercial prices are as published on
+that date and are per-organisation figures worth re-checking before you quote them internally.
+
+| Tool | What it actually is | What it does **better** than RackMap | What RackMap adds |
+|---|---|---|---|
+| **[Cockpit](https://github.com/cockpit-project/cockpit)** (15.5k★, LGPL) | Per-host web console, shipped in RHEL/Fedora/Debian | **Closest threat to the whole thesis.** Zero install argument on Red Hat-family boxes — it is already there. One host's terminal, storage, services, logs, VMs, in the browser, free, with a decade of polish. No fleet database, but you rarely need one for three hosts | Multi-host fleet view with an inventory DB and topology, request-and-approve plus an audit trail, alerts across channels, runbooks, SSL and patch tracking over many hosts at once |
+| **[Uptime Kuma](https://github.com/louislam/uptime-kuma)** (95.6k★, MIT) | Uptime and certificate monitoring | 5-minute install, ~25 notification channels vs our 7, public status pages, days-before-expiry views, an enormous user base and free forever | Inventory, SSH execution, browser terminal, patch state, cron/systemd, RBAC with approvals and audit — it watches; RackMap also operates |
+| **[NetBox](https://github.com/netbox-community/netbox)** (22.1k★, Apache-2.0) | The DCIM/IPAM/CMDB standard | Rack U-position modelling, front/rear elevations, power, cable and circuit records, IPAM done properly, a 300+ plugin ecosystem, and a name procurement recognises. **RackMap has no rack-position model at all** (`Server` has location, type and network fields — no U position, no U size) | Live state: metrics over SSH, running processes, patch and drift status, a terminal, automation. NetBox is the plan of record; RackMap is what is true right now. Publishing to NetBox beats competing with it |
+| **[JumpServer](https://github.com/jumpserver/jumpserver)** (32.1k★, GPLv3) | Full PAM / bastion | Real privileged-access management: SSH **and** RDP **and** databases, ticketing, command filtering, **session recording and replay**. Our approval flow is a fraction of what its audit story is | Metrics, GPU inventory, drift, patching, runbooks, cron/systemd — and a single compose file rather than a PAM programme |
+| **[Lansweeper](https://www.lansweeper.com/)** (commercial, from ~$245/mo) | Agent-based + agentless scanning, ITAM | Discovers everything on a mixed OS network including Windows and network gear, deep asset/lifecycle reporting, MSP multi-tenancy, vendor support | Self-hosted flat economics with no per-asset metering, agentless, Linux-only by design, AGPL source you can read |
+| **[Pulseway](https://www.pulseway.com/)** (commercial, per-endpoint + onboarding fee) | Classic RMM | Windows/macOS/Linux from one console, mobile app built for on-call, remote desktop, patch orchestration, an actual support contract | No agent on your servers, no per-endpoint growth tax, no vendor dependency, your data never leaves your network |
+| **[Vuls](https://github.com/future-architect/vuls)** (12.4k★, GPL-3.0) | Agentless CVE/patch scanning, SSH | Far deeper vulnerability data — OVAL/advisory feeds, per-CVE severity, needed-reboot detection, report integrations. If patching is the only thing you need, use it | Everything around the patch report: inventory, terminal, runbooks, drift, alerts, approvals |
+
+Two further honest notes:
+
+- **Teleport** (21.2k★, AGPL) and **JumpServer** mint **short-lived certificates** for access;
+  RackMap stores reusable credentials and reveals them under approval. Short-lived certs are
+  strictly stronger, because afterwards there is nothing left to leak. Our planned answer is an
+  OpenSSH signing CA plus session recording — [see "Why SSH, and no agent"](#-why-ssh-and-no-agent)
+  and [docs/SECURITY.md](docs/SECURITY.md).
+- A wave of young agentless-SSH consoles launched in 2026 (`pantau` 57★ MIT, `vortex` 111★
+  MIT, `LiteDeck` 50★ Apache-2.0, `LemonSees` 48★ MIT, `suar` and `shelldeck` AGPL) — none with
+  traction, most handing away for free what our paid tiers currently gate. If you are comparing us to those, read
+  [docs/open-core.md](docs/open-core.md) — the packaging argument there is a proposal the
+  maintainer has not yet accepted, and the
+  [licensing table](#-licensing-tiers-licencia) is what actually ships today.
+
+---
+
+## 🚫 What RackMap is not
+
+Checked before you waste an evaluation cycle on us:
+
+- **Not an agent platform.** No agent, daemon, collector, "lightweight probe", or push
+  binary — ever. That guarantee is the product; anything that weakened it would break the point.
+- **Not a general APM, tracing, or log-analytics platform.** Grafana, Signoz, OpenLIT, Datadog
+  and Netdata will always out-analyse us. RackMap emits Prometheus series and ships a Grafana
+  dashboard because it wants to *feed* those tools, not replace them.
+- **Not a Kubernetes operator or container-orchestration UI.** It records `k8s` services and
+  NodePorts as inventory; it will not schedule a pod or become Rancher. No container/podman
+  workload inventory exists yet either.
+- **Not for Windows or macOS targets. Not MDM, not remote desktop, not a ticketing/PSA
+  system.** Linux over SSH only. If the fleet is mostly Windows, Tactical RMM, MeshCentral or
+  Pulseway will serve you much better.
+- **Not a SaaS, and not a telemetry endpoint.** No hosted control plane, no account required,
+  no sign-up wall, no phone-home, no update check. Nothing is sent to us except the four
+  optional licence/billing calls in [docs/SECURITY.md](docs/SECURITY.md), all inert unless you
+  configure `LICENCIA_URL`; the only other connections the API opens are to hosts you
+  registered (alerts, probes, SMTP, SSH).
+- **Not an AI copilot that wants your inventory.** No third-party model call exists in the
+  codebase. If AI UX ever ships, it stays local-model or metadata-only, stated up front.
+- **Not a NetBox replacement for deep DCIM/IPAM** — no rack U positions, no elevations, no
+  cabling, no power. Also: no SNMP switch/PDU inventory, no IPMI/Redfish/iLO out-of-band
+  control (there is no way to wake a dead host over SSH), no rack-aware scheduling.
+- **Not yet multi-tenant.** One instance is one team, with a flat role model — no
+  organisations, per-client tenancy, white-labelling, SCIM, SSO/SAML/OIDC or passkeys.
+  There are also no public status pages, no maintenance/suppression windows, no inbound
+  webhooks, no SFTP panel, no subnet scan for onboarding, no OpenAPI spec, no i18n, and no
+  credential rotation. Session recording and command filtering do not exist either:
+  the browser terminal counts auth failures and nothing else.
+- **Not a supported product with an SLA.** It is AGPL software without warranty. There is a
+  published security-fix commitment in [docs/SECURITY.md](docs/SECURITY.md) and a paid support
+  line is *proposed*, not sold.
+
+---
+
+## 🔌 Why SSH, and no agent
+
+Three questions every serious reader asks. These are the real answers, with the file names so
+you can verify them.
+
+### Why no agent?
+
+Because the cost of an agent is not the binary — it is the rollout, the package you own
+forever, the CVE you patch on 400 hosts, the daemon that has to survive upgrades, and the
+security review you must pass before it is allowed anywhere. Agent-based RMM is a fine
+product category; it is just sold to a different buyer than the one who says *"I refuse to
+install software on other people's servers."*
+
+So RackMap connects over SSH, runs commands that already exist on a stock Linux box
+(`nvidia-smi`, `journalctl`, `crontab -l`, `systemctl`, `ss`, `apt`/`dnf`/`zypper`,
+`chage`), parses the text, and disconnects. What that buys: same-day coverage of hosts you do
+not control (colo, customer hardware, an estate you cannot get a change ticket into). What it
+costs, honestly: **agent fidelity is better.** A Netdata or Telegraf agent samples continuously
+with far higher resolution and retention; RackMap samples on a poll, so a 200 ms spike and a
+process that came and went between polls are invisible unless the host runs `atop`. There is a
+reason "ATOP historical replay" exists as a feature. Judge us on inventory + zero-install
+coverage + governance, not as a metrics database.
+
+### How the encryption actually works
+
+Two tiers, and neither key lives in the database.
+
+**At-rest field encryption** (`apps/api/src/lib/crypto.ts`) — server passwords, tokens,
+secrets are sealed with **AES-256-GCM** under a key derived from `APP_ENCRYPTION_KEY` (or
+`APP_ENCRYPTION_PASSPHRASE`) with **scrypt**, using a random per-blob salt; blobs are versioned
+(`v3` is current) so older records can be transparently re-sealed under the modern KDF.
+`passwordEnc` is stripped from every server and service response and redacted in the audit log;
+plaintext only ever crosses the wire through the deliberate, audited reveal path.
+
+**The credential vault** (`apps/api/src/services/vault.service.ts`) — classic envelope
+encryption, stored as `v2.<iv>.<tag>.<cipher>`:
+
+1. **PBKDF2-HMAC-SHA512, 100,000 iterations, on the server** derives a 256-bit *key-encryption
+   key* from your master passphrase and a random salt.
+2. An ephemeral random 256-bit *data-encryption key* seals the secrets with AES-256-GCM.
+3. The DEK is wrapped by the KEK. The database holds the salt, the wrapped DEK, and a verifier
+   — **never the passphrase.**
+4. Unlock happens server-side: the passphrase is sent over the connection, so run RackMap
+   behind TLS (auto-unlock via `VAULT_PASSPHRASE` writes it to `.env` on the host, mode 600;
+   ephemeral unlocks are per-operator and expire after 30 minutes).
+
+Two consequences worth knowing: a stolen database dump is not a set of credentials, and a lost
+passphrase is genuinely terminal — the recovery path (`forceDestroy`) mints a new DEK and makes
+everything under the old one permanently unreadable, behind an explicit checkbox rather than an
+accident. See [Encryption & Credential Vault](#-encryption--credential-vault).
+
+### What the licence ping sends
+
+Nothing by itself. There is no periodic licence ping, no boot-time beacon, and no usage
+telemetry — activation is one HTTP `POST` made **only** when an admin clicks *Activate*, and
+only if `LICENCIA_URL` is set. Its entire body is five fields
+(`apps/api/src/services/license.service.ts`):
+
+```json
+{ "key": "<the key you pasted>", "hardwareId": "<32 hex chars of SHA-256(hostname:MAC) of the RackMap API host>",
+  "deviceName": "<os.hostname() of the RackMap API host>", "os": "linux", "appVersion": "1.2.0" }
+```
+
+No managed server's hostname, IP, port, credential, inventory row, metric or secret is ever
+included — and no host *count* either, since activation is per-install rather than per-host.
+It does send the **RackMap API host's own** cleartext hostname to your licence server, which is
+more than we would like; the fix (a random persisted install id instead) is documented as an
+open item rather than papered over in [docs/SECURITY.md](docs/SECURITY.md#3-field-by-field-what-the-licencia-activation-request-actually-sends).
+
+No network? Fine. A paid tier activates **offline** with an Ed25519-signed lease token that the
+install verifies locally against `LICENCIA_PUBLIC_KEY` (`apps/api/src/services/licencia-crypto.ts`:
+signature, issuer `licencia`, token type, and `exp`), so the token itself carries the
+entitlements. Same shape as n8n's `N8N_LICENSE_ACTIVATION_KEY` / `N8N_LICENSE_CERT` split. When
+it expires, the instance drops to Free limits and deletes nothing.
 
 ---
 
@@ -176,7 +334,9 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | **[API Overview](#-api-overview)** | REST endpoints and required roles |
 | **[Integrations](contrib/README.md)** | Ansible dynamic inventory, Prometheus scrape config and service discovery, Grafana dashboard |
 | **[Contributing](CONTRIBUTING.md)** | Dev setup, tests, migrations, branch and commit conventions, PR checklist |
-| **[Security Policy](SECURITY.md)** | Supported versions and how to report a vulnerability |
+| **[Security Policy](SECURITY.md)** | Supported versions, CVE commitment, scope, and how to report a vulnerability |
+| **[Security, telemetry & the licence ping](docs/SECURITY.md)** | Threat model, the no-telemetry statement, field-by-field activation payload, offline / air-gap activation |
+| **[Open-core model](docs/open-core.md)** | **Proposal** — how licensed functionality is organised, and what each tier should gate |
 | **[Changelog](CHANGELOG.md)** | What changed in each release |
 
 ---
@@ -1154,6 +1314,16 @@ Manage licenses in **Settings → Subscription & Billing** (admin): view node qu
 an offline signed Ed25519 lease token. Activating, deactivating, and checkout are admin-only. Completing a checkout
 requires `BILLING_MODE=simulated`, because there is no payment gateway. In production, a license key is accepted only
 when Licencia can verify it.
+
+**Everything in this table is AGPL-3.0 source in this repository.** The table above describes
+which entitlements a *paid licence* enables; it does not describe a proprietary tree, and there
+is no separate enterprise codebase. Where the paid line *should* sit — and a proposal to move
+licensed functionality into a physically separate `ee/` tree with unlimited hosts on the free
+tier — is argued in [docs/open-core.md](docs/open-core.md). It is a proposal awaiting the
+maintainer's decision, not a description of current behaviour.
+
+For what a licence request actually transmits, see
+[docs/SECURITY.md — what the Licencia activation request sends](docs/SECURITY.md#3-field-by-field-what-the-licencia-activation-request-actually-sends).
 
 ---
 
