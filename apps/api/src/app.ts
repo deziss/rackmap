@@ -75,7 +75,7 @@ export function createApp() {
 
   // Audit sign-in: proxy before the wildcard, clone body so auth.handler can still read it
   app.post("/api/auth/sign-in/email", async (c) => {
-    const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
+    const body = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
     const cloned = new Request(c.req.url, {
       method: "POST",
       headers: c.req.raw.headers,
