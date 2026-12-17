@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "better-auth": "1.7.30",
-    "croner": "^10.0.1",
+    "croner": "^11.1.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

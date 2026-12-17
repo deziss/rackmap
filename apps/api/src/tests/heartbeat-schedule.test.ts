@@ -56,10 +56,12 @@ describe("DST", () => {
     const hb = cron("30 2 * * *", "America/New_York");
     // Saturday's run at 02:30 EST.
     const sat = computeAfterPing(hb, at("2026-03-07T07:31:00Z"));
-    // 02:30 does not exist on Sunday; the schedule places it at 03:30 EDT…
-    expect(iso(sat.expectedAt)).toBe("2026-03-08T07:30:00.000Z");
-    // …but cron runs the skipped job at the jump (03:00 EDT = 07:00Z). That early
-    // ping must count as Sunday's run, not leave 03:30 expected (a false alarm).
+    // 02:30 does not exist on Sunday, so cron runs the job at the jump: 03:00 EDT.
+    // Croner 11 reports that firing instant (croner-rust semantics), which is the
+    // deadline we actually want — expecting 03:30 would page before a run that
+    // already happened.
+    expect(iso(sat.expectedAt)).toBe("2026-03-08T07:00:00.000Z");
+    // The ping arriving at the jump must still count as Sunday's run.
     const sun = computeAfterPing(hb, at("2026-03-08T07:00:20Z"));
     expect(iso(sun.expectedAt)).toBe("2026-03-09T06:30:00.000Z");
     // Monday is back to normal: 02:30 EDT.
@@ -76,9 +78,10 @@ describe("DST", () => {
 
   it("Europe/London spring forward (2026-03-29): a 01:30 job", () => {
     const hb = cron("30 1 * * *", "Europe/London");
+    // 01:30 does not exist on Sunday; cron fires at 02:00 BST (01:00Z) and
+    // croner 11 reports that instant as the next run.
     const sat = computeAfterPing(hb, at("2026-03-28T01:31:00Z"));
-    expect(iso(sat.expectedAt)).toBe("2026-03-29T01:30:00.000Z");
-    // cron fires it at 02:00 BST (01:00Z).
+    expect(iso(sat.expectedAt)).toBe("2026-03-29T01:00:00.000Z");
     const sun = computeAfterPing(hb, at("2026-03-29T01:00:30Z"));
     expect(iso(sun.expectedAt)).toBe("2026-03-30T00:30:00.000Z");
   });
