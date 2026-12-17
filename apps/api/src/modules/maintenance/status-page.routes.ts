@@ -12,7 +12,7 @@ import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
-import { conflict, notFound } from "../../lib/errors.js";
+import { validationError, conflict, notFound } from "../../lib/errors.js";
 import {
   generateStatusPageToken,
   STATUS_PAGE_SELECT,
@@ -48,9 +48,9 @@ async function assertComponentsResolve(components: ComponentInput[]): Promise<vo
     serviceIds.length ? prisma.service.count({ where: { id: { in: serviceIds }, deletedAt: null } }) : 0,
     heartbeatIds.length ? prisma.heartbeat.count({ where: { id: { in: heartbeatIds } } }) : 0,
   ]);
-  if (servers !== new Set(serverIds).size) throw new Error("One or more selected servers no longer exist");
-  if (services !== new Set(serviceIds).size) throw new Error("One or more selected services no longer exist");
-  if (heartbeats !== new Set(heartbeatIds).size) throw new Error("One or more selected heartbeats no longer exist");
+  if (servers !== new Set(serverIds).size) throw validationError("One or more selected servers no longer exist");
+  if (services !== new Set(serviceIds).size) throw validationError("One or more selected services no longer exist");
+  if (heartbeats !== new Set(heartbeatIds).size) throw validationError("One or more selected heartbeats no longer exist");
 }
 
 function componentRows(pageId: number, components: ComponentInput[]) {

@@ -113,10 +113,11 @@ export const EnvSchema = z.object({
     .default("true")
     .transform((v) => v === "true"),
   // ── Public status pages (T1-4) ─────────────────────────────────────────────
-  // Number of segments in a public page's history bar (one per bucket over
-  // historyDays). 60 buckets × N components × N pages is bounded and cheap to
-  // compute with two grouped queries.
-  STATUS_PAGE_HISTORY_BUCKETS: z.coerce.number().int().min(10).max(365).default(60),
+  // The history bar is one bucket per CALENDAR DAY (see bucketHistory), with the
+  // per-page `historyDays` as its length. There is deliberately no
+  // STATUS_PAGE_HISTORY_BUCKETS knob: a partial-day bucket at the left edge made
+  // the first bar look healthier than it was, and a date axis that moves with a
+  // knob is not an axis.
   /** seconds a public status-page payload may be cached (0 disables). */
   STATUS_PAGE_CACHE_SECONDS: z.coerce.number().int().min(0).max(3600).default(30),
   /** Anonymous requests per peer per minute across all public status pages. */

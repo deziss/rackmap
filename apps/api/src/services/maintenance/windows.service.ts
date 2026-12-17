@@ -1,4 +1,5 @@
 import type { MaintenanceWindowDto } from "@inv/shared";
+import { validationError } from "../../lib/errors.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { withJobLock } from "../job-lock.service.js";
@@ -61,11 +62,11 @@ export interface WindowWriteInput {
  */
 export function assertWindowInput(input: WindowWriteInput): void {
   if (input.kind === "one_off") {
-    if (!input.endsAt) throw new Error("A one-off window needs an end time");
+    if (!input.endsAt) throw validationError("A one-off window needs an end time");
     assertSpanAllowed(input.startsAt, input.endsAt);
     return;
   }
-  if (!input.recurrence) throw new Error("A recurring window needs a schedule");
+  if (!input.recurrence) throw validationError("A recurring window needs a schedule");
   assertSpanAllowed(input.startsAt, input.endsAt ?? null);
   const probe = nextOccurrence(
     {
@@ -78,7 +79,7 @@ export function assertWindowInput(input: WindowWriteInput): void {
     // Inclusive of the window's own first minute.
     new Date(input.startsAt.getTime() - 60_000),
   );
-  if (!probe) throw new Error("That schedule never fires inside the window's dates");
+  if (!probe) throw validationError("That schedule never fires inside the window's dates");
 }
 
 /**
@@ -89,7 +90,7 @@ export function assertWindowInput(input: WindowWriteInput): void {
  */
 export async function assertTargetsResolve(input: WindowWriteInput): Promise<void> {
   if (input.scope === "all") return;
-  if (input.targets.length === 0) throw new Error(`Choose at least one ${input.scope} for the window to cover`);
+  if (input.targets.length === 0) throw validationError(`Choose at least one ${input.scope} for the window to cover`);
 
   const serverIds = [...new Set(input.targets.filter((t) => t.kind === "server").map((t) => t.targetId))];
   const serviceIds = [...new Set(input.targets.filter((t) => t.kind === "service").map((t) => t.targetId))];
@@ -99,9 +100,9 @@ export async function assertTargetsResolve(input: WindowWriteInput): Promise<voi
     serviceIds.length ? prisma.service.count({ where: { id: { in: serviceIds }, deletedAt: null } }) : 0,
     tagIds.length ? prisma.tag.count({ where: { id: { in: tagIds } } }) : 0,
   ]);
-  if (servers !== serverIds.length) throw new Error("One or more selected servers no longer exist");
-  if (services !== serviceIds.length) throw new Error("One or more selected services no longer exist");
-  if (tags !== tagIds.length) throw new Error("One or more selected tags no longer exist");
+  if (servers !== serverIds.length) throw validationError("One or more selected servers no longer exist");
+  if (services !== serviceIds.length) throw validationError("One or more selected services no longer exist");
+  if (tags !== tagIds.length) throw validationError("One or more selected tags no longer exist");
 }
 
 function fieldsOf(w: {

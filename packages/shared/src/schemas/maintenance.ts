@@ -262,6 +262,12 @@ export const ActiveMaintenanceDto = z.object({
   showOnStatusPages: z.boolean(),
   serverIds: z.array(z.number().int()),
   serviceIds: z.array(z.number().int()),
+  /**
+   * True for a scope:"all" window, whose id lists are necessarily empty. Without
+   * this, a site-wide freeze would be indistinguishable from a window that covers
+   * nothing, and no "under maintenance" badge would render anywhere.
+   */
+  coversEverything: z.boolean(),
 });
 export type ActiveMaintenanceDto = z.infer<typeof ActiveMaintenanceDto>;
 

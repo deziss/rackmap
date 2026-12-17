@@ -15,7 +15,7 @@ import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
-import { conflict, notFound } from "../../lib/errors.js";
+import { validationError, conflict, notFound } from "../../lib/errors.js";
 import { acknowledgeRun, stepTimeline } from "../../services/maintenance/escalation.js";
 
 /**
@@ -119,8 +119,8 @@ async function assertStepsResolve(steps: { targetKind: "user" | "channel"; userI
     userIds.length ? prisma.user.count({ where: { id: { in: userIds } } }) : 0,
     channelIds.length ? prisma.alertChannel.count({ where: { id: { in: channelIds } } }) : 0,
   ]);
-  if (users !== new Set(userIds).size) throw new Error("One or more escalation users no longer exist");
-  if (channels !== new Set(channelIds).size) throw new Error("One or more escalation channels no longer exist");
+  if (users !== new Set(userIds).size) throw validationError("One or more escalation users no longer exist");
+  if (channels !== new Set(channelIds).size) throw validationError("One or more escalation channels no longer exist");
 }
 
 /** Prisma distinguishes "no value" from SQL NULL for jsonb; a JS null is neither. */

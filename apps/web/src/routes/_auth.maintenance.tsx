@@ -30,7 +30,6 @@ import {
 } from "@/lib/maintenance-api";
 import { MaintenanceWindowFormDialog } from "@/components/maintenance/maintenance-window-form-dialog";
 import {
-  ActiveMaintenanceBanner,
   WindowStateBadge,
   describeWindowSchedule,
   fmtDateTime,
@@ -152,8 +151,6 @@ function MaintenanceWindowsPage() {
       </div>
 
       <div className="flex-1 overflow-auto p-6 space-y-4">
-        <ActiveMaintenanceBanner />
-
         <Tabs defaultValue="windows">
           <TabsList>
             <TabsTrigger value="windows">Windows</TabsTrigger>

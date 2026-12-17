@@ -52,6 +52,7 @@ import { ServerAccessCard } from "@/components/access-grants/server-access-card"
 import { GrantAccessDialog } from "@/components/access-grants/grant-dialog";
 import { applyCronMonitorChange } from "@/lib/heartbeats-api";
 import { ServerAlertChannelsCard } from "@/components/alerts/server-alert-channels-card";
+import { MaintenanceBadge, useMaintenanceFor } from "@/components/maintenance/maintenance-shared";
 import { ServerHeartbeatsCard } from "@/components/heartbeats/server-heartbeats-card";
 import { AtopProcessModal } from "@/components/atop-process-modal";
 import { AddSshKeyDialog } from "@/components/add-ssh-key-dialog";
@@ -203,6 +204,9 @@ function CopySSHButton({
 function ServerDetailPage() {
   const { serverId } = Route.useParams();
   const id = Number(serverId);
+  // Cheaper than a per-row request and it stays accurate for 30 s, which is how
+  // often the suppression view refreshes anyway.
+  const maintenance = useMaintenanceFor("server", id);
   const queryClient = useQueryClient();
 
   const [grantRequest, setGrantRequest] = useState<{ kind: "os_user" | "ssh_key"; username?: string } | null>(null);
@@ -412,6 +416,7 @@ function ServerDetailPage() {
               />
               <h1 className="text-xl font-bold font-mono tracking-tight">{server.hostname}</h1>
             </div>
+            {maintenance.underMaintenance && <MaintenanceBadge endsAt={maintenance.endsAt} />}
             {server.domain && <Badge variant="secondary" className="text-xs">{server.domain}</Badge>}
             {server.environment && (
               <Badge variant="outline" className="text-xs uppercase font-mono tracking-wider">

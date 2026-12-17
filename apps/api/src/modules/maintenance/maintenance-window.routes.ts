@@ -193,6 +193,7 @@ export const maintenanceWindowRoutes = new Hono()
         showOnStatusPages: b.showOnStatusPages,
         serverIds: b.serverIds,
         serviceIds: b.serviceIds,
+        coversEverything: b.coversEverything,
       });
       for (const id of b.serverIds) serverIds.add(id);
       for (const id of b.serviceIds) serviceIds.add(id);
@@ -319,7 +320,9 @@ export const maintenanceWindowRoutes = new Hono()
         recurrence: body.recurrence === undefined ? before.recurrence : (body.recurrence ?? null),
         timezone: body.timezone ?? before.timezone,
         durationMinutes: body.durationMinutes ?? before.durationMinutes,
-        startsAt: (body.startsAt ?? before.startsAt).toString(),
+        // toISOString(), not toString(): Date#toString() drops the milliseconds,
+        // so patching any other field would silently shift the window's start.
+        startsAt: body.startsAt ?? before.startsAt.toISOString(),
         endsAt: body.endsAt === undefined ? (before.endsAt?.toISOString() ?? null) : (body.endsAt ?? null),
         scope: body.scope ?? (before.scope as "server" | "service" | "tag" | "all"),
         targets:
@@ -544,6 +547,20 @@ async function maintenanceState(kind: "server" | "service", id: number): Promise
   const spans = kind === "server" ? serverSpans(coverage, id, now) : serviceSpans(coverage, id, now);
   const span = spans[0] ?? null;
 
+  /*
+   * The BADGE is deliberately wider than the SUPPRESSION. `serverSpans` only
+   * holds windows that actually mute alerts, so a window created with
+   * "suppress alerts" off — a pure calendar marker — would render nowhere, while
+   * the public status page would still show its banner. Banners exist for every
+   * live window, so the informational view reads them and stays consistent.
+   */
+  const declared = coverage.banners.find(
+    (b) =>
+      now >= b.startsAt &&
+      now < b.endsAt &&
+      (b.coversEverything || (kind === "server" ? b.serverIds : b.serviceIds).includes(id)),
+  );
+
   let dependentOnDownHost = false;
   if (kind === "service" && !span) {
     const svc = await prisma.service.findUnique({ where: { id }, select: { serverIp: true } });
@@ -564,11 +581,11 @@ async function maintenanceState(kind: "server" | "service", id: number): Promise
     : false;
 
   return {
-    underMaintenance: !!span,
+    underMaintenance: !!span || !!declared,
     dependentOnDownHost,
-    windowId: span?.windowId ?? null,
-    windowName: span?.windowName ?? null,
-    endsAt: span ? span.endsAt.toISOString() : null,
+    windowId: span?.windowId ?? declared?.windowId ?? null,
+    windowName: span?.windowName ?? declared?.name ?? null,
+    endsAt: (span?.endsAt ?? declared?.endsAt ?? null)?.toISOString() ?? null,
     acknowledged,
   };
 }

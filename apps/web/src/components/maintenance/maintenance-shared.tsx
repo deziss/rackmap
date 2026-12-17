@@ -124,6 +124,28 @@ export function ActiveMaintenanceBanner() {
   );
 }
 
+/**
+ * Which active windows cover this server or service, right now. Derived from the
+ * site-wide active-windows query so a list of 500 rows costs one request, not 500.
+ */
+export function useMaintenanceFor(kind: "server" | "service", id: number | null | undefined) {
+  const { data } = useQuery({
+    queryKey: maintenanceKeys.active,
+    queryFn: fetchActiveMaintenance,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    enabled: id != null,
+  });
+  const covering = (data?.items ?? []).filter(
+    (w) => w.coversEverything || (kind === "server" ? w.serverIds : w.serviceIds).includes(id ?? -1),
+  )[0];
+  return {
+    underMaintenance: !!covering,
+    windowName: covering?.name ?? null,
+    endsAt: covering?.endsAt ?? null,
+  };
+}
+
 export const PUBLIC_STATUS_LABEL: Record<PublicComponentStatus, string> = {
   operational: "Operational",
   degraded: "Degraded performance",

@@ -255,9 +255,13 @@ function ComponentRow({ component: c, page }: { component: PublicComponentDto; p
 }
 
 /**
- * The classic 90-bar strip. A day that contains both downtime and maintenance
+ * One bar per calendar day. A day that contains both downtime and maintenance
  * arrives as two segments, so segments are summed per date rather than assumed
  * to be one-per-day.
+ *
+ * Every day the page publishes is drawn. Truncating to a fixed bar count would
+ * quietly contradict the "90 days"/"365 days" figure printed beside it, so a
+ * long window scrolls instead of lying.
  */
 function HistoryBars({ component: c }: { component: PublicComponentDto }) {
   const days = useMemo(() => {
@@ -270,16 +274,16 @@ function HistoryBars({ component: c }: { component: PublicComponentDto }) {
       cur.down += Math.max(0, 1440 - accounted);
       byDay.set(seg.day, cur);
     }
-    return [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b)).slice(-90);
+    return [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [c.history]);
 
-  // Latest day first: labels read left→right as oldest→newest, matching the bars.
+  // Oldest day first: bars and labels both read left→right as oldest→newest.
   const start = days.length ? days[0]![0] : null;
   const end = days.length ? days[days.length - 1]![0] : null;
 
   return (
     <div className="mt-3">
-      <div className="flex items-end gap-[2px] h-8">
+      <div className="flex items-end gap-px h-8 overflow-x-auto">
         {days.map(([day, v]) => {
           const upPct = (v.up / 1440) * 100;
           const mtPct = (v.maintenance / 1440) * 100;
@@ -287,7 +291,7 @@ function HistoryBars({ component: c }: { component: PublicComponentDto }) {
           return (
             <div
               key={day}
-              className="flex-1 min-w-[3px] rounded-sm overflow-hidden bg-white/5 flex flex-col-reverse"
+              className="flex-1 min-w-[3px] rounded-[1px] overflow-hidden bg-white/5 flex flex-col-reverse"
               title={`${day} · ${upPct.toFixed(1)}% up${mtPct > 0 ? ` · ${mtPct.toFixed(1)}% maintenance` : ""}${downPct > 0.1 ? ` · ${downPct.toFixed(1)}% down` : ""}`}
             >
               <div className="bg-emerald-500" style={{ height: `${upPct}%` }} />
