@@ -587,6 +587,165 @@ evidence survives until you clear it deliberately.
 SSH_HOST_POLICY=accept-any
 ```
 
+### SSH certificate authority
+
+Instead of pasting a long-lived operator key into every host's
+`authorized_keys`, RackMap runs a short-lived **OpenSSH user CA**: an operator
+registers their own public key, proves they hold the private half by signing a
+challenge, and then mints a certificate valid for `SSH_CA_DEFAULT_TTL_MINUTES`.
+When it expires, access expires — there is nothing to hunt down and remove.
+
+Everything is done with `ssh-keygen` and `sshd`'s own `TrustedUserCAKeys`.
+**Nothing is installed on the target host.** Per host you set one line in
+`sshd_config`:
+
+```
+TrustedUserCAKeys /etc/ssh/rackmap_user_ca.pub
+```
+
+…paste the CA public key RackMap prints, and `systemctl reload sshd`. That is the
+entire on-host change. `SSH_CA_ENABLED=false` still lets an operator initialise
+and read the CA public key (so you can prepare `TrustedUserCAKeys` in advance)
+but mints no certificate.
+
+RackMap holds the CA private key encrypted in the database with the existing
+vault; it is decrypted only into a `0700`/`0600` file in `SSH_CA_WORK_DIR` for
+the length of one signing call and removed in a `finally`. A path inside the
+application directory is **refused at boot** — a CA key added to git by
+`git add -A` is unrecoverable — and the OS temp directory is used instead.
+
+Rotating or retiring the CA does not revoke already-issued certificates: OpenSSH
+certificates are stateless. Retiring stops new issuance; a certificate minted
+earlier lives out its own `valid-to`. Short TTLs are the mitigation.
+
+```ini
+SSH_CA_ENABLED=true
+# Lifetime of a minted certificate (5 minutes .. 7 days). An approved access
+# request whose own expiry is sooner wins: the certificate is capped by
+# min(this, approval expiry).
+SSH_CA_DEFAULT_TTL_MINUTES=480
+# Directory for the throwaway files a signing operation needs. Defaults to the
+# OS temp directory. Must be outside the checkout.
+SSH_CA_WORK_DIR=
+```
+
+Requires `ssh-keygen` on the API host. The API image installs it via Alpine's
+`openssh-keygen` (deliberately not the `openssh` metapackage, which would also
+drag an `sshd` server into a container that has no business running one); a
+bare-metal install that lacks it gets an explicit "binary not found" from the CA
+endpoints rather than a certificate that was never signed. Outbound SSH uses the
+`ssh2` library and needs no OpenSSH binaries at all, so this is the only place
+they matter.
+
+```
+GET    /api/v1/ssh-ca                     CA status + public key (sshCa.read)
+POST   /api/v1/ssh-ca                     Initialise (sshCa.manage)
+POST   /api/v1/ssh-ca/rotate              New CA key (sshCa.manage, audited)
+POST   /api/v1/ssh-ca/:id/retire          Stop issuing from this CA (sshCa.manage)
+PUT    /api/v1/ssh-ca/:id/policy          Principals / extensions / TTL (sshCa.manage)
+POST   /api/v1/ssh-ca/:id/selftest        Round-trip through ssh-keygen (sshCa.manage)
+GET    /api/v1/ssh-ca/certificates        Issued certificates (sshCa.read; non-managers see their own)
+GET    /api/v1/ssh-ca/certificates/:id    Detail incl. parsed validity (sshCa.read)
+GET    /api/v1/ssh-ca/me                  Your registered public keys (sshCredential.manage)
+POST   /api/v1/ssh-ca/me                  Register a public key (sshCredential.manage)
+DELETE /api/v1/ssh-ca/me/:id              Revoke your key (sshCredential.manage)
+POST   /api/v1/ssh-ca/me/challenge        Get the proof-of-possession challenge (sshCredential.manage)
+POST   /api/v1/ssh-ca/me/verify           Complete verification (sshCredential.manage)
+POST   /api/v1/ssh-ca/me/certificate/preview  What WOULD be issued — signs nothing (sshCa.sign)
+POST   /api/v1/ssh-ca/me/certificate      Mint the certificate (sshCa.sign, audited)
+```
+
+### Session recording
+
+Every browser terminal session is recorded in asciicast v1.1 — the plain
+JSON-lines format `asciinema` understands, so an export is readable without
+RackMap. Recording happens on the **server side of
+the WebSocket**, in the same path that already relays keystrokes; on the target
+host it is indistinguishable from any other SSH session.
+
+Recordings are metadata + a `.cast` file under `SSH_RECORDING_DIR`. That
+directory is created `0700`, files are written `0600`, and an existing file is
+never opened without `O_EXCL` — a recording is a full record of what somebody
+typed on a production host, and overwriting one is destroying evidence. Default
+location is `<BACKUP_DIR>/ssh-recordings`, so the existing volume backup practice
+picks recordings up automatically.
+
+They are also deleted. An hourly sweep removes recordings older than
+`SSH_RECORDING_RETENTION_DAYS` (the same practice as the existing status-history
+retention). Set it to `0` to disable age-based deletion — the per-file byte cap
+below still applies.
+
+One honest limitation: a recording captures the **terminal stream**, not the
+shell's notion of commands. The reconstructed command list is a best-effort text
+transcript — see the command-filtering section for exactly what it cannot see.
+
+```ini
+SSH_RECORDING_ENABLED=true
+# Defaults to <BACKUP_DIR>/ssh-recordings, else <OS temp dir>/rackmap-ssh-recordings.
+# Must be outside the checkout.
+SSH_RECORDING_DIR=
+# Age-based deletion. 0 disables it (the byte cap still applies).
+SSH_RECORDING_RETENTION_DAYS=90
+# Hard ceiling per recording: a stray `yes` on a live host must not fill the
+# volume. The recording is truncated with a visible marker instead.
+SSH_RECORDING_MAX_BYTES=33554432
+# Guard on the replay/download path so a huge file cannot be streamed whole.
+SSH_RECORDING_READ_LIMIT_BYTES=2147483648
+# Captured events buffered in memory before a flush.
+SSH_RECORDING_FLUSH_EVENTS=64
+```
+
+```
+GET    /api/v1/ssh-sessions              List (sshSession.read)
+GET    /api/v1/ssh-sessions/search       Full-text transcript search (sshSession.search)
+GET    /api/v1/ssh-sessions/live/active  Currently open sessions (sshSession.read)
+GET    /api/v1/ssh-sessions/:id          Metadata + command hits + transcript (sshSession.read)
+GET    /api/v1/ssh-sessions/:id/events   Recorded events (sshSession.read)
+GET    /api/v1/ssh-sessions/:id/cast     Download the .cast (sshSession.download)
+DELETE /api/v1/ssh-sessions/:id          Delete one recording (sshSession.manage, audited)
+```
+
+Reading a recording is itself audited — detail, transcript search and download
+each write an audit entry (search collapses into one entry per query rather than
+one per hit, so searching does not bury the audit log). `live/active` — who is on
+a host right now — is deliberately **not** an evidence channel and writes
+nothing.
+
+### Command filtering
+
+A deny-list evaluated on the command text in the terminal **before** the
+keystrokes reach the host, with the refusal and the matching rule recorded. It is
+a policy signal, not a boundary — in the product's own words:
+
+> Command filtering is a deny-list on the text of a command before it reaches the
+> host. It stops the obvious catastrophic typo and records every refusal, but it
+> cannot see commands recalled from shell history or produced by an interpreter.
+> It is not a sandbox and must not be relied on to contain a malicious operator.
+
+That sentence is `FILTER_DISCLAIMER` in `lib/command-filter.ts`, shown verbatim
+in the terminal banner and the UI, so the claim users see and the claim the code
+makes cannot drift apart. Do not present filtering upstream as containment.
+
+Rules are regular expressions evaluated with a ReDoS guard (a pattern that
+cannot be decided within the time budget fails **closed** for that command and
+is reported, rather than hanging the session). `action=bypass` rules exist to
+exempt a known-safe path from a broader deny rule and need the separate
+`commandFilter.bypass` permission to create.
+
+```ini
+# Set to false to stop consulting the evaluator at all. Rules, the terminal
+# banner and the audit plumbing stay in place; only the evaluation stops.
+SSH_COMMAND_FILTER_ENABLED=true
+```
+
+```
+GET    /api/v1/ssh-command-filter         Rules + counts (commandFilter.read)
+POST   /api/v1/ssh-command-filter         Create (commandFilter.manage; bypass needs commandFilter.bypass)
+PUT    /api/v1/ssh-command-filter/:id     Update (commandFilter.manage)
+DELETE /api/v1/ssh-command-filter/:id     Delete (commandFilter.manage)
+GET    /api/v1/ssh-command-filter/events  Block events (commandFilter.read)
+```
+
 ### Backups
 
 `pg_dump` (custom format — restore with `pg_restore`) into `BACKUP_DIR` on

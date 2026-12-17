@@ -154,6 +154,30 @@ export const AUDIT_ACTIONS = [
   "status_page.rotate_token",
   /** Denied anonymous access to a token-protected page. Bounded by the limiter. */
   "status_page.access_denied",
+  // ── T1-2 SSH certificate authority ──
+  "ssh_ca.init",
+  "ssh_ca.rotate",
+  "ssh_ca.retire",
+  "ssh_ca.update",
+  "ssh_cert.issue",
+  "ssh_cert.attempt_denied",
+  "ssh_public_key.add",
+  "ssh_public_key.verify",
+  "ssh_public_key.revoke",
+  // ── T1-2 session recording ──
+  "ssh_session.start",
+  "ssh_session.finish",
+  "ssh_session.read",
+  "ssh_session.download",
+  "ssh_session.search",
+  "ssh_session.purge",
+  "ssh_session.retention",
+  // ── T1-2 command filtering ──
+  "ssh_command.block",
+  "ssh_command_rule.create",
+  "ssh_command_rule.update",
+  "ssh_command_rule.delete",
+  "ssh_command.break_glass_use",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

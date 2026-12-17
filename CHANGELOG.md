@@ -119,6 +119,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`STATUS_PAGE_HISTORY_BUCKETS` was never shipped and is gone.** The history bar is one bucket per calendar day with
   the page's own `historyDays` as its length; a partial-day bucket at the left edge made the first bar look healthier
   than the day was, and an axis that moves with a knob is not an axis.
+- **OpenSSH user certificate authority (agentless).** RackMap now mints short-lived OpenSSH user
+  certificates with `ssh-keygen` so operators stop putting long-lived keys in every host's
+  `authorized_keys`. An operator registers their own public key and proves possession of the private
+  half by signing a challenge (`POST /api/v1/ssh-ca/me/challenge` then `/me/verify`); only a verified
+  key can be certified. Certificates default to 8 hours (`SSH_CA_DEFAULT_TTL_MINUTES`) and are capped
+  by the expiry of the access request they belong to, so access expires by itself. The CA private key
+  lives encrypted in the vault and is decrypted only into a `0700`/`0600` scratch file for the length
+  of one signing call, removed in a `finally`; a scratch path inside the checkout is refused at boot,
+  because a CA key caught by `git add -A` is unrecoverable. **Nothing is installed on the target host**
+  — the only on-host change is one `TrustedUserCAKeys` line. Retiring or rotating the CA stops new
+  issuance but does *not* revoke certificates already minted: OpenSSH certificates are stateless, and
+  short TTLs are the mitigation, not a revocation list. New permissions `sshCa.read|manage|sign` and
+  `sshCredential.manage`; UI at `/ssh-ca`.
+- **Session recording of the browser terminal (asciicast v1.1).** Recorded server-side on the
+  WebSocket relay, so on the host it is indistinguishable from any other SSH session. Output is plain
+  JSON-lines asciicast v1.1 — `asciinema play` and `grep` read an export without RackMap. Files are
+  `0700`/`0600`, opened with `O_EXCL` (an existing recording is never overwritten), capped at
+  `SSH_RECORDING_MAX_BYTES` with a visible truncation marker rather than a filled volume, and swept by
+  an hourly retention job (`SSH_RECORDING_RETENTION_DAYS`, default 90; the job was wired into startup
+  here — it had been dead code). Detail reads, transcript search and downloads each write an audit
+  entry; `live/active` deliberately carries no recording bytes and audits nothing. New permissions
+  `sshSession.read|search|download|manage|purge`; non-admins only ever see their own recordings, and
+  that is enforced in the service's queries, not by the API surface. UI at `/ssh-sessions`, including a
+  dependency-free replay player.
+- **Command filtering (deny-list).** Rules are evaluated on the command text in the terminal before the
+  keystrokes reach the host; every refusal is recorded with the rules that matched. Patterns run under
+  a ReDoS guard — a pattern that cannot be decided in the time budget fails closed for that command and
+  is reported, rather than hanging the session. `action=bypass` rules need a separate `commandFilter.bypass`
+  permission, admin-only, because a filter an operator can quietly hand out is not a control. The
+  product states its own limit in `FILTER_DISCLAIMER`, shown verbatim in the terminal banner, the UI and
+  these docs: it cannot see commands recalled from shell history or produced by an interpreter, so it is
+  **not a sandbox** and must not be sold as containment. New permissions `commandFilter.read|manage|bypass`.
+- **Tests for all of the above**: 263 tests across the CA service (issuance round-trip through
+  `ssh-keygen` where the binary exists, expiry and `valid-before`/`valid-after` parsing, revocation and
+  retirement, principal and extension handling), the command-filter engine (deny matches, bypass,
+  normalisation and bypass attempts, ReDoS guard), the asciicast writer (valid v1.1 framing, cumulative
+  timestamps), the TTY input reassembly, the safe-storage helper (mode assertions on the directory and
+  files, refusal to write inside the checkout), and route-level RBAC covering 401/403/200 for every new
+  endpoint.
+
+### Fixed
+- **A recorded session's database row and its `.cast` file could not be correlated.** The recording slug
+  embedded `Date.now()` and random bytes and was computed twice per session — once for the row, once for
+  the filename — so the two never agreed. Retention and delete could then never find the file, and the
+  row's own `slug` did not describe the artifact on disk. `buildSlug` is now a pure function of the
+  session id, with one caller for both.
+- **The terminal could record a session it never started, and could fail to seal one it did.** The
+  recording hook (uncommitted work from an earlier attempt) wrote a `failed` row whenever recording was
+  disabled, left rows open when no recorder existed, and evaluated the command filter against keystrokes
+  that arrived before the rules had loaded — those keystrokes were dropped instead of going through the
+  same filter path as live input. Rules now load behind a bounded buffer (64 chunks) that is released
+  through the one filter implementation, disabled recording no longer mints a `failed` row, and
+  `cleanup()` seals every row it owns.
 
 ### Changed
 - **Every dependency updated to its latest release.** The API and web apps, the shared package and the toolchain were
@@ -177,6 +230,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   schema onto the production database named in `.env`.
 
 ### Known limitations
+- **The command filter sees typed text, not executed commands.** Shell history recall (`↑`, `!!`),
+  tab completion, and anything an interpreter builds for itself never pass through the evaluator — the
+  keystrokes that produce them are not commands. The transcript's reconstructed command list has the
+  same limit, and the terminal control-sequence stripper removes backspace *runs* without erasing the
+  characters they erased, so a corrected line can appear in the text transcript as it was first typed.
+  The `.cast` recording is the authoritative artifact; the command list is an index into it.
+- **Issued certificates cannot be revoked.** That is how `TrustedUserCAKeys` works, not an omission.
+  Retiring a CA stops new issuance only. Keep `SSH_CA_DEFAULT_TTL_MINUTES` short.
+- **The session list's date filter is client-side** (it narrows the current page — the list route's
+  query schema does not yet accept `since`/`until`), and the transcript-search highlight is applied in
+  the browser because the search result returns the whole line with no match offsets.
+- **Retention runs in-process, hourly**, so there is no on-demand "purge now" endpoint to wrap a button
+  around; the recordings UI says as much rather than inventing one.
 - `@hono/node-ws` 1.3.2 declares a peer dependency on `hono@^4` while shipping a correct `@hono/node-server@^2` peer,
   so its Hono range is stale. Hono 5 works with it in the unit tests, in the live container, and over a real SSH
   WebSocket upgrade (which has no unit coverage), and 1.3.2 is its newest release, so there is nothing to upgrade to

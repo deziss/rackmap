@@ -36,6 +36,8 @@ import {
   Wrench,
   PhoneCall,
   MonitorDot,
+  ShieldCheck,
+  FileClock,
 } from "lucide-react";
 
 interface User {
@@ -71,7 +73,9 @@ type NavPath =
   | "/gpu"
   | "/maintenance"
   | "/escalation"
-  | "/status-pages";
+  | "/status-pages"
+  | "/ssh-ca"
+  | "/ssh-sessions";
 
 interface NavItem {
   to: NavPath;
@@ -79,9 +83,10 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
   roles?: string[];
   /**
-   * Capability statement from `/me`, e.g. "maintenanceWindow.read". Role lists
-   * go stale when a permission is granted to a custom role; the statement is
-   * what the API will actually enforce, so gating the entry on it cannot lie.
+   * `/me` permission key (see `can` in lib/queries.ts fetchMe). Used instead of
+   * `roles` where the page itself is gated by a permission rather than by a role,
+   * so the nav entry and the page's own gate can never disagree. Hidden until
+   * `/me` has answered, like the page's own "loaded" check.
    */
   permission?: string;
 }
@@ -104,6 +109,8 @@ const navSections: NavSection[] = [
       { to: "/services", label: "Services", icon: Globe },
       { to: "/ssl", label: "SSL Certs", icon: Lock },
       { to: "/ssh", label: "SSH Terminal", icon: Terminal, roles: ["admin"] },
+      { to: "/ssh-ca", label: "SSH Certificates", icon: ShieldCheck, permission: "sshCa.read" },
+      { to: "/ssh-sessions", label: "SSH Recordings", icon: FileClock, permission: "sshSession.read" },
     ],
   },
   {

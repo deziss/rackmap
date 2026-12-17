@@ -78,6 +78,18 @@ export function buildPermissionMap(role: string): Record<string, boolean> {
     ["user.set-role", "user", "set-role"],
     ["user.ban", "user", "ban"],
     ["user.delete", "user", "delete"],
+    ["sshCa.read", "sshCa", "read"],
+    ["sshCa.manage", "sshCa", "manage"],
+    ["sshCa.sign", "sshCa", "sign"],
+    ["sshCredential.manage", "sshCredential", "manage"],
+    ["sshSession.read", "sshSession", "read"],
+    ["sshSession.search", "sshSession", "search"],
+    ["sshSession.download", "sshSession", "download"],
+    ["sshSession.manage", "sshSession", "manage"],
+    ["sshSession.purge", "sshSession", "purge"],
+    ["commandFilter.read", "commandFilter", "read"],
+    ["commandFilter.manage", "commandFilter", "manage"],
+    ["commandFilter.bypass", "commandFilter", "bypass"],
   ];
   return Object.fromEntries(checks.map(([key, r, a]) => [key, can(role, r, a)]));
 }

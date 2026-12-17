@@ -19,6 +19,7 @@ import { startAccessGrantSweeper, stopAccessGrantSweeper } from "./services/acce
 import { startGpuScheduler, stopGpuScheduler } from "./services/gpu/gpu-sampler.service.js";
 import { startInferenceScheduler, stopInferenceScheduler } from "./services/gpu/inference-scheduler.js";
 import { startMaintenanceSweeper, stopMaintenanceSweeper } from "./services/maintenance/windows.service.js";
+import { startRecordingRetention, stopRecordingRetention } from "./services/ssh-session.service.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
 import type { Server } from "node:http";
@@ -59,6 +60,10 @@ async function main() {
     // Materialises window occurrences, advances escalation chains and re-arms
     // incidents whose window has closed. One loop for both, one job lock each.
     startMaintenanceSweeper();
+    // Recording retention mirrors the status-history retention it sits beside:
+    // a .cast is a record of everything typed on a production host, so it has to
+    // expire on its own rather than by someone remembering to clean up.
+    startRecordingRetention();
   });
 
   injectWebSocket(server as unknown as Server);
@@ -82,6 +87,7 @@ async function main() {
     stopGpuScheduler();
     stopInferenceScheduler();
     stopMaintenanceSweeper();
+    stopRecordingRetention();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
     (server as unknown as Server).close();
     await prisma.$disconnect().catch(() => {});

@@ -57,7 +57,13 @@ FROM node:24-alpine AS runtime
 # pg_dump for the scheduled backups (services/backup.service.ts). Its major
 # version must be >= the server's: pg_dump refuses to dump a newer server.
 # postgresql18-client is in Alpine 3.23+; node:24-alpine is currently 3.24.
-RUN corepack enable pnpm && apk add --no-cache postgresql18-client
+# openssh-keygen supplies ssh-keygen: the SSH certificate authority (services/
+# ssh-ca.service.ts) delegates every byte of certificate cryptography to it
+# rather than hand-rolling the wire format, so the CA is unavailable without it.
+# The -keygen subpackage is deliberate: plain `openssh` is a metapackage that also
+# installs an sshd server, which this container has no business running.
+# Outbound SSH itself uses the ssh2 library and needs none of this.
+RUN corepack enable pnpm && apk add --no-cache postgresql18-client openssh-keygen
 WORKDIR /app
 
 COPY --from=builder /app/node_modules ./node_modules
