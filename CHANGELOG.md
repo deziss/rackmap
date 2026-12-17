@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Launch kit: license detection, funding, and the trust documentation.** No behaviour change;
+  every item below is licensing, repository surface, or documentation.
+  - **`LICENSE` restored to the canonical GNU text.** See the Fixed entry — this is the one with
+    consequences.
+  - **[`.github/FUNDING.yml`](.github/FUNDING.yml)** — a sponsor button configuration with every
+    provider entry deliberately commented out, so nothing advertises an account that does not
+    exist yet. A maintainer uncomments the platforms they actually create; the file explains that
+    rule and the fact that sponsorship grants no licence entitlement.
+  - **[`docs/SECURITY.md`](docs/SECURITY.md)** — the security/trust page: a version support
+    table with concrete response-time targets and an explicit list of what is *not* promised; a
+    no-telemetry claim backed by the complete outbound HTTP surface of the API (four calls, all
+    inert without `LICENCIA_URL`, no periodic ping); a **field-by-field statement of what licence
+    activation sends**, including the two places where reality does not meet the standard we set
+    for it; the offline / air-gap Ed25519 lease-token path with its rough edges; a threat model by
+    asset and adversary; and an honest list of unclosed security work items.
+  - **[`docs/open-core.md`](docs/open-core.md)** — a **proposal, changing nothing**, that argues
+    for a physically separate `ee/` tree (Docmost's pattern) and for re-cutting the tiers so
+    Community means unlimited hosts with every single-admin operation while paid means scale,
+    governance, air-gap and support. It enumerates all 12 feature flags in
+    `apps/api/src/services/license.service.ts`, states today's placement and the recommended one
+    for each, with reasoning, and records the revenue risk of the recommendation. `license.service.ts`
+    is untouched; the maintainer decides.
+  - **README launch kit** — a clearly-marked placeholder slot for the hero GIF (no image line, and
+    therefore no broken link, until the demo exists), a **comparison table** against Cockpit,
+    Uptime Kuma, NetBox, JumpServer, Lansweeper, Pulseway and Vuls that states what each of them
+    wins on, a **"What RackMap is not"** list, and a **"Why SSH, and no agent"** section answering
+    the three questions a technical launch thread always asks: why no agent, how the envelope
+    encryption works, and what the licence ping sends.
+  - `docs/SECURITY.md` and `docs/open-core.md` are linked from the README documentation table;
+    `SECURITY.md` at the root now cross-links them (root stays the root, because only a root
+    `SECURITY.md` feeds GitHub's report form).
+
 ### Changed
 - **Every dependency updated to its latest release.** The API and web apps, the shared package and the toolchain were
   all moved to current versions. The majors worth knowing about:
@@ -24,6 +57,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     new shape. Stored password hashes are unchanged and still work.
 
 ### Fixed
+- **`LICENSE` was not the AGPL-3.0 text, and GitHub reported the repo as `NOASSERTION`.** The
+  committed file was 402 lines with **zero blank lines**, and that was the least of it: it had
+  been produced by pasting a *truncated, terminal-rendered* copy of the license, so every
+  paragraph's leading indentation and blank line separators were gone, it stopped mid-sentence
+  inside §11 (`If you convey a covered work, knowingly relying on a patent license,`), and its
+  last two lines were literal tool output — the string `[+144 more lines]` followed by a
+  `↳ /home/…/tee/…curl…log` path. Roughly a fifth of the license, including all of §§12–15 (no
+  surrender, remote network interaction, later GPL versions, termination, acceptance, and the
+  "How to Apply" section), was simply absent from the file that supposedly licensed the project.
+  It is now byte-identical to <https://www.gnu.org/licenses/agpl-3.0.txt>: **661 lines, 117 blank
+  lines, 34,523 bytes, SHA-256 `0d96a4ff68ad6d4b…`**, cross-checked word-for-word (5,535 tokens)
+  against the SPDX `AGPL-3.0-only` reference text. The licence itself is unchanged — RackMap
+  stays `AGPL-3.0-only` — and the license now *detects*, which it previously did not: a
+  non-matching file makes GitHub's detector report `NOASSERTION`, which filters the repo out of
+  license search and curated lists and reads as "unlicensed" to a buyer. `CONTRIBUTING.md` now
+  records the canonical-text requirement and the `SPDX-License-Identifier: AGPL-3.0-only` header
+  convention for new files, rather than mass-editing ~370 existing ones.
 - **`pnpm typecheck` now passes.** It failed on 4 errors in `apps/api/src/modules/health/ssl-checker.ts` that
   predate this upgrade — an inline `tls.connect` options object carrying `family`, which `tls.ConnectionOptions`
   does not declare (TypeScript blames the last overload, so the error claimed the argument had to be a `number`),
