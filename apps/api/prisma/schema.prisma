@@ -1054,6 +1054,14 @@ model SshCaKey {
   comment       String
   /// "active" | "retired". Only one active CA at a time.
   status        String    @default("active")
+  /// When this CA stopped being used for new signatures (rotate or explicit retire).
+  retiredAt     DateTime?
+  /// Bind every certificate to a /32 (or /128) of the requester's IP. Costs a
+  /// re-issue when an operator roams; defeats theft of a captured certificate.
+  requireSourceIp Boolean @default(false)
+  /// Refuse to sign keys the user has not proven possession of. Default true;
+  /// turning it off is a documented footgun, not a convenience.
+  requireKeyVerification Boolean @default(true)
   /// Serial counter for certificates issued by this CA. Monotonic per CA, which
   /// is what an OpenSSH KRL needs in order to revoke by serial.
   nextSerial    BigInt    @default(1)

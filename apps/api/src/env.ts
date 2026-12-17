@@ -150,6 +150,56 @@ export const EnvSchema = z.object({
   SSH_HOST_POLICY: z.enum(["accept-any", "tofu"]).default("accept-any"),
   // Absolute path to a private key tried first when opening SSH connections (optional).
   SSH_PRIVATE_KEY_PATH: z.string().optional(),
+  // ── T1-2: SSH certificate authority ───────────────────────────────────────
+  // Gates the CA *signing* endpoints. The CA can be initialised and inspected
+  // with this off (so an operator can read the public key to prepare
+  // TrustedUserCAKeys before flipping the flag), but no certificate is minted
+  // while it is false.
+  SSH_CA_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  // Default lifetime of a minted certificate. Kept short on purpose: the whole
+  // point of a CA over a stored key is that the credential dies. An approved
+  // AccessRequest whose own expiry is sooner still wins (the certificate is
+  // capped by min(this, approval expiry)).
+  SSH_CA_DEFAULT_TTL_MINUTES: z.coerce.number().int().min(5).max(10080).default(480),
+  // Directory for the throwaway 0700/0600 files a signing operation needs (the
+  // decrypted CA key and the candidate public key, both removed in a `finally`).
+  // A path inside the application directory is refused at boot in favour of the
+  // OS temp directory — a CA key committed to git by `git add -A` is unrecoverable.
+  SSH_CA_WORK_DIR: z.string().optional(),
+  // ── T1-2: session recording ───────────────────────────────────────────────
+  SSH_RECORDING_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  // Where .cast recordings live. Same no-inside-the-checkout rule as the CA work
+  // directory; defaults to <BACKUP_DIR>/ssh-recordings when BACKUP_DIR is set, so
+  // recordings are picked up by the existing volume-based backup practice.
+  SSH_RECORDING_DIR: z.string().optional(),
+  // Recordings older than this are deleted by the retention sweep, alongside the
+  // existing status-history retention. A recording is a full record of everything
+  // typed on a production host, so keeping one forever is a liability, not a
+  // feature. 0 disables age-based deletion (the byte cap below still applies).
+  SSH_RECORDING_RETENTION_DAYS: z.coerce.number().int().min(0).default(90),
+  // Hard ceiling per recording. A stray `yes` on a live host must not fill the
+  // disk; the recording is truncated (with a visible marker) rather than the
+  // volume being destroyed.
+  SSH_RECORDING_MAX_BYTES: z.coerce.number().int().min(1024).default(33_554_432),
+  // Guard on the replay/download path so a huge recording cannot be streamed
+  // into a browser in one request.
+  SSH_RECORDING_READ_LIMIT_BYTES: z.coerce.number().int().min(1024).default(2_147_483_648),
+  // How many captured events to hold in memory before flushing to disk.
+  SSH_RECORDING_FLUSH_EVENTS: z.coerce.number().int().min(1).default(64),
+  // ── T1-2: command filtering ───────────────────────────────────────────────
+  // The deny-list is a *policy signal*, not a sandbox — see the comment at the
+  // top of lib/command-filter.ts. Off means the evaluator is not consulted at
+  // all (rules and audit plumbing stay in place).
+  SSH_COMMAND_FILTER_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
   // Licencia Licensing & Subscription
   LICENCIA_URL: z.string().optional(),
   LICENCIA_API_KEY: z.string().optional(),
