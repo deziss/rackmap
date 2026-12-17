@@ -16,7 +16,7 @@
  *    completion, a shell function or alias, `!!`, a variable — never passes
  *    through this parser as text. `Up` + `Enter` submits last week's command and
  *    our candidate string is empty.
- *  - A shell is the definition of a gadget for绕过 a string matcher. `r''m -rf /`,
+ *  - A shell is by definition a gadget for defeating a string matcher. `r''m -rf /`,
  *    `$(echo cm0=|base64 -d)`, a heredoc into `bash`, `perl -e`, an editor's
  *    `!sh`: all of these are a single keystroke away and none of them look like
  *    `rm -rf /`.
