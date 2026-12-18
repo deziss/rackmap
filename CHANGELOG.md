@@ -593,11 +593,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `allowSuperAdmin` on the matched rule, and **mapping on with no match falls back to the
     JIT default** — which is what makes leaving an IdP group demote you. A `mappings/preview`
     endpoint runs a draft rule set against pasted claims, so nobody tests governance by
-    logging in as themselves. Enforced SSO refuses passwords before the password is looked
-    at (identical generic error, no existence oracle) and leaves exactly two doors: **passkeys**
-    (stronger than a federated password session, and not dependent on the IdP being alive)
-    and **`AUTH_BREAK_GLASS_USER`**, read fresh per sign-in so a dead IdP is recovered by
-    editing the environment and restarting — no database access required.
+    logging in as themselves. Enforced SSO refuses passwords in a *before*-hook, so the
+    password is never compared, with one identical message for unknown and governed
+    addresses (no existence oracle), and it leaves exactly two doors: **accounts that own a
+    passkey** — a WebAuthn assertion is a phishing-resistant proof whose origin check lives
+    inside the signature, and it does not need the IdP to be reachable, which is the shape
+    Entra and Google document for enforced-SSO rollouts — and **`AUTH_BREAK_GLASS_USER`**,
+    read fresh per sign-in so a dead IdP is recovered by editing the environment and
+    restarting, with no database access required.
   - **SCIM 2.0 server at `/scim/v2`** (`modules/enterprise-auth/scim.routes.ts`,
     `services/scim.service.ts`): discovery documents, `Users` CRUD with filters and
     `startIndex`/`count` pagination, `PATCH` add/replace/remove, `204`-idempotent delete

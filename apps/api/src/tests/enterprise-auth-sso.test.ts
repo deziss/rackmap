@@ -116,7 +116,7 @@ async function resetAll() {
     where: { id: 1 },
     data: { ssoEnforced: false, ssoDomains: "", jitEnabled: false, jitRequireApproval: false, jitDefaultRole: "viewer", jitAllowedDomains: "", groupMappingEnabled: false, scimEnabled: false, mfaRequired: false, mfaEnabledAt: null, mfaGraceDays: 14 },
   });
-  await prisma.systemLicense.deleteMany({});
+  await prisma.systemLicense.deleteMany({ where: { id: 1 } });
 }
 
 beforeAll(async () => {

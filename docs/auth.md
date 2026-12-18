@@ -109,14 +109,19 @@ https://<your-rackmap-origin>/api/v1/public/sso/callback
 
 ## Enforced SSO
 
-With `ssoEnforced` on and a domain in **Allowed email domains** (empty = every domain
-with an enabled IdP), password sign-in for a matching address is refused *before* the
-password is even looked at, with the same generic error shape as a bad password — no
-oracle for "this address exists and is SSO-owned". **Two doors stay open, on
-purpose:**
+With `ssoEnforced` on, **every** email is governed when **Allowed email domains** is
+empty; set the list (e.g. `corp.example.com`) to limit enforcement to the domains your
+IdP actually owns. Password sign-in for a governed address is refused in a
+*before*-hook, so it never reaches password verification, and unknown and governed
+addresses get one identical message — no oracle for "this address exists and is
+SSO-owned". **Two doors stay open, on purpose:**
 
-1. **Passkeys.** A passkey is stronger than a federated password session and does not
-   depend on the IdP being up. Enforcing SSO does not disable passkey sign-in.
+1. **Passkeys.** The hook skips any account that owns at least one passkey, so such an
+   account keeps both doors (password and passkey) while everyone else in the domain
+   loses the password door. Rationale: a WebAuthn assertion is a phishing-resistant
+   proof — the origin check lives inside the signature — and passkey sign-in does not
+   depend on the IdP being reachable. This is the shape Entra and Google document for
+   enforced-SSO rollouts.
 2. **Break-glass.** `AUTH_BREAK_GLASS_USER` names one email exempt from enforced SSO
    *and* from MFA enforcement, and it is read fresh from the environment on every
    sign-in.

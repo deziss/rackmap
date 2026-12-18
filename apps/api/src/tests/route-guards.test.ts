@@ -111,8 +111,12 @@ describe("public config endpoint", () => {
     const res = await app.request("/api/v1/public/config");
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(Object.keys(body)).toEqual(["allowSelfSignup", "billingEnabled"]);
+    // T4-AUTH added the two login-page flags; the list stays exhaustive on
+    // purpose — a new public key must be a deliberate edit here.
+    expect(Object.keys(body).sort()).toEqual(["allowSelfSignup", "billingEnabled", "passkeys", "sso"]);
     expect(typeof body["allowSelfSignup"]).toBe("boolean");
     expect(typeof body["billingEnabled"]).toBe("boolean");
+    expect(typeof body["passkeys"]).toBe("boolean");
+    expect(Array.isArray(body["sso"])).toBe(true);
   });
 });

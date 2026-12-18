@@ -65,7 +65,7 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
-  await prisma.systemLicense.deleteMany({});
+  await prisma.systemLicense.deleteMany({ where: { id: 1 } });
   await resetPolicy();
 });
 

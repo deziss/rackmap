@@ -75,10 +75,13 @@ function cookiePairs(res: Response): string[] {
 
 /** The hook fires audits fire-and-forget (void), so give the write a moment. */
 async function auditLatest(action: string, entityId?: string) {
-  for (let i = 0; i < 25; i++) {
+  // Audits are fire-and-forget (`void auditRefusal(...)`), so the row can land
+  // after the response. The budget is generous because a full-suite run under
+  // ~137 workers measurably delays the insert.
+  for (let i = 0; i < 60; i++) {
     const row = await prisma.auditLog.findFirst({ where: { action, ...(entityId ? { entityId } : {}) }, orderBy: { id: "desc" } });
     if (row) return row;
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 50));
   }
   return null;
 }
@@ -87,19 +90,27 @@ beforeAll(async () => {
   await prisma.authPolicy.upsert({ where: { id: 1 }, create: { id: 1 }, update: {} });
 });
 
+/** Sessions belonging to THIS suite's synthetic users only. All 137 vitest
+ *  workers share one Postgres, so any global `session` count/delete is a race
+ *  against other suites (and deletes their cached `loginAs` cookies). `.test`
+ *  addresses are exclusive to this file. */
+const ownUserWhere = { email: { endsWith: ".test" } } as const;
+const ownSessions = () => prisma.session.count({ where: { user: ownUserWhere } });
+const deleteOwnSessions = () => prisma.session.deleteMany({ where: { user: ownUserWhere } });
+
 afterEach(async () => {
   resetRateLimits();
   await setPolicy({ ssoEnforced: false, ssoDomains: "", mfaRequired: false, mfaEnabledAt: null, mfaGraceDays: 14 });
-  await prisma.session.deleteMany({});
-  await prisma.user.deleteMany({ where: { email: { endsWith: ".test" } } });
+  await deleteOwnSessions();
+  await prisma.user.deleteMany({ where: ownUserWhere });
 });
 
 afterAll(async () => {
   // Leave the DB in the default state for any later spec in the process.
   await setPolicy({ ssoEnforced: false, ssoDomains: "", mfaRequired: false, mfaEnabledAt: null, mfaGraceDays: 14 });
-  await prisma.session.deleteMany({});
-  await prisma.user.deleteMany({ where: { email: { endsWith: ".test" } } });
-  await prisma.user.updateMany({ where: {}, data: { mfaDeadlineAt: null } });
+  await deleteOwnSessions();
+  await prisma.user.deleteMany({ where: ownUserWhere });
+  await prisma.user.updateMany({ where: ownUserWhere, data: { mfaDeadlineAt: null } });
 });
 
 // ── enforced SSO ─────────────────────────────────────────────────────────────
@@ -113,7 +124,7 @@ describe("enforced SSO (before password)", () => {
     const body = (await res.json()) as Record<string, any>;
     expect(body.error?.code ?? body.code).toBe("SSO_REQUIRED");
     expect(cookiePairs(res).some((p) => p.split("=").slice(1).join("=").length > 10)).toBe(false);
-    expect(await prisma.session.count()).toBe(0);
+    expect(await ownSessions()).toBe(0);
     expect(await auditLatest("auth.sso_login_refused")).not.toBeNull();
   });
 

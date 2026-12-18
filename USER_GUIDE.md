@@ -78,6 +78,7 @@ The sidebar is grouped into sections. Items you cannot use are hidden.
 | | Racks | everyone (elevations are read-only); create/edit for editors, delete for admins |
 | | Access Requests (badge: pending requests), Users | admins |
 | Observability | Reports, Audit Log | admins |
+| | Authentication (policy, SSO providers, approvals, SCIM) | admins |
 | | Security, Settings, Product Portal | everyone |
 
 The footer holds the theme toggle, your name and role, and **Sign out**. The sidebar can be collapsed.
@@ -820,7 +821,15 @@ cleanup is recorded in the audit log.
 ## Security Settings & Credential Vault
 
 The **Security** page (`/security`) has, in order: **Profile**, **Change Password**, **Two-Factor Authentication**,
-**Master Credential Vault**, and **API Keys**.
+**Passkeys** (register a passkey for this account; passkey sign-in is available on the login page on every tier,
+and the page warns when a passkey's signature counter regressed), **Master Credential Vault**, and **API Keys**.
+When an admin turns on org-wide MFA enforcement, a banner with your deadline appears at the top of this page.
+
+Administrators find **Admin → Authentication** (`/authentication`) beside Security: **Policy** (SSO, JIT,
+group mapping, SCIM, MFA enforcement and its grace period), **Identity providers** (OIDC connections with a
+write-only client secret plus per-connection group→role rules with a live claims preview), **Approvals** ( JIT
+accounts waiting for a human) and **SCIM** (reveal-once bearer tokens). Sign-in behaviour, IdP recipes and the
+break-glass procedure are documented in [docs/auth.md](docs/auth.md).
 
 ### Are Server Passwords Actually Encrypted or Just Gated?
 
@@ -982,6 +991,7 @@ message saying it requires an active Pro or Enterprise subscription.
 | Manage lookups | ✓ | ✓ (Create/Edit) | — |
 | Delete lookups | ✓ | — | — |
 | Settings → Maintenance, Vault Security, Subscription | ✓ | — | — |
+| Authentication (`authConfig`): SSO policy and providers, mappings, JIT approvals, SCIM tokens | ✓ | — | — |
 | View audit log and reports | ✓ | — | — |
 | Manage users | ✓ | — | — |
 | Approve access requests | ✓ | — | — |
