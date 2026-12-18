@@ -1001,6 +1001,50 @@ export const EnvSchema = z.object({
   FILES_SSH_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(20_000),
   /** Per-operation (list/stat/read) timeout against an ssh root. */
   FILES_READ_DIR_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
+
+  // ── T5-FM-EDIT: the text editor + local version store ─────────────────────
+  /**
+   * Editor/versioning sub-switch. Unset (or "auto") = follow FILES_ENABLED;
+   * "true"/"false" pin it. Raw string form — the resolved boolean ships as
+   * `env.FILES_EDIT_ENABLED` below the parse. When false, every
+   * /roots/:id/text|versions route answers 404 and the editor pane is hidden:
+   * a browse-only deployment can expose bytes without exposing saves.
+   */
+  FILES_EDIT_ENABLED: z.enum(["true", "false", "auto"]).optional(),
+  /**
+   * THE editor cap: `GET .../text` refuses anything larger with 413
+   * EDITOR_TOO_LARGE (offering download/transfer instead). A single `<textarea>`
+   * / CodeMirror document is only comfortable to ~2 MB and an unbounded buffered
+   * read on a 14 GB box is a self-inflicted outage (CWE-400).
+   */
+  FILES_TEXT_MAX_BYTES: z.coerce.number().int().min(1_024).max(64 * 1024 * 1024).default(2 * 1024 * 1024),
+  /** Ceiling for ONE version blob (a version of a 256 MB file is already pathological). */
+  FILES_VERSION_MAX_BYTES: z.coerce.number().int().min(1_024).max(8 * 1024 * 1024 * 1024).default(256 * 1024 * 1024),
+  /** S3-lifecycle `NoncurrentDays` analogue: prune noncurrent versions older than this. 0 = never by age. */
+  FILES_VERSION_KEEP_DAYS: z.coerce.number().int().min(0).max(3650).default(30),
+  /**
+   * S3 `NewerNoncurrentVersions` analogue: keep the newest N noncurrent versions
+   * per path regardless of age. AWS caps at 100, so we do too — past 100 nobody
+   * diffs the 137th revision, they download a backup.
+   */
+  FILES_VERSION_KEEP_COUNT: z.coerce.number().int().min(0).max(100).default(20),
+  /** Store budget for ALL version blobs; over it, prune oldest-noncurrent globally then alert. */
+  FILES_STORE_MAX_BYTES: z.coerce.number().int().min(1_048_576).max(1024 * 1024 * 1024 * 1024).default(5 * 1024 * 1024 * 1024),
+  /**
+   * Blob-deletion grace (S3 deletes "asynchronously"): a blob is only unlinked
+   * when it is unreferenced AND older than this. That window is what makes
+   * rows-before-blobs crash-safe — an interrupted commit's orphan becomes
+   * collectable, a concurrent reader's blob never disappears mid-diff.
+   */
+  FILES_GC_GRACE_MINUTES: z.coerce.number().int().min(1).max(10_080).default(60),
+  /** Nightly prune+GC schedule (croner). Off-setting one sweep is enough: GC runs inside it. */
+  FILES_PRUNE_CRON: z.string().default("15 4 * * *"),
+  /**
+   * Debounce for machine writes (authorKind backup-job): a second write inside
+   * this window with identical content is dropped before hashing. 0 = off. A
+   * manual editor save is NEVER debounced (an operator expects their save).
+   */
+  FILES_VERSION_MIN_INTERVAL_SEC: z.coerce.number().int().min(0).max(86_400).default(0),
 }).refine(
   (data) => {
     const raw = (data.APP_ENCRYPTION_PASSPHRASE || data.APP_ENCRYPTION_KEY || "").trim();
@@ -1081,4 +1125,18 @@ if (resolvedTrustedOrigins === "*") {
   );
 }
 
-export const env = { ...parsed.data, TRUSTED_ORIGINS: resolvedTrustedOrigins };
+// T5-FM-EDIT: FILES_EDIT_ENABLED is tri-state at the env layer (unset = follow
+// the master switch). Resolving here, once, keeps every route handler from
+// re-implementing "auto" and getting it subtly different.
+const filesEditEnabled =
+  parsed.data.FILES_EDIT_ENABLED === "true"
+    ? true
+    : parsed.data.FILES_EDIT_ENABLED === "false"
+      ? false
+      : parsed.data.FILES_ENABLED;
+
+export const env = {
+  ...parsed.data,
+  FILES_EDIT_ENABLED: filesEditEnabled,
+  TRUSTED_ORIGINS: resolvedTrustedOrigins,
+};
