@@ -252,7 +252,7 @@ const GalleryCard = memo(function GalleryCard({ ident, entry, kind, pageKey, sel
         title={entry.utf8Name || entry.name}
       >
         {url ? (
-          <img src={url} alt={t("files.gallery_alt", { name: entry.name })} loading="lazy" className="h-full w-full object-cover" />
+          <img src={url} alt={t("files.gallery_alt", { vars: { name: entry.name } })} loading="lazy" className="h-full w-full object-cover" />
         ) : failed || !wantThumb ? (
           <Icon className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
         ) : (
@@ -271,7 +271,7 @@ const GalleryCard = memo(function GalleryCard({ ident, entry, kind, pageKey, sel
                 onToggle(entry.path, true);
               }
             }}
-            aria-label={t("files.gallery_select", { name: entry.name })}
+            aria-label={t("files.gallery_select", { vars: { name: entry.name } })}
           />
         )}
         <div className="min-w-0 flex-1">

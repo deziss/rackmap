@@ -89,7 +89,7 @@ export function MountsView({
       <div className={cn("p-4", className)}>
         <p className="flex items-center gap-2 text-sm text-destructive">
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          {t("files.mounts_error", { message: q.error instanceof Error ? q.error.message : String(q.error) })}
+          {t("files.mounts_error", { vars: { message: q.error instanceof Error ? q.error.message : String(q.error) } })}
         </p>
         <p className="mt-1 text-xs text-muted-foreground">{t("files.mounts_error_hint")}</p>
       </div>
@@ -103,7 +103,7 @@ export function MountsView({
         <HardDrive className="h-3.5 w-3.5" />
         <span className="font-medium text-foreground">{t("files.mounts_meta")}</span>
         <span>· {d.target.hostname}</span>
-        {d.cached ? <span>· {t("files.mounts_cache_note", { ago: ago(d.probedAt) })}</span> : null}
+        {d.cached ? <span>· {t("files.mounts_cache_note", { vars: { ago: ago(d.probedAt) } })}</span> : null}
         <span className="flex-1" />
         <Button size="sm" variant="ghost" onClick={() => void fetchServerMounts(serverId, true).then(() => q.refetch())} title={t("files.mounts_refresh")}>
           <RefreshCw className={cn("h-3.5 w-3.5", q.isFetching && "animate-spin")} />
@@ -113,7 +113,7 @@ export function MountsView({
       {d.transport === "error" && (
         <p className="mx-4 mt-2 flex items-start gap-2 rounded border border-destructive/40 bg-destructive/10 p-2 text-xs text-destructive">
           <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          {d.note ?? t("files.mounts_error", { message: "SSH" })}
+          {d.note ?? t("files.mounts_error", { vars: { message: "SSH" } })}
         </p>
       )}
       {d.transport === "partial" && d.note && (

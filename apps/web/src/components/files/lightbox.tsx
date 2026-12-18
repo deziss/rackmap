@@ -123,7 +123,7 @@ export function Lightbox({ root, entries, openPath, onOpenPath }: LightboxProps)
             {entry.utf8Name || entry.name}
           </DialogTitle>
           <DialogDescription className="whitespace-nowrap text-xs text-muted-foreground" aria-live="polite">
-            {t("files.gallery_of", { index: index + 1, total: files.length })} · {t(CATEGORY_LABEL_KEY[kind] ?? "files.kind.other")} · {fmtSize(entry.bytes)}
+            {t("files.gallery_of", { vars: { index: index + 1, total: files.length } })} · {t(CATEGORY_LABEL_KEY[kind] ?? "files.kind.other")} · {fmtSize(entry.bytes)}
           </DialogDescription>
           <Button size="sm" variant="ghost" aria-label={t("files.gallery_close_preview")} onClick={() => onOpenPath(null)}>
             <X className="h-4 w-4" />
@@ -230,7 +230,6 @@ function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) 
 
   useEffect(() => {
     let disposed = false;
-    let objectUrl: string | null = null;
     const ctrl = new AbortController();
     setState({ phase: "loading" });
     onAudio(null);
@@ -255,17 +254,16 @@ function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) 
             setState({ phase: "error", reason: t("files.lightbox_refused") });
             return;
           }
-          objectUrl = r.blobUrl;
           setState({ phase: "blob", url: r.blobUrl, contentType: r.contentType });
           if (isAudioMime(r.contentType)) onAudio({ path: entry.path, url: r.blobUrl, name: entry.name });
           return;
         }
-        if (r.status === 413) return setState({ phase: "error", reason: t("files.lightbox_too_large", { size: fmtSize(r.maxBytes ?? null) }), tooLarge: { download: r.download } });
+        if (r.status === 413) return setState({ phase: "error", reason: t("files.lightbox_too_large", { vars: { size: fmtSize(r.maxBytes ?? null) } }), tooLarge: { download: r.download } });
         if (r.status === 415) return setState({ phase: "error", reason: t("files.lightbox_refused") });
-        setState({ phase: "error", reason: t("files.lightbox_media_error", { reason: r.message }) });
+        setState({ phase: "error", reason: t("files.lightbox_media_error", { vars: { reason: r.message } }) });
       } catch (err) {
         if ((err as Error)?.name === "AbortError" || disposed) return;
-        setState({ phase: "error", reason: t("files.lightbox_media_error", { reason: "network" }) });
+        setState({ phase: "error", reason: t("files.lightbox_media_error", { vars: { reason: "network" } }) });
       }
     })();
 
@@ -289,7 +287,7 @@ function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) 
   }
   if (state.phase === "text") {
     return (
-      <pre className="m-0 max-h-[70vh] w-full overflow-auto p-4 text-left font-mono text-xs leading-5" tabIndex={0} aria-label={t("files.lightbox_text_lines", { count: LIGHTBOX_TEXT_MAX_LINES })}>
+      <pre className="m-0 max-h-[70vh] w-full overflow-auto p-4 text-left font-mono text-xs leading-5" tabIndex={0} aria-label={t("files.lightbox_text_lines", { vars: { count: LIGHTBOX_TEXT_MAX_LINES } })}>
         {state.text}
       </pre>
     );
@@ -305,7 +303,7 @@ function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) 
     return (
       <img
         src={state.url}
-        alt={t("files.gallery_alt", { name: entry.name })}
+        alt={t("files.gallery_alt", { vars: { name: entry.name } })}
         className="max-h-[70vh] max-w-full object-contain motion-safe:transition-transform"
         style={{ transform: `scale(${zoom})` }}
         onWheel={(e) => {
@@ -336,7 +334,7 @@ function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) 
         <p className="text-xs text-muted-foreground">
           {t("files.kind.audio")} · {fmtSize(entry.bytes)}
         </p>
-        <p className="max-w-sm text-xs text-muted-foreground">{t("files.lightbox_audio_unsupported", { type: state.contentType })}</p>
+        <p className="max-w-sm text-xs text-muted-foreground">{t("files.lightbox_audio_unsupported", { vars: { type: state.contentType } })}</p>
       </div>
     );
   }

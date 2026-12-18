@@ -201,7 +201,7 @@ export function fetchServerMounts(serverId: number, refresh = false): Promise<Se
  * Lives client-side because the roots list is already cached by RootPicker's
  * query — and because the API refuses to browse anything by construction.
  */
-export function findBrowsableRoot(resp: ServerMountsResponse, roots: FileRootDto[]): Map<string, FileRootDto> {
+export function findBrowsableRoot(_resp: ServerMountsResponse, roots: FileRootDto[]): Map<string, FileRootDto> {
   const byPath = new Map<string, FileRootDto>();
   for (const r of roots) {
     if (r.kind === "ssh" && r.enabled && r.sshBasePath) byPath.set(r.sshBasePath, r);

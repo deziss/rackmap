@@ -232,7 +232,7 @@ export function Browser({ root, onSelectRoot }: { root: FileRootDto; onSelectRoo
       {selection.count > 0 && (
         <div className="flex items-center gap-2 border-t border-white/10 bg-card/60 px-4 py-2 text-xs" role="status">
           {/* selection lives here so fm-ops's dialogs get one obvious mount point */}
-          <span>{t("files.gallery_selected_n", { count: selection.count })}</span>
+          <span>{t("files.gallery_selected_n", { vars: { count: selection.count } })}</span>
           <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => setSelection(emptySelection())}>
             ✕
           </button>
@@ -280,7 +280,7 @@ function Row({
             type="checkbox"
             checked={selected}
             onChange={(ev) => onToggle((ev.nativeEvent as MouseEvent).shiftKey)}
-            aria-label={t("files.gallery_select", { name: entry.name })}
+            aria-label={t("files.gallery_select", { vars: { name: entry.name } })}
             className="h-3.5 w-3.5 accent-primary"
           />
         )}

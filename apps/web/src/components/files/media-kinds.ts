@@ -131,6 +131,6 @@ export const LIGHTBOX_TEXT_MAX_LINES = 2000;
  * edits this line — the UI copy ("seeking unavailable on this backend") already
  * ships in all four locales.
  */
-export function rootAdvertisesRanges(kind: "local" | "s3" | "ssh"): boolean {
+export function rootAdvertisesRanges(_kind: "local" | "s3" | "ssh"): boolean {
   return true;
 }
