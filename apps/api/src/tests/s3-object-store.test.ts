@@ -346,7 +346,12 @@ describe("multipart uploads", () => {
     const res = await store.put("big/dump.sql.gz", data);
     expect(res.bytes).toBe(data.length);
     expect(res.etag).toMatch(/-[3]$/); // the fake tags a multipart etag with its part count
-    expect(fake.objects.get("big/dump.sql.gz")!.body).toEqual(data);
+    // `.equals()`, not `.toEqual()`: vitest's deep-equal on a 12 MB Buffer costs
+    // ~5.3 s (measured) against ~1.4 ms here, which is over the default per-test
+    // timeout once the rest of the suite is competing for memory. Byte-for-byte
+    // equality is the same assertion either way — and this is the assertion that
+    // proves multipart reassembly is exact, so it must not be dropped to be fast.
+    expect(fake.objects.get("big/dump.sql.gz")!.body.equals(data)).toBe(true);
     expect(fake.authFailures).toEqual([]);
 
     const methods = fake.log.map((l) => `${l.method} ${l.url.split("?")[1] ?? ""}`);
