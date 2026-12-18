@@ -85,6 +85,17 @@ The other outbound traffic is all **you** pointing RackMap at things you asked f
   `ALERT_OUTBOUND_ALLOWLIST`.
 - **Service probes and SSL-certificate checks** — TCP connects and `tls.connect` handshakes to
   the hosts and domains *you* registered, on the ports *you* entered.
+- **Out-of-band BMC traffic (IPMI / Redfish)** — to the `bmcAddress` you attached to a server,
+  on the management network. This lane is **stricter** than the alert rule and has no
+  `..._ALLOW_PRIVATE` sibling: `BMC_OUTBOUND_ALLOWLIST` is empty by default, so a stock install
+  contacts no BMC at all, and there is no switch that makes "any private range" reachable. That
+  asymmetry is deliberate — a BMC address is per-server and writable with `bmc.control`, so a
+  blanket private-range allowance would turn that permission into an internal-network scanner
+  carrying an attacker-chosen login. Redfish verifies certificates by default
+  (`BMC_TLS_INSECURE_DEFAULT=false`), and both that flag and the per-credential
+  `tlsMode: "insecure"` opt-in write audit rows. `docs/CONFIGURATION.md` has the reasoning.
+  `bmcAddress` is **not** writable through the ordinary `PATCH /servers/:id`; attaching a BMC
+  needs `bmc.manage`.
 - **SMTP** — the relay in your `SMTP_*` settings.
 - **SSH to your hosts** — your configured ports, out of necessity, using stock remote
   commands; nothing is installed on them (this is the product's core guarantee).

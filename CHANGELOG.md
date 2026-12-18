@@ -8,6 +8,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Out-of-band management: IPMI and Redfish (T2-2).** The one thing SSH cannot do: reach a
+  machine whose operating system is down, and act on it from outside. New `BmcCredential`
+  table plus nullable `Server.bmcAddress`; migration `20261218130000_t2_bmc_out_of_band`.
+  - **Two providers.** **IPMI** over `lanplus` (UDP 623) by spawning `ipmitool` with an argv
+    array — never a shell, never a composed command line. **Redfish** over HTTPS with no new
+    dependency, talking to only five endpoints (service root, Systems collection, one System,
+    its Thermal and its LogService). iLO/iDRAC/XClarity/Redfish-generic are the same code path.
+  - **`ipmitool` is deliberately not installed in the image.** Left unset, `BMC_IPMITOOL_PATH`
+    yields a clean `IPMITOOL_MISSING` result rather than a crash; operators who want IPMI add
+    `apk add --no-cache ipmitool` to the API image themselves and point the variable at it.
+    Documented as a suggestion — the shipped Dockerfile is unchanged.
+  - **Its own outbound rule, allowlist-only.** `BMC_OUTBOUND_ALLOWLIST` defaults to **empty**,
+    so a stock install contacts no BMC at all. There is no `..._ALLOW_PRIVATE` sibling, unlike
+    alerting and inference, because a BMC address is per-server and writable by `bmc.control`:
+    a blanket private-range switch would turn that permission into an internal-network scanner.
+    A blocked target is a **200 with `reachable: false`** and a reason naming the variable
+    (audited separately as `bmc.target_blocked`), never an error page and never a retry.
+  - **TLS verified by default.** `BMC_TLS_INSECURE_DEFAULT=false`; per-credential
+    `tlsMode: "insecure"` exists for BMCs that cannot install a CA, and both it and the fleet
+    flag write an audit row. The Redfish self-signed-certificate caveat and the fix order
+    (BMC CA → container trust store → per-credential opt-in → fleet flag) are in CONFIGURATION.
+  - **Four-eyes power gate.** `bmc.control` alone authorises `power on` only. `off`, `cycle` and
+    `reset` additionally consume an `AccessRequest` of type `bmc_power_off` / `_cycle` / `_reset`
+    for that server that a **different** admin approved, consumed before a single packet leaves
+    (expiry moved to now — one approval, one action). Self-approval is refused at grant time and
+    again at consume time. `bmc.power_denied` is written for every refusal.
+  - **Secrets are write-only, with no reveal path.** Encrypted through the existing vault
+    (`v2`, or the `APP_ENCRYPTION_KEY` `v3` envelope when the vault is locked); the credential
+    DTO carries `hasPassword`. There is **no endpoint that can return a stored BMC password**,
+    which removes the whole reveal-abuse class these features otherwise need rate limits for.
+    IPMI usernames are constrained at write time so the executor never has to quote or sanitise
+    an argv element.
+  - **API**: `GET|PATCH /api/v1/servers/:id/bmc` (stored wiring; the ordinary
+    `PATCH /servers/:id` cannot write `bmcAddress` — attaching a BMC is `bmc.manage`),
+    `GET .../bmc/status`, `GET .../bmc/sel`, `POST .../bmc/power` (6/min/user),
+    `GET|POST /api/v1/bmc-credentials`, `PATCH|DELETE /api/v1/bmc-credentials/:id`,
+    plus `GET .../bmc/sel` capped at 200. New permissions `bmc.read` / `bmc.control` /
+    `bmc.manage`; no license gate.
+  - **Web UI**: an **Out-of-band** tab on the server page (wiring, chassis status, sensor
+    sanity, SEL, power buttons) and **Settings → BMC Credentials**. Unknown is rendered as
+    *unknown*, never collapsed to "off"; unreachable results render as content with the setting
+    that fixes them; destructive actions get their specific consequence in the confirm dialog.
+    Probes are click-only, matching the 30/min/user server limit — management processors drop
+    sessions under polling.
+  - **148 tests across 3 files**, incl. recorded firmware transcripts replayed through a real
+    child process, a real local HTTPS BMC with an openssl-minted certificate for the TLS
+    posture, and end-to-end four-eyes/RBAC/secrecy coverage of the routes.
+  - Fixed while testing: Redfish sensors were classified from `PhysicalContext` (a *location*
+    enum), so **every** Redfish sensor landed in `other` and the power-supply check was blind;
+    `PSU2 Voltage, cr, No Reading` on IPMI classified as `voltage` rather than `power`, hiding a
+    dead PSU; the `sdr elist` header line parsed as a sensor; and an IPMI username beginning
+    with `-` was savable although the executor refuses it at spawn.
 - **DCIM-lite: rack U-positions and elevation view (T2-12).** Answers "where is it mounted" and nothing more —
   power, weight, cabling and IPAM stay out on purpose (roadmap §7: no NetBox competition).
   - **`Rack` model** under `Location`: name (unique per location), optional short code, height in U (default 42,

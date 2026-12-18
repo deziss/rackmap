@@ -698,6 +698,79 @@ if you change the semantics, change the test on purpose rather than by accident.
 Per-endpoint quiet hours (set in the UI) *defer* deliveries instead of dropping
 them, exactly like alert-channel quiet hours, and are independent of windows.
 
+### Out-of-band management — IPMI / Redfish (BMC)
+
+Talks to a baseboard management controller instead of the operating system, so it
+still works when the host is down. Two providers: **IPMI** over `lanplus` (UDP 623)
+via the `ipmitool` binary, and **Redfish** over HTTPS built into RackMap.
+
+```ini
+# Addresses RackMap is allowed to reach out to. MANDATORY for anything to work:
+# the default is EMPTY, which means RackMap contacts no BMC at all. Comma-separated
+# hostnames, *.suffix wildcards, plain IPs and CIDRs.
+#   BMC_OUTBOUND_ALLOWLIST="10.20.0.0/24,idrac-01.dc.example.com,*.bmc.dc3.example.com"
+BMC_OUTBOUND_ALLOWLIST=
+
+# Fleet-wide opt-in to SKIP TLS certificate verification for Redfish. Leave it
+# false. See the note below before turning it on.
+BMC_TLS_INSECURE_DEFAULT=false
+
+# Path to the ipmitool binary. It is NOT in the RackMap image. Leaving this unset
+# is supported: IPMI probes then return a plain "ipmitool is not installed" result
+# (errorCode IPMITOOL_MISSING) instead of failing oddly.
+BMC_IPMITOOL_PATH=ipmitool
+
+# Timeouts and budgets. A hung BMC must not hang a request, so every call is capped.
+BMC_IPMITOOL_TIMEOUT_MS=20000
+BMC_REDFISH_TIMEOUT_MS=8000
+BMC_REDFISH_MAX_RESPONSE_BYTES=524288
+
+# Most SEL entries a single listing asks the BMC for. The UI caps lower (200).
+BMC_SEL_MAX_ENTRIES=300
+```
+
+**Why the allowlist has no "allow private ranges" sibling.** Alert channels and
+inference endpoints each have an `..._ALLOW_PRIVATE` escape hatch, because there the
+target is a URL an admin pasted into an admin-only screen. A BMC address is
+different: it is stored per-server, and anyone with `bmc.control` can point a server
+at one. A blanket "private is fine" switch would therefore let that permission walk
+the internal network with an attacker-chosen login. So reaching a BMC needs the
+permission **and** an address listed here, with no way to relax the second half.
+Blocked targets come back as a structured
+`OUTBOUND_BLOCKED` result naming this variable — not an error page, and never a
+silent retry.
+
+**Installing ipmitool.** RackMap does not ship it: it is a setuid-adjacent native
+binary with a long CVE history, and pulling it into the image on principle would make
+every deployment carry that surface whether or not anyone uses IPMI. To enable IPMI,
+install it in the API runtime image and point `BMC_IPMITOOL_PATH` at it. For the
+stock Alpine-based image (its runtime stage currently runs
+`apk add --no-cache postgresql18-client openssh-keygen`), that means:
+
+```dockerfile
+# Suggestion only — this repository does NOT install ipmitool by default.
+RUN apk add --no-cache ipmitool
+```
+
+Rebuild after changing the image. Redfish needs nothing installed.
+
+**TLS, and the self-signed-BMC problem.** BMC firmware historically ships a
+self-signed certificate, so verification fails on first use. That is correct
+behaviour and it should stay fixed rather than switched off, because this connection
+carries a login that can power-cycle the chassis. In order of preference: install a
+certificate from your own CA on the BMC; else add the issuing CA to the API
+container's trust store (`NODE_EXTRA_CA_CERTS`); else set `tlsMode: "insecure"` on
+that one credential in the UI; last, `BMC_TLS_INSECURE_DEFAULT=true`. The last two
+options are audited (`bmc.tls_insecure_enabled`) — an operator weakening TLS is
+traceable, which is the point. The fleet flag affects the `bmc` rule only and cannot
+loosen any other outbound policy.
+
+**Four-eyes power.** `bmc.control` allows `power on` alone. `off`, `cycle` and
+`reset` additionally need an `AccessRequest` of type `bmc_power_off` /
+`bmc_power_cycle` / `bmc_power_reset` for that server, approved by a **different**
+admin, and one approval authorises exactly one action. Self-approval is refused both
+when the approval is granted and when it is consumed.
+
 ### Browser SSH terminal (admin-only)
 
 `SSH_ENABLED` gates **only** the interactive terminal; other features still run
