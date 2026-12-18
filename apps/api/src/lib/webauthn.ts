@@ -187,7 +187,7 @@ const FLAG_ED = 0x80;
 
 export function parseAuthData(buf: Buffer): AuthData {
   if (buf.length < 37) throw new Error("webauthn: authData too short");
-  const rpIdHash = buf.subarray(0, 16);
+  const rpIdHash = buf.subarray(0, 32);
   const flags = buf.readUInt8(32);
   const signCount = buf.readUInt32BE(33);
   const out: AuthData = { rpIdHash: Buffer.from(rpIdHash), flags, signCount };
