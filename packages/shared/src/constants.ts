@@ -351,6 +351,17 @@ export const AUDIT_ACTIONS = [
   "mcp.tool_call",
   /** An MCP token hit its per-minute tool-call budget. Audited once per window. */
   "mcp.rate_limited",
+
+  // ── T4-IaC declarative inventory (rackmap.yaml) ────────────────────────────
+  /** A dry-run plan was computed from a document. `after` carries the counts,
+   * never the document bytes — the file itself may name assets. */
+  "iaac.plan",
+  /** An apply run finished; per-object results are queryable in iac_run_item.
+   * The anchor row names the planId, the prune flag and the outcome counts. */
+  "iaac.apply",
+  /** An inventory export was downloaded — a read, but of EVERYTHING, so it is
+   * audited like the other bulk reads. */
+  "iaac.export",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

@@ -49,3 +49,5 @@ export * from "./schemas/object-store.js";
 export * from "./schemas/subnet-discovery.js";
 export * from "./schemas/cloud-sync.js";
 export * from "./schemas/mcp.js";
+
+export * from "./schemas/iaac.js";

@@ -16,7 +16,8 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:studio": "prisma studio",
     "db:import-infra": "tsx prisma/import-infrastructure-data.ts",
-    "db:migrate:postgres": "tsx scripts/migrate-sqlite-to-postgres.ts"
+    "db:migrate:postgres": "tsx scripts/migrate-sqlite-to-postgres.ts",
+    "iaac": "tsx scripts/iaac.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",

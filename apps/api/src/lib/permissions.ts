@@ -128,6 +128,10 @@ export function buildPermissionMap(role: string): Record<string, boolean> {
     ["cloudSync.run", "cloudSync", "run"],
     ["mcp.read", "mcp", "read"],
     ["mcp.manage", "mcp", "manage"],
+
+    ["iaac.read", "iaac", "read"],
+    ["iaac.plan", "iaac", "plan"],
+    ["iaac.apply", "iaac", "apply"],
   ];
   return Object.fromEntries(checks.map(([key, r, a]) => [key, can(role, r, a)]));
 }

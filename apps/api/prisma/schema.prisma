@@ -3047,3 +3047,93 @@ model McpToken {
   @@index([revokedAt])
   @@map("mcp_token")
 }
+
+// ─── T4-IaC rackmap.yaml (declarative inventory) ─────────────────────────────
+
+/// One plan-or-apply cycle of the rackmap.yaml feature. Plan rows exist so an
+/// apply can reference an EXACT previously-reviewed proposal ("apply what I
+/// diffed"), and so the audit log has a durable per-run trail beyond the counts.
+/// `documentHash` (the sha256 of the normalised document) is what makes that
+/// honest: an apply by planId re-hashes what it was given and refuses a mismatch.
+model IacRun {
+  id     Int  @id @default(autoincrement())
+  /// uuid; appears in responses as `planId`.
+  planId String @unique
+  /// "plan" (proposal only) | "apply".
+  kind   String @default("plan")
+  /// pending | running | completed | partial | failed | expired | superseded.
+  /// "running" is only the instant an apply claims the plan (the conditional
+  /// update that makes claiming an exactly-once operation).
+  status String @default("pending")
+  /// sha256 hex of the canonicalised document this plan was computed from.
+  documentHash String
+  /// The validated, normalised document (secret-free BY SCHEMA, asserted in
+  /// tests). Stored so "apply this planId" needs no re-upload, and so apply can
+  /// RE-COMPUTE the diff against the world as it is now — the NetBox rule: the
+  /// response an operator read is never stale truth at apply time.
+  planDocument Json?
+  /// Pruning was enabled when this plan was made. An apply with `prune:true`
+  /// against a plan made WITHOUT it is refused — deletions must have appeared
+  /// in a plan a human actually saw.
+  pruneEnabled Boolean @default(false)
+  /// Counts as computed at plan time and as applied at run time (JSON blobs).
+  plannedCounts Json @default("{}")
+  appliedCounts Json @default("{}")
+  requestedByEmail String?
+  /// Coarse failure text; never file bytes, never a value from the document.
+  error     String?
+  /// Plans die on purpose: an apply after the TTL must re-plan.
+  expiresAt DateTime
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  items IacRunItem[]
+
+  @@index([startedAt])
+  @@map("iac_run")
+}
+
+/// One planned/applied object inside a run. `planned` is create | update |
+/// no-op | restore | delete | protected | skip; `status` is what actually
+/// happened (applied | failed | skipped). Like NetBoxSyncItem, this is the
+/// object-level audit trail of exactly what an apply intended to do.
+model IacRunItem {
+  id    Int @id @default(autoincrement())
+  runId Int
+  run   IacRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  kind     String
+  /// Reconciliation key (hostname, "rack@location", window name, …).
+  key      String
+  planned  String
+  status   String  @default("pending")
+  /// Why (skip/protected/fail). Field diffs stay in the plan response, not here.
+  reason   String?
+  order    Int     @default(0)
+
+  @@index([runId, order])
+  @@map("iac_run_item")
+}
+
+/// Provenance: "this row exists because rackmap.yaml said so". The ONE guard
+/// against a prune eating a hand-created asset, modelled after Server
+/// .cloudSyncManaged (T3-C) — with the same one-way property: a human PATCH
+/// through a normal route CLEARS it (in the service, not by comparing
+/// timestamps), and from then on the file only updates the fields it names and
+/// never prunes the row. `objKey` records the reconciliation key the row was
+/// created under, so a rename inside the file still finds the row it created.
+model IacManaged {
+  id       Int  @id @default(autoincrement())
+  kind     String
+  rowId    Int
+  objKey   String
+  /// Email of whoever applied the run that created the row.
+  appliedByEmail String?
+  /// Last run that touched the row.
+  runId    Int?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([kind, rowId])
+  @@index([kind, objKey])
+  @@map("iac_managed")
+}

@@ -215,6 +215,10 @@ export async function updateService(id: number, input: ServiceUpdateInput, ctx: 
       select: serviceSelect,
     });
 
+    // Human edit ends rackmap.yaml ownership (T4-IaC): never prune what was
+    // just hand-edited. The applier re-marks after it writes through here.
+    await tx.iacManaged.deleteMany({ where: { kind: "service", rowId: id } });
+
     await tx.auditLog.create({
       data: {
         category: "data",

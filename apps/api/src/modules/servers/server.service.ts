@@ -335,6 +335,11 @@ export async function updateServer(id: number, input: ServerUpdateInput, ctx: Au
       select: serverSelect,
     });
 
+    // Same handoff for rackmap.yaml (T4-IaC): a human edit ends file ownership,
+    // so this row stops being a prune candidate. Cleared here and only here —
+    // the IaC applier writes through this function and re-marks afterwards.
+    await tx.iacManaged.deleteMany({ where: { kind: "server", rowId: id } });
+
     if (data.networkTypeId !== undefined && data.networkTypeId !== existing.networkTypeId) {
       const oldNet = existing.networkTypeId ? await tx.networkType.findUnique({ where: { id: existing.networkTypeId } }) : null;
       const newNet = data.networkTypeId ? await tx.networkType.findUnique({ where: { id: data.networkTypeId } }) : null;

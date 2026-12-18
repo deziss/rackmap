@@ -418,6 +418,40 @@ export const EnvSchema = z.object({
    */
   CLOUD_SYNC_ALLOWLIST: z.string().default(""),
 
+  // ── T4-IaC rackmap.yaml (declarative inventory) ───────────────────────────
+  /**
+   * Master switch for the whole feature. With it false, /api/v1/iaac answers
+   * 403 on every route — useful for a managed instance whose owner does not
+   * want inventory edited from a file, and the cheapest possible "make this
+   * install inert" lever while a GitOps pipeline is being reviewed.
+   */
+  IAC_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /**
+   * Ceiling on the byte size of one rackmap.yaml, applied BEFORE parsing. The
+   * parser is linear, but a plan materialises the diff for every object, so an
+   * unbounded file is an unbounded response; 1 MiB covers a 5000-host file with
+   * room for comments. Raise deliberately.
+   */
+  IAC_MAX_FILE_BYTES: z.coerce.number().int().min(1_024).max(16_777_216).default(1_048_576),
+  /**
+   * Second lock on deletion. A prune needs BOTH this true AND `prune: true` on
+   * the individual request AND the `iaac.apply` permission — three separate
+   * yeses, because a prune deletes inventory rows (soft for servers/services,
+   * and only for rows rackmap.yaml itself created). Set it false on an install
+   * where nothing may ever be deleted by a robot.
+   */
+  IAC_ALLOW_PRUNE: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /** How long a plan stays valid for an apply. A stale plan is refused, not applied. */
+  IAC_PLAN_TTL_MINUTES: z.coerce.number().int().min(1).max(1_440).default(30),
+  /** Most objects one plan (and therefore one apply) may cover. */
+  IAC_MAX_OBJECTS: z.coerce.number().int().min(10).default(10_000),
+
   // M13 — gates ONLY the browser SSH terminal websocket (ws/ssh.ws.ts), off by default.
   // This is not a general remote-execution kill-switch: /os-users, /logs, /atop/*,
   // /auto-discover and /auto-update still run remote commands over SSH when it is false.

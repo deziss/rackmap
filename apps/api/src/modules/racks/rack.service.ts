@@ -282,6 +282,9 @@ export async function updateRack(id: number, input: RackUpdateInput) {
     },
     select: rackSelect,
   });
+  // Human edit ends rackmap.yaml ownership (T4-IaC): a hand-touched rack is
+  // merged with but never pruned. The applier re-marks after writing here.
+  await prisma.iacManaged.deleteMany({ where: { kind: "rack", rowId: id } });
   const caps = await capacityFor([row]);
   return toDto(row, caps.get(row.id)!);
 }

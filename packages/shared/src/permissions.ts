@@ -285,6 +285,32 @@ export const statement = {
    * to USE a token — only to create, list or revoke them.
    */
   mcp: ["read", "manage"],
+
+   * T4-IaC rackmap.yaml (declarative inventory: plan, then apply). One family,
+   * three actions, split by what each one costs:
+   *
+   *  - `read` covers the export and the run history. The export is the same
+   *    class of data as the server CSV/JSON export (hostnames, IPs, rack
+   *    positions — no credential material, which the format cannot carry even
+   *    by accident), so it follows `server.read` rather than being admin-only.
+   *    Run history shows who applied what; that belongs with everyone who can
+   *    see the inventory it changed.
+   *  - `plan` creates a proposal. Planning writes no inventory rows — only one
+   *    audit row and the plan record — so it is deliberately NOT the same
+   *    permission as apply: an on-call editor must be able to answer "what
+   *    would this file do?" without being able to do it.
+   *  - `apply` reconciles the file into the database, and with `prune: true`
+   *    it DELETES. That is `server:delete` + `rack:delete` + tag and window
+   *    writes in one call, so it is admin-only by default and is not granted to
+   *    editor at all — exactly the reasoning behind `compliance.manage` ("the
+   *    one who rewrites the law is not the one who runs the scan").
+   * Apply implies plan in the route layer (an applier can always re-plan),
+   * never the reverse.
+   *
+   * NOT licence-gated, following the Tier-1/forecast precedent: no 13th
+   * LicenseFeature.
+   */
+  iaac: ["read", "plan", "apply"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -382,6 +408,10 @@ export const editor = ac.newRole({
   // RackMap at another bucket and cannot delete remote objects. See `objectStore`
   // in `statement` for why `test` is split from `manage`.
   objectStore: ["read", "test"],
+  // Editors run the rackmap.yaml export and produce plans (dry runs change
+  // nothing) — the GitOps operator's daily loop. Apply is admin-only: one call
+  // reconciles servers, racks, tags and windows, and prunes. See `iaac`.
+  iaac: ["read", "plan"],
 });
 
 export const admin = ac.newRole({
@@ -448,6 +478,10 @@ export const admin = ac.newRole({
   // editors/viewers need nothing here because tool execution rides on their
   // NORMAL role permissions, not on an `mcp` statement.
   mcp: ["read", "manage"],
+
+  // All three verbs; apply is the reconciling write and prune lives behind it
+  // (plus IAC_ALLOW_PRUNE). See the `iaac` block in `statement`.
+  iaac: ["read", "plan", "apply"],
 });
 
 export const roles = { admin, editor, viewer };

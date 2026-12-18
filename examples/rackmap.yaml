@@ -1,0 +1,143 @@
+# rackmap.yaml — declarative inventory for RackMap (format v1)
+#
+# This file is the inventory contract. It lives in Git; RackMap is
+# reconciled INTO from it:
+#
+#   pnpm iaac plan  examples/rackmap.yaml          # dry run, always first
+#   pnpm iaac apply examples/rackmap.yaml --yes    # make it so
+#   pnpm iaac pull  --out rackmap.yaml             # reverse: DB -> file
+#
+# Three rules that never bend:
+#   1. No secrets here. `credential:` is a `vault:<name>` POINTER; the named
+#      credential must already exist in RackMap or your secret manager. The
+#      importer refuses any key whose name looks like a secret (password,
+#      token, ...) before it even reads the value, and export never writes
+#      credentials, so the file is always safe for Git.
+#   2. Deletion only happens with `prune`, and even then only for rows the
+#      importer itself created (provenance table). A hand-created row is
+#      never deleted. A human edit via the UI/API also removes prune
+#      eligibility — a human took it over.
+#   3. Nothing is a mystery id: objects name themselves the way a human
+#      does (hostname, `rack@location`, service name). An apply restores a
+#      soft-deleted server instead of twin-creating it.
+#
+# This parser accepts a deliberate YAML subset: block mappings and lists,
+# flow lists `[a, b]`, scalars, comments, quoted strings. No anchors, no
+# multiline scalars, no nested flow mappings — see docs/iac.md.
+
+version: 1
+
+# ── Sites ─────────────────────────────────────────────────────────────────────
+locations:
+  - name: DC1
+  - name: DC2-colo
+
+# ── Racks (name + owning location is the key) ────────────────────────────────
+racks:
+  - name: A01
+    location: DC1
+    code: R-A01
+    heightU: 42
+  - name: B02
+    location: DC1
+    heightU: 48
+    notes: storage row, low voltage only
+
+# ── Servers (hostname is the key) ────────────────────────────────────────────
+# Only hostname and ip are required. Omitting `location`/`rack` on an existing
+# server is DECLARATIVE: the plan will un-place it. Tags are names; the file
+# must declare tags it uses (or they must already exist) — no auto-creation.
+servers:
+  - hostname: web-01.example.com
+    ip: 10.20.0.11
+    username: deploy
+    credential: vault:hosts/web-01
+    sshPort: 22
+    tags: [web, prod]
+    location: DC1
+    rack: A01
+    rackUnitStart: 10
+    rackSize: 2
+    osType: ubuntu-22.04
+    cpu: "2x Xeon Silver 4310"
+    ram: 128GB
+    disk: 2x1.92TB NVMe
+    environment: on-premise
+    purpose: public website
+    allocatedTo: platform-team
+
+  - hostname: db-01.example.com
+    ip: 10.20.0.21
+    username: deploy
+    credential: vault:hosts/db-01
+    tags: [db, prod]
+    location: DC1
+    rack: A01
+    rackUnitStart: 14
+    rackSize: 2
+    rackFace: back
+    osType: debian-12
+    cpu: "2x Xeon Gold 6338"
+    ram: 512GB
+    disk: 4x3.84TB NVMe
+    remark: primary Postgres; rep-1 lives in B02
+
+  - hostname: k8s-pool-a1
+    ip: 10.30.4.51
+    serverType: vm
+    environment: cloud
+    cloudProvider: hetzner
+    tags: [k8s, prod]
+
+# ── Services (serviceName is the key) ────────────────────────────────────────
+# `server` names the owning server's hostname. Omitting an existing service's
+# server un-assigns it (declarative, same rule as placement).
+services:
+  - serviceName: nginx-web
+    serviceType: nginx
+    server: web-01.example.com
+    port: "443"
+    domain: example.com
+    version: "1.27"
+    environment: production
+    role: edge
+    tags: [web, prod]
+
+  - serviceName: pg-primary
+    serviceType: postgres
+    server: db-01.example.com
+    port: "5432"
+    username: postgres
+    credential: vault:pg/primary-superuser
+    version: "16.4"
+    role: primary
+    status: working
+    tags: [db, prod]
+
+# ── Tags (declared before use; color optional) ───────────────────────────────
+tags:
+  - name: web
+    color: "#2563eb"
+  - name: db
+    color: "#7c3aed"
+  - name: prod
+    color: "#dc2626"
+  - name: k8s
+    color: "#0891b2"
+
+# ── Maintenance windows ──────────────────────────────────────────────────────
+# startsAt is ISO-8601. `targets` are read according to `scope`: hostnames
+# for server, serviceNames for service, tag names for tag.
+maintenanceWindows:
+  - name: monthly-db-patch
+    description: first Saturday patching for the primary
+    kind: recurring
+    recurrence: "0 3 * * 6"
+    timezone: UTC
+    durationMinutes: 120
+    startsAt: 2026-01-03T03:00:00Z
+    endsAt: 2026-01-03T05:00:00Z
+    scope: service
+    targets: [pg-primary]
+    suppressAlerts: true
+    enabled: true
