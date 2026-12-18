@@ -117,9 +117,8 @@ Checked before you waste an evaluation cycle on us:
   control (there is no way to wake a dead host over SSH), no rack-aware scheduling.
 - **Not yet multi-tenant.** One instance is one team, with a flat role model — no
   organisations, per-client tenancy, white-labelling, SCIM, SSO/SAML/OIDC or passkeys.
-  There are also no public status pages, no maintenance/suppression windows, no inbound
-  webhooks, no SFTP panel, no subnet scan for onboarding, no OpenAPI spec, no i18n, and no
-  credential rotation. Session recording and command filtering do not exist either:
+  There are also no public status pages, no maintenance/suppression windows, no SFTP panel,
+  no subnet scan for onboarding, no OpenAPI spec, no i18n, and no credential rotation. Session recording and command filtering do not exist either:
   the browser terminal counts auth failures and nothing else.
 - **Not a supported product with an SLA.** It is AGPL software without warranty. There is a
   published security-fix commitment in [docs/SECURITY.md](docs/SECURITY.md) and a paid support
@@ -378,6 +377,7 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **Cron heartbeat monitoring** — one switch wraps a cron job so it checks in with RackMap after every run; a missed, late, or failing run raises an alert. Heartbeats also work for anything that can call a URL (systemd `OnFailure=`, Kubernetes CronJobs, scripts)
 - **Runbooks** — saved, parameterised scripts run across a set of servers chosen by tag, environment, location, or name, with a target preview, dry run, per-host live output, cancel/rerun, schedules, and a two-person approval step for root or sensitive runs
 - **Alert channels** — Slack, Microsoft Teams, Discord, PagerDuty, Telegram, email, and signed webhooks, each subscribing to the events it cares about, with retries, a delivery log, and a test button. PagerDuty incidents open and resolve automatically
+- **Webhooks, both directions** — a generic outbound event bus that POSTs every alert event to your own receivers with HMAC signing, retries and a delivery log, and inbound ingest that lets a monitoring system or partner annotate the inventory or trigger an explicitly-marked runbook. See [Webhooks (both directions)](#-webhooks-both-directions)
 - **systemd services** — a Services tab per server lists units with their state and boot setting, shows details and the journal, and can start/stop/restart/reload/enable/disable them. Protected units (SSH, networking, D-Bus, Docker, systemd-*, targets, mounts) need an admin
 - **Patch management** — a nightly fleet scan (apt, dnf, yum, zypper) of pending and security updates, reboot-required hosts, and running vs installed kernel, with "scan now" and admin-only apply (security-only or all; never reboots)
 - **Drift detection** — nightly snapshots of accounts, privileged group members, sudoers rules, crontabs, listening ports, enabled units, and authorized SSH keys, compared with an accepted baseline; a new root key, sudoers rule, uid-0 account or privileged member is flagged critical
@@ -414,6 +414,59 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 </details>
 
 ---
+
+## 🔗 Webhooks (both directions)
+
+Outbound, RackMap POSTs its alert events to URLs you register. Inbound, systems you
+do not control POST events to RackMap. They share a UI (sidebar → Webhooks), a
+secret-handling convention, and nothing else. The full trust model is in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md#webhooks-inbound-and-outbound-t2-6);
+the parts people get wrong are these:
+
+**Outbound endpoints.** The destination URL is admin configuration that the server
+POSTs to unattended, which is a request-forgery primitive unless guarded, so an
+endpoint URL never goes anywhere except through the same outbound guard as alert
+webhooks: every resolved address checked, socket pinned to it, link-local and
+cloud-metadata ranges always refused, redirects never followed, response body capped.
+They reuse the `ALERT_OUTBOUND_*` policy, deliberately — not the probe policy. The
+URL and the HMAC secret are sealed at rest and cannot be read back by anyone; the UI
+shows a masked hint (`hooks.example.com/…/c123`). Read the hint, rotate on doubt.
+
+**Inbound sources.** The caller is anonymous on the open internet, so say exactly
+what is and is not true of it:
+
+- The ingest URL contains a **bearer token**. Whoever holds it can post as that
+  source. It is not an identity. Losing it means Rotate, not a password reset.
+- An HMAC signature (`X-RackMap-Signature: sha256=HMAC(secret, timestamp + "." + rawBody)`,
+  verified over the raw body) proves the sender **knows the secret**. It does not
+  prove who they are. It is replay protection and tamper-evidence, not authentication
+  in the identity sense.
+- **Replay protection is a clock window, exactly `WEBHOOK_INBOUND_MAX_SKEW_SECONDS`
+  (default 300 s), enforced in both directions when a signature timestamp is present.
+  There is no nonce cache.** A captured request can be replayed inside that window.
+  Per-source dedupe (admin-named path, else `X-RackMap-Event-Id`) keeps the damage
+  from a duplicate at one recorded row and zero repeated actions, which is
+  best-effort — it is not replay protection and is not sold as such.
+- A payload can never name a server, an action, or a runbook. An admin chose each
+  when wiring the source; the payload supplies *values* for payload paths the admin
+  already named. So the most a hostile (or compromised) sender can do is exactly what
+  you wired — repeatedly, up to the rate limits.
+- The runbook mark is the invariant: `PUT /runbooks/:id/webhook-dispatchable` is the
+  only way a source gets runbook power; the mark is admin-only, re-read on every
+  request (unmarking is an immediate kill switch), and grants nothing by itself —
+  the runbook's `requireApproval`/`runAs` still apply, and a webhook run has
+  `requestedById: null`, making self-approval structurally impossible.
+- The ingest route is mounted **before** API-key auth, deliberately: webhooks carry
+  secrets in headers (`Authorization` is where many senders put their HMAC key);
+  it never answers 401 — unknown or revoked tokens 404 and are not even recorded, so
+  token guessing cannot fill your log or burn your rate limit per token.
+
+**Maintenance windows.** Outbound webhook delivery is a delivery, so it obeys the
+alert rules: suppression decided once at emission time, resolves never suppressed,
+`escalation` events exempt. **Inbound ingest is never suppressed by a maintenance
+window** — recording what someone told you is not the same as notifying them, and a
+silent drop during your own maintenance would lose their evidence. Per-endpoint quiet
+hours defer deliveries instead of dropping them.
 
 ## 🏗️ Architecture
 
@@ -595,6 +648,7 @@ Alert channels (Slack, Teams, Discord, PagerDuty, Telegram, email, webhooks) are
 | `ALERT_MAX_EVENT_AGE_MS` | `21600000` | Events older than this (6 hours) are marked expired instead of being sent late |
 | `SSL_SCAN_CRON` | `0 6 * * *` | Daily SSL certificate scan (API process local time) |
 | `NOTIFY_WEBHOOK_URL` | — | Legacy HTTP POST target for up/down alerts (read-only channel) |
+| `WEBHOOK_DISPATCH_ENABLED` | `true` | Run the outbound webhook event bus (T2-6); see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#webhooks-inbound-and-outbound-t2-6) for the other 14 `WEBHOOK_*` variables |
 | `NOTIFY_TELEGRAM_BOT_TOKEN` / `NOTIFY_TELEGRAM_CHAT_ID` | — | Legacy Telegram bot and chat (read-only channel) |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | — / `587` / — / — / `rackmap@example.com` | SMTP for email channels, email preferences, and certificate-expiry mail |
 
@@ -1048,6 +1102,28 @@ DELETE /api/v1/escalation-policies/:id               Delete (delete; audited)
 GET    /api/v1/escalation-runs[/:id]                 Open and past runs with steps
 POST   /api/v1/escalation-runs/:id/ack               Acknowledge — stops the chain (audited)
 POST   /api/v1/escalation-runs/:id/cancel            Cancel (audited)
+
+# Webhooks (T2-6). Reads webhook:read; writes webhook:manage; rotate/reveal webhook:rotateToken;
+# deletes webhook:delete. All admin-tier above editor-read; every mutating call is audited.
+GET|POST       /api/v1/webhooks/endpoints               Outbound endpoints (create returns the HMAC secret once)
+GET|PATCH|DELETE /api/v1/webhooks/endpoints/:id         Detail (masked URL hint), update, delete
+PUT    /api/v1/webhooks/endpoints/:id/quiet-hours        Defer, never drop, deliveries in a span (manage)
+POST   /api/v1/webhooks/endpoints/:id/test              One signed test POST, synchronously (manage, 10/5min per user)
+POST   /api/v1/webhooks/endpoints/:id/rotate-secret      New HMAC secret, old one dead immediately (rotated once, audited)
+GET    /api/v1/webhooks/endpoints/:id/deliveries         Per-endpoint delivery log (read)
+GET    /api/v1/webhooks/deliveries                       Recent deliveries across every endpoint (read)
+GET|POST       /api/v1/webhooks/sources                  Inbound sources (create returns the ingest token once)
+GET|PATCH|DELETE /api/v1/webhooks/sources/:id            Detail, update, delete
+POST   /api/v1/webhooks/sources/:id/rotate-token         New ingest token, old one 404s immediately (audited)
+POST   /api/v1/webhooks/sources/:id/reveal-token         Show the existing token again (audited as a security event)
+GET    /api/v1/webhooks/sources/:id/inbound               Per-source inbound log (read)
+GET    /api/v1/webhooks/inbound                          Recent inbound POSTs across every source (read)
+PUT    /api/v1/runbooks/:id/webhook-dispatchable          The admin's mark that lets a wired source run THIS runbook (runbook:update)
+
+# Inbound ingest (anonymous; mounted BEFORE API-key auth so a sender's own
+# Authorization / X-Api-Key header is payload, not a credential RackMap checks)
+POST   /api/v1/events/ingest/:token                       Record, annotate, tag or dispatch. Never 401/403:
+                                                        unknown or revoked token -> 404, refused POST -> 400/413/429
 
 # Status pages (authenticated admin UI)
 GET    /api/v1/status-pages[/:id]                    List / detail
