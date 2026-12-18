@@ -313,8 +313,11 @@ export function parseTar(buf: Uint8Array, opts: { requireSentinel?: boolean } = 
   while (pos + TAR_BLOCK <= buf.length) {
     const header = buf.subarray(pos, pos + TAR_BLOCK);
     if (header.every((b) => b === 0)) break; // end-of-archive
-    if (!isTarHeaderBlock(header)) {
-      throw new AppError("ARCHIVE_FORMAT", "tar: bad header block (checksum or magic)", 422);
+    // Checksum first, magic second — combined they would send every old-GNU or
+    // pax header down the generic "bad block" branch and skip the specific,
+    // actionable refusals below (that was a real bug the tests caught).
+    if (!verifyTarHeader(header)) {
+      throw new AppError("ARCHIVE_FORMAT", "tar: bad header block (checksum)", 422);
     }
     const magic = tarMagic(header);
     if (magic !== "ustar00") {
