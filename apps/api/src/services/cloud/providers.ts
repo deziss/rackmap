@@ -540,7 +540,14 @@ function xmlUnescape(raw: string): string {
 function parseEc2Instances(xml: string): unknown[] {
   const out: unknown[] = [];
   for (const block of xml.match(/<instancesSet>[\s\S]*?<\/instancesSet>/g) ?? []) {
-    for (const item of block.match(/<item>[\s\S]*?<\/item>/g) ?? []) {
+    // Split on `<instanceId>` rather than on `<item>`: `item` nests (tagSet has
+    // its own `<item>` elements), and a non-greedy `<item>…</item>` walk stops at
+    // the tagSet's closing tag — silently dropping every field AWS puts after
+    // tagSet. `instanceId` is a leaf element that appears exactly once per
+    // instance, so each split segment is one whole instance whatever the order.
+    const segments = block.split(/<instanceId>/).slice(1);
+    for (const seg of segments) {
+      const item = `<instanceId>${seg}`;
       out.push({
         InstanceId: xmlText(item, "instanceId"),
         InstanceType: xmlText(item, "instanceType"),
@@ -571,14 +578,17 @@ function xmlTags(fragment: string): { Key: string; Value: string }[] {
 const GCP: CloudProviderAdapter = {
   provider: "gcp",
   defaultRegions: [""],
-  requiredCredentialKeys: ["clientEmail", "privateKey"],
+  // `project` is required here (not merely checked at call time) so a missing
+  // project is a 400 when the config is saved, not an auth error later.
+  requiredCredentialKeys: ["clientEmail", "privateKey", "project"],
   maxPages: 100,
 
   describeCall(cred, region) {
     const project = str(cred, "project") ?? "<project>";
-    return region
-      ? `GET https://compute.googleapis.com/compute/v1/projects/${project}/zones/-/instances?filter=zone=${region}`
-      : `GET https://compute.googleapis.com/compute/v1/projects/${project}/aggregated/instances`;
+    const root = base(endpointOf(cred), gcpComputeRoot(cred));
+    // `describeCall` names the call listInstances actually makes (aggregated),
+    // because the operator sees this string next to the test result.
+    return `GET ${root}/projects/${project}/aggregated/instances${region ? ` (region filter ${region})` : ""}`;
   },
 
   async testConnection(cred, region, opts) {
@@ -646,7 +656,7 @@ async function gcpAuthHeaders(cred: CredentialBag, opts: CloudCallOpts): Promise
   const scope = str(cred, "scope") ?? "https://www.googleapis.com/auth/compute.readonly";
   const assertion = gcpJwt({
     clientEmail,
-    privateKeyPem: privateKey.replace(/\\n/g, "\n"),
+    privateKeyPem: privateKey,
     scopes: [scope],
     tokenUri,
     ...(opts.nowSeconds ? { nowSeconds: opts.nowSeconds } : {}),

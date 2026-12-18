@@ -49,12 +49,26 @@ function hmac(key: crypto.BinaryLike | crypto.KeyObject, data: string): Buffer {
 
 const sha256hex = (data: string) => crypto.createHash("sha256").update(data, "utf8").digest("hex");
 
-/** RFC 3986 encoding as AWS requires it (space -> %20, not +; `/` -> %2F). */
+/**
+ * RFC 3986 encoding as AWS requires it (space -> %20, not +).
+ *
+ * `encodeSlash` matters and is not decoration: AWS defines the CANONICAL URI as
+ * each path SEGMENT encoded and rejoined with `/` (so `/` survives there), while
+ * canonical QUERY values encode `/` as `%2F`. Default true = the query-value
+ * rule; the path in `signSigV4` encodes segment by segment instead.
+ */
 export function uriEncode(value: string, encodeSlash = true): string {
-  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`).replace(
-    encodeSlash ? /%2F/g : /^$/,
-    "/",
+  const encoded = encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
   );
+  return encodeSlash ? encoded : encoded.replace(/%2F/g, "/");
+}
+
+/** The canonical URI: each path segment encoded, rejoined with unencoded `/`. */
+export function canonicalUri(path: string): string {
+  const path2 = path === "" ? "/" : path;
+  return path2.split("/").map((seg) => uriEncode(seg)).join("/");
 }
 
 /**
@@ -109,6 +123,9 @@ export function signSigV4(input: SigV4Input): SignedRequest {
     ...input.headers,
     host: input.host,
     "x-amz-date": amzDate,
+    // Signed, not merely attached: an unsigned payload-hash header is one an
+    // on-path attacker could change, and S3 requires it in SignedHeaders.
+    "x-amz-content-sha256": payloadHash,
     ...(input.sessionToken ? { "x-amz-security-token": input.sessionToken } : {}),
   };
 
@@ -122,7 +139,7 @@ export function signSigV4(input: SigV4Input): SignedRequest {
 
   const canonicalRequest = [
     input.method,
-    uriEncode(input.path || "/"),
+    canonicalUri(input.path || "/"),
     canonicalQuery(input.query),
     canonicalHeaders,
     signedHeaders,
@@ -141,7 +158,6 @@ export function signSigV4(input: SigV4Input): SignedRequest {
   return {
     headers: {
       ...headers,
-      "x-amz-content-sha256": payloadHash,
       authorization: `AWS4-HMAC-SHA256 Credential=${input.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
     },
     canonicalRequest,
@@ -231,7 +247,9 @@ export function gcpJwt(input: GcpJwtInput): string {
   const b64 = (o: unknown) => Buffer.from(JSON.stringify(o), "utf8").toString("base64url");
   const signingInput = `${b64(header)}.${b64(claims)}`;
   const signature = crypto.sign("rsa-sha256", Buffer.from(signingInput, "utf8"), {
-    key: input.privateKeyPem,
+    // A service-account JSON carries the PEM with LITERAL \n sequences; both that
+    // form and a real multi-line PEM must work.
+    key: input.privateKeyPem.replace(/\\n/g, "\n"),
     // PKCS#8 "PRIVATE KEY" PEMs from Google start with -----BEGIN PRIVATE KEY-----;
     // crypto.sign handles both that and PKCS#1.
     format: "pem",
