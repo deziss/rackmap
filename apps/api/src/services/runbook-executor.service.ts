@@ -3,6 +3,17 @@ import type { RunbookHostErrorCode, RunbookRunStatus, RunbookRunSummary } from "
 import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { writeAuditDirect } from "../lib/audit.js";
+import { parseTraceparent, startRootSpan, traceSpansEnabled } from "../lib/otel.js";
+import {
+  ATTR,
+  RunbookEvents,
+  elapsedMs,
+  hostSpan,
+  setHostSpanOutcome,
+  setParamNameAttr,
+  setRunSpanAttributes,
+  type OtelSpan,
+} from "../lib/otel-attrs.js";
 import { INSTANCE_ID } from "./job-lock.service.js";
 import { connectToServer, SshError } from "./ssh.service.js";
 import { execRemoteScript, RemoteExecError, type RemoteScriptResult } from "./remote-exec.service.js";
@@ -373,6 +384,7 @@ export async function executeRun(runId: number, opts: ExecuteRunOptions = {}): P
     where: { id: runId },
     include: {
       runbook: { select: { name: true } },
+      requestedBy: { select: { email: true } },
       hostResults: { select: { id: true, serverId: true, hostname: true, status: true }, orderBy: { id: "asc" } },
     },
   });
@@ -387,12 +399,57 @@ export async function executeRun(runId: number, opts: ExecuteRunOptions = {}): P
     dryRun: run.dryRun,
   };
 
+  // ── tracing ────────────────────────────────────────────────────────────────
+  // One root span per run, continuing the webhook sender's trace when the run was
+  // born from an inbound `traceparent`. Nothing below this line may put a
+  // parameter value, script text, or output on a span — see lib/otel-attrs.ts.
+  const upstream = parseTraceparent(run.traceParentUpstream);
+  const root = startRootSpan({
+    name: `runbook.run ${run.runbook.name}`.slice(0, 200),
+    remoteParent: upstream,
+    // The run was queued before it was claimed; the span covers the execution.
+    startMs: run.startedAt?.getTime() ?? run.claimedAt?.getTime() ?? run.createdAt.getTime(),
+  });
+  if (traceSpansEnabled() && root.sampled) {
+    setRunSpanAttributes(root, {
+      id: run.id,
+      runbookId: run.runbookId,
+      runbookName: run.runbook.name,
+      runbookVersion: run.runbookVersion,
+      triggeredBy: run.triggeredBy,
+      dryRun: run.dryRun,
+      hostCount: run.hostResults.length,
+      timeoutSec: run.timeoutSec,
+      concurrency: run.concurrency,
+      actor:
+        run.triggeredBy === "schedule" || run.triggeredBy === "webhook" || run.triggeredBy === "api"
+          ? run.requestedBy?.email ?? run.triggeredBy
+          : run.requestedBy?.email ?? null,
+    });
+    root.setAttribute(ATTR.concurrencyLimit, run.concurrency);
+    if (run.approvedAt) {
+      const waitMs = Math.max(0, (run.startedAt?.getTime() ?? Date.now()) - run.approvedAt.getTime());
+      root.setAttribute(ATTR.approvalWaitMs, waitMs);
+      root.addEvent(RunbookEvents.approvalWait, { [ATTR.approvalWaitMs]: waitMs }, run.approvedAt.getTime());
+    }
+    if (upstream) root.setAttribute(ATTR.continuedTrace, true);
+    // Correlation both ways: the run row learns its trace id (so support can go
+    // run number → collector) and the row above already carries the upstream id.
+    await prisma.runbookRun
+      .update({ where: { id: run.id }, data: { traceParent: root.traceparent, traceId: root.traceId } })
+      .catch((err) => console.warn(`[runbooks] trace correlation write failed for run ${run.id}:`, err));
+  }
+
   const params = run.dryRun ? { v: 1 as const, defs: [], values: {} } : decodeRunParams(run.paramsEnc);
   if (!params) {
     // APP_ENCRYPTION_KEY changed since the run was requested. Nothing can run safely.
+    root.setAttribute(ATTR.runStatus, "failed");
+    root.setAttribute(ATTR.errorCode, "EXEC_FAILED");
+    root.end({ ok: false, message: "Run parameters could not be decrypted" });
     await failWholeRun(run.id, holder, "EXEC_FAILED", "Run parameters could not be decrypted (APP_ENCRYPTION_KEY changed?)");
     return "failed";
   }
+  setParamNameAttr(root, params.defs.map((d) => d.name));
   const secretNames = new Set(params.defs.filter((d) => d.type === "secret").map((d) => d.name));
   const secrets = Object.entries(params.values)
     .filter(([k]) => secretNames.has(k))
@@ -445,12 +502,37 @@ export async function executeRun(runId: number, opts: ExecuteRunOptions = {}): P
     await prisma.runbookHostResult.updateMany({ where: { id: rowId, status: { in: from } }, data });
   };
 
-  const runHost = async (h: (typeof run.hostResults)[number]) => {
+  const runHost = async (h: (typeof run.hostResults)[number], marks: { perRunWaitedMs: number; globalWaitedMs: number; execStartMs: number }) => {
+    const span = hostSpan(
+      root,
+      { rowId: h.id, serverId: h.serverId, hostname: h.hostname, stepIndex: 0 },
+      { startMs: marks.execStartMs },
+    );
+    span.setAttribute(ATTR.concurrencyLimit, run.concurrency);
+    span.setAttribute(ATTR.concurrencyWaitMs, marks.perRunWaitedMs);
+    span.setAttribute(ATTR.globalWaitMs, marks.globalWaitedMs);
+    if (marks.perRunWaitedMs >= 50) span.addEvent(RunbookEvents.concurrencyWait, { [ATTR.concurrencyWaitMs]: marks.perRunWaitedMs }, marks.execStartMs);
+    if (marks.globalWaitedMs >= 50) span.addEvent(RunbookEvents.globalSshWait, { [ATTR.globalWaitMs]: marks.globalWaitedMs }, marks.execStartMs);
+    const hostTimeout = run.dryRun ? DRY_RUN_TIMEOUT_SEC : run.timeoutSec;
+    span.setAttribute(ATTR.timeoutSec, hostTimeout);
+
+    const finish = (data: Record<string, unknown>, outcome: { status: string; errorCode?: string | null; exitCode?: number | null }) => {
+      setHostSpanOutcome(span, {
+        status: outcome.status,
+        errorCode: outcome.errorCode,
+        exitCode: outcome.exitCode,
+        durationMs: typeof data.durationMs === "number" ? data.durationMs : elapsedMs(marks.execStartMs),
+      });
+      span.end({ ok: data.status === "succeeded" || data.status === "skipped" });
+    };
+
     if (controller.signal.aborted) {
+      finish({ status: "cancelled", errorCode: "CANCELLED", durationMs: elapsedMs(marks.execStartMs) }, { status: "cancelled", errorCode: "CANCELLED" });
       await settleHost(h.id, ["pending"], { status: "cancelled", errorCode: "CANCELLED", finishedAt: new Date() });
       return;
     }
     if (state.stopped) {
+      finish({ status: "skipped", durationMs: 0 }, { status: "skipped" });
       await settleHost(h.id, ["pending"], { status: "skipped", finishedAt: new Date() });
       return;
     }
@@ -459,7 +541,10 @@ export async function executeRun(runId: number, opts: ExecuteRunOptions = {}): P
       where: { id: h.id, status: "pending" },
       data: { status: "running", startedAt },
     });
-    if (claimed.count !== 1) return;
+    if (claimed.count !== 1) {
+      span.end({ ok: true });
+      return;
+    }
 
     const output = new HostOutput(h.id, secrets, maxOutputBytes);
     outputs.add(output);
@@ -512,12 +597,16 @@ export async function executeRun(runId: number, opts: ExecuteRunOptions = {}): P
     outputs.delete(output);
 
     const finishedAt = new Date();
+    const durationMs = finishedAt.getTime() - startedAt.getTime();
+    if (outcome.status === "timed_out") span.addEvent(RunbookEvents.hostTimeout, { [ATTR.timeoutSec]: hostTimeout });
+    if (outcome.status === "cancelled") span.addEvent(RunbookEvents.cancelled);
+    finish({ status: outcome.status, durationMs }, outcome);
     await settleHost(h.id, ["running"], {
       status: outcome.status,
       errorCode: outcome.errorCode ?? null,
       exitCode: outcome.exitCode ?? null,
       finishedAt,
-      durationMs: finishedAt.getTime() - startedAt.getTime(),
+      durationMs,
       stdoutTruncated: output.out.truncated || Boolean(outcome.stdoutTruncated),
       stderrTruncated: output.err.truncated || Boolean(outcome.stderrTruncated),
     });
@@ -525,7 +614,10 @@ export async function executeRun(runId: number, opts: ExecuteRunOptions = {}): P
     if (outcome.errorCode === "VAULT_LOCKED") state.vaultLocked = true;
     if (outcome.status === "failed" || outcome.status === "timed_out") {
       state.failures++;
-      if (run.maxFailures !== null && state.failures >= run.maxFailures) state.stopped = true;
+      if (run.maxFailures !== null && state.failures >= run.maxFailures && !state.stopped) {
+        state.stopped = true;
+        root.addEvent(RunbookEvents.maxFailuresStopped, { [ATTR.runId]: run.id, failures: state.failures });
+      }
     }
   };
 
@@ -533,7 +625,21 @@ export async function executeRun(runId: number, opts: ExecuteRunOptions = {}): P
     await Promise.all(
       run.hostResults
         .filter((h) => h.status === "pending")
-        .map((h) => perRun(() => global(() => runHost(h)))),
+        .map((h) =>
+          // The p-limit waits are measured, not just bounded: on a busy fleet
+          // "the run was slow" is almost always one of these two queues, and a
+          // trace that shows only the SSH duration cannot tell them apart.
+          (() => {
+            const t0 = Date.now();
+            return perRun(async () => {
+              const t1 = Date.now();
+              return global(() => {
+                const t2 = Date.now();
+                return runHost(h, { perRunWaitedMs: t1 - t0, globalWaitedMs: t2 - t1, execStartMs: t2 });
+              });
+            });
+          })(),
+        ),
     );
   } finally {
     clearInterval(flushTimer);
@@ -543,9 +649,16 @@ export async function executeRun(runId: number, opts: ExecuteRunOptions = {}): P
     await flushAll();
   }
 
+  if (state.shutdown) root.addEvent(RunbookEvents.shutdown);
+  else if (state.cancelled) root.addEvent(RunbookEvents.cancelled);
+
   // The reaper already failed this run (our heartbeat went stale); it owns the outcome.
-  if (state.lost) return null;
-  return finalizeRun(run.id, holder, state, run.maxFailures);
+  if (state.lost) {
+    root.addEvent(RunbookEvents.executorLost);
+    root.end({ ok: false, message: "Executor lost" });
+    return null;
+  }
+  return finalizeRun(run.id, holder, state, run.maxFailures, root);
 }
 
 async function finalizeRun(
@@ -553,6 +666,7 @@ async function finalizeRun(
   holder: string,
   state: { cancelled: boolean; shutdown: boolean; stopped: boolean; failures: number; vaultLocked: boolean },
   maxFailures: number | null,
+  root: OtelSpan,
 ): Promise<RunbookRunStatus | null> {
   const hosts = await prisma.runbookHostResult.findMany({
     where: { runId },
@@ -583,6 +697,17 @@ async function finalizeRun(
     where: { id: runId, status: "running", claimedBy: holder },
     data: { status, finishedAt, summary: summary as object, error },
   });
+  root.setAttribute(ATTR.runStatus, status);
+  if (summary.total > 0) {
+    root.setAttribute("rackmap.runbook.hosts_succeeded", summary.succeeded);
+    root.setAttribute("rackmap.runbook.hosts_failed", summary.failed + summary.timedOut + summary.cancelled);
+    if (summary.skipped > 0) root.setAttribute("rackmap.runbook.hosts_skipped", summary.skipped);
+  }
+  // ERROR status for runs that ended badly, including operator cancellation —
+  // it is intentional, not an outage, so it is recorded as OK-but-cancelled-ish:
+  // only real failures and shutdowns get ERROR.
+  const ok = status === "succeeded" || status === "cancelled";
+  root.end({ ok, message: error ?? undefined });
   if (count !== 1) return null;
 
   await afterRunFinished(runId, status, summary, {

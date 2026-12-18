@@ -94,6 +94,17 @@ export function formatTraceparent(traceId: string, spanId: string, sampled: bool
   return `00-${traceId}-${spanId}-${sampled ? "01" : "00"}`;
 }
 
+/**
+ * Normalize an untrusted inbound `traceparent` for STORAGE: parse strictly,
+ * then re-serialize canonically. Anything malformed becomes null, and what
+ * survives is always exactly 55 lowercase-hex-safe characters — so a header of
+ * arbitrary length from an anonymous HTTP sender can never be stored verbatim.
+ */
+export function canonicalTraceparent(header: string | null | undefined): string | null {
+  const p = parseTraceparent(header);
+  return p ? formatTraceparent(p.traceId, p.spanId, p.sampled) : null;
+}
+
 // ─── attribute values (OTLP AnyValue, typed) ────────────────────────────────
 
 export type OtelAttributeValue = string | number | boolean | string[] | number[] | boolean[];
@@ -490,6 +501,11 @@ export function ratioSamplesTrace(traceIdHex: string, ratio: number): boolean {
  * Bounded in-memory batch queue, single-flight flush. The counters are the
  * honest answer to "did I lose spans while the collector was down" and are
  * exported on /api/v1/metrics (rackmap_otel_*).
+ *
+ * `tail` is a small ring of serialized OTLP span objects — the most recent
+ * spans that ENDED, kept for the dev-only inspect route so an operator can
+ * verify the exporter without a collector. It is a debugging window, not a
+ * trace UI, and it is bounded exactly like the queue is.
  */
 class OtelExporter {
   /** Module-internal by convention; the test hooks below are the supported way in. */
@@ -498,6 +514,8 @@ class OtelExporter {
   inFlight: Promise<void> | null = null;
   exportedSpans = 0;
   exportedBatches = 0;
+  /** Ring of serialized OTLP spans, newest last. Dev-only inspect route reads it. */
+  tail: Record<string, unknown>[] = [];
   droppedQueueFull = 0;
   failedBatches = 0;
   droppedFailed = 0;
@@ -516,6 +534,13 @@ class OtelExporter {
     if (!traceSpansEnabled()) return;
     if (!span.sampled) return;
     if (!span.ended) return;
+    // The inspect ring holds what the exporter was ASKED to send, so it shows
+    // the truth during a collector outage too. Bounded; oldest evicted. Off
+    // unless OTEL_TAIL_RING_ENABLED, so the normal path serializes once.
+    if (env.OTEL_TAIL_RING_ENABLED) {
+      if (this.tail.length >= TAIL_RING_SIZE) this.tail.shift();
+      this.tail.push(toOtlpSpan(span));
+    }
     if (this.queue.length >= env.OTEL_BSP_MAX_QUEUE_SIZE) {
       this.droppedQueueFull++;
       this.warnThrottled(`span queue full (${env.OTEL_BSP_MAX_QUEUE_SIZE}) — dropping spans; collector down or too slow`);
@@ -539,8 +564,7 @@ class OtelExporter {
     this.timer.unref?.();
   }
 
-  /**
-   * Send up to maxExportBatchSize spans. Single-flight: a second flush call
+  /** Send up to maxExportBatchSize spans. Single-flight: a second flush call
    * while one is in flight just returns (the timer will fire again), which is
    * what keeps a 5-second-timeout collector from being stampeded by every
    * span-ending host on a 200-host run.
@@ -703,6 +727,16 @@ function sleep(ms: number): Promise<void> {
 
 export const exporter = new OtelExporter();
 
+/** How many recent spans the dev-only inspect route can show. Fixed on purpose:
+ * it is a window for verifying the exporter, not a feature to grow. */
+export const TAIL_RING_SIZE = 200;
+
+/** Newest-last snapshot of the serialized spans the exporter last saw. */
+export function otelTail(limit = 50): Record<string, unknown>[] {
+  const n = Math.max(1, Math.min(limit, TAIL_RING_SIZE));
+  return exporter.tail.slice(-n);
+}
+
 function exporterEnqueue(span: OtelSpan): void {
   try {
     exporter.enqueue(span);
@@ -859,6 +893,7 @@ export function otelStats() {
 /** Test hook: zero every counter and empty the queue between specs. */
 export function resetOtelExporterForTests(): void {
   exporter.queue = [];
+  exporter.tail = [];
   if (exporter.timer) {
     clearTimeout(exporter.timer);
     exporter.timer = null;

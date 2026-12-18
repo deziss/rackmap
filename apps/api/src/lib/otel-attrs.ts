@@ -142,4 +142,4 @@ export function elapsedMs(markMs: number, atMs: number = Date.now()): number {
   return Math.max(0, atMs - markMs);
 }
 
-export type { OtelAttributeValue };
+export type { OtelAttributeValue, OtelSpan };

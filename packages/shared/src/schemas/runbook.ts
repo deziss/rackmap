@@ -674,6 +674,13 @@ export interface RunbookRunDto {
   createdAt: string;
   /** When a pending run would expire unapproved. */
   approvalExpiresAt: string | null;
+  /**
+   * W3C `traceparent` of this run's root span (T3-OTEL), so a run number can be
+   * taken to the operator's trace backend. Null unless tracing is enabled and
+   * this run was sampled. Ids only — this string is random, never derived from
+   * anything, and carries no content.
+   */
+  traceParent: string | null;
 }
 
 export interface RunbookRunDetailDto extends RunbookRunDto {
