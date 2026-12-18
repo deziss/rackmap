@@ -974,10 +974,9 @@ export const EnvSchema = z.object({
     .transform((v) => v === "true"),
   /**
    * Comma-separated ABSOLUTE directories a `local` FileRoot may live INSIDE.
-   * Default is RackMap's own storage: BACKUP_DIR when set. An empty value means
-   * "no local roots at all", which is the safe answer for an install that has
-   * nothing to expose — the resolver refuses every candidate then, with a message
-   * naming this variable. Relative paths, `~`, and a base that is a symlink out
+   * Default EMPTY = "no local roots at all", the safe answer for an install that
+   * has nothing to expose — the resolver then refuses every candidate, with a
+   * message naming this variable. Relative paths, `~`, and a base that is a symlink out
    * of the allow-list are refused regardless of what is listed (see
    * `resolveAllowedBasePath()` in lib/files/paths.ts).
    *

@@ -48,6 +48,10 @@ by the API; the UI hides what you cannot do.
 | Object storage (`objectStore.test`): connection test, ship now (outbound calls) | ✓ | ✓ | — |
 | Object storage (`objectStore.manage`): point RackMap at a different bucket/endpoint | ✓ | — | — |
 | Object storage (`objectStore.prune`): delete objects from the bucket | ✓ | — | — |
+| Files (`file.read` / `file.download`): browse the enabled roots an admin created, fetch bytes incl. partial range requests (every fetch audited) | ✓ | ✓ | ✓ |
+| Files (`file.write`): upload, mkdir, rename, delete inside a root that is NOT `readOnly` (the root's switch subtracts this per root, for everyone) | ✓ | ✓ | — |
+| Files (`file.manage`): create/edit/delete FileRoot rows, run their probe — decides what the tenant may browse at all | ✓ | — | — |
+| Files (`file.backup`, `file.command`): reserved verbs for the transfer wave; granted now so that wave never touches the matrix | ✓ | — | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |
 | Drift: accept a new baseline | ✓ | — | — |
 | Compliance (`compliance.read` / `compliance.scan`): policies, verdicts, score, evidence CSV, scan now | ✓ | ✓ | — |
