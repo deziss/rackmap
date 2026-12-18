@@ -51,31 +51,54 @@ import type { ArchiveFormat, ArchiveSource, CompressStats } from "../../lib/file
  * single API process from racing itself, which is where double-clicked toolbar
  * buttons actually come from.
  */
-const locks = new Map<string, Promise<unknown>>();
-async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  // Check BEFORE occupying the lane: an overwriting reject would orphan the
-  // holder's entry in the map and leak the lock forever.
-  if (locks.has(key)) {
-    // Somebody already holds this lane. Refuse rather than queue: the brief
-    // wants 409-on-contention, not a hidden FIFO that can pile up a request
-    // storm against a slow root.
-    throw new VfsConflictError("Another operation on this path is already running; retry shortly.");
+interface Lane {
+  rootId: number;
+  paths: string[];
+}
+/**
+ * In-flight mutation lanes, per process. The check-and-register below is
+ * SYNCHRONOUS (no await between test and set), which is what makes it sound on
+ * a single-threaded loop: two handlers racing the same paths cannot both pass.
+ *
+ * Conflict is PATH OVERLAP in the tree sense, not string equality of the whole
+ * request: `rename a→b` vs `rename a→c` collide on `a`; `delete dir` vs
+ * `copy dir/x→elsewhere` collide through ancestor/descendant. Perfect
+ * cross-process safety belongs to the adapters (local rename is atomic; s3 is
+ * per-key) — this stops ONE API process from racing itself, which is where
+ * double-clicked toolbar buttons and batch retries actually come from
+ * ("two simultaneous renames of the same path must not corrupt state" — brief).
+ */
+const inFlight: Lane[] = [];
+function laneClash(rootId: number, paths: string[]): Lane | null {
+  for (const lane of inFlight) {
+    if (lane.rootId !== rootId) continue;
+    for (const mine of paths) {
+      for (const theirs of lane.paths) {
+        if (mine === theirs || isWithin(mine, theirs) || isWithin(theirs, mine)) return lane;
+      }
+    }
   }
-  let release: () => void;
-  const gate = new Promise<void>((res) => (release = res));
-  locks.set(key, gate);
+  return null;
+}
+async function withLock<T>(rootId: number, paths: string[], fn: () => Promise<T>): Promise<T> {
+  const clean = paths.map(cleanPath);
+  const clash = laneClash(rootId, clean);
+  if (clash) {
+    // Refuse rather than queue: the brief wants 409-on-contention, not a hidden
+    // FIFO that can pile up a request storm against a slow root.
+    throw new VfsConflictError(
+      `Another operation touching ${clash.paths[0] ?? "this path"} is already running; retry shortly.`,
+    );
+  }
+  const lane: Lane = { rootId, paths: clean };
+  inFlight.push(lane);
   try {
     return await fn();
   } finally {
-    release!();
-    if (locks.get(key) === gate) locks.delete(key);
+    const i = inFlight.indexOf(lane);
+    if (i >= 0) inFlight.splice(i, 1);
   }
 }
-
-export function lockKey(rootId: number, paths: string[]): string {
-  return `${rootId}:${[...paths].sort().join("\u0000")}`;
-}
-
 /* -------------------------------------------------------------- capability */
 
 /** Reads a capability as a VALUE (Rule 1): required method missing ⇒ 400. */
@@ -444,7 +467,7 @@ export interface SingleOp {
   signal?: AbortSignal;
 }
 export async function opMkdir(vfs: Vfs, o: SingleOp & { path: string }): Promise<OpResult> {
-  return withLock(lockKey(o.rootId, [cleanPath(o.path)]), () => makeDir(vfs, o.path));
+  return withLock(o.rootId, [o.path], () => makeDir(vfs, o.path));
 }
 export async function opRename(
   vfs: Vfs,
@@ -452,7 +475,7 @@ export async function opRename(
 ): Promise<MoveCopyResult> {
   const from = cleanPath(o.from);
   const to = cleanPath(o.to);
-  return withLock(lockKey(o.rootId, [from, to]), () => renameOne(vfs, from, to, { signal: o.signal, op: "rename" }));
+  return withLock(o.rootId, [from, to], () => renameOne(vfs, from, to, { signal: o.signal, op: "rename" }));
 }
 export async function opMove(
   vfs: Vfs,
@@ -460,7 +483,7 @@ export async function opMove(
 ): Promise<MoveCopyResult> {
   const from = cleanPath(o.from);
   const to = cleanPath(o.to);
-  return withLock(lockKey(o.rootId, [from, to]), () => moveOne(vfs, from, to, { signal: o.signal, overwrite: o.overwrite }));
+  return withLock(o.rootId, [from, to], () => moveOne(vfs, from, to, { signal: o.signal, overwrite: o.overwrite }));
 }
 export async function opCopy(
   vfs: Vfs,
@@ -468,14 +491,14 @@ export async function opCopy(
 ): Promise<MoveCopyResult> {
   const from = cleanPath(o.from);
   const to = cleanPath(o.to);
-  return withLock(lockKey(o.rootId, [from, to]), () => copyOne(vfs, from, to, { signal: o.signal, overwrite: o.overwrite }));
+  return withLock(o.rootId, [from, to], () => copyOne(vfs, from, to, { signal: o.signal, overwrite: o.overwrite }));
 }
 export async function opDelete(
   vfs: Vfs,
   o: SingleOp & { paths: string[]; recursive: boolean },
 ): Promise<OpResult[]> {
   const all = o.paths.map(cleanPath);
-  return withLock(lockKey(o.rootId, all), async () => {
+  return withLock(o.rootId, all, async () => {
     const out: OpResult[] = [];
     for (const p of all) {
       try {
