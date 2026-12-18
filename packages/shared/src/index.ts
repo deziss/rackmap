@@ -36,3 +36,4 @@ export * from "./schemas/maintenance.js";
 export * from "./schemas/escalation.js";
 export * from "./schemas/status-page.js";
 export * from "./schemas/rack.js";
+export * from "./schemas/webhooks.js";

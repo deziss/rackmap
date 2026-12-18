@@ -79,7 +79,7 @@ export interface InsertRunInput {
   servers: { id: number; hostname: string }[];
   defs: RunbookParamDef[];
   values: Record<string, string>;
-  triggeredBy: "user" | "schedule" | "api";
+  triggeredBy: "user" | "schedule" | "api" | "webhook";
   requestedById: string | null;
   status: "queued" | "pending_approval";
   dryRun: boolean;

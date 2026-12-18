@@ -184,6 +184,30 @@ export const AUDIT_ACTIONS = [
   "rack.delete",
   /** Placement (rack/U/face) changed on a server — reported old → new. */
   "server.placement_update",
+  // ── T2-6 webhooks ──
+  // Endpoint wiring and source wiring are separate actions because they are
+  // dangerous in opposite directions: an endpoint is an URL the API POSTs to from
+  // inside the perimeter, a source is an anonymous door whose wiring decides which
+  // runbook may be dispatched. `token` covers rotate AND reveal: bearer material
+  // moving is always worth a row, unlike an ordinary read.
+  "webhook_endpoint.create",
+  "webhook_endpoint.update",
+  "webhook_endpoint.delete",
+  "webhook_endpoint.rotate_secret",
+  "webhook_endpoint.test",
+  "webhook_source.create",
+  "webhook_source.update",
+  "webhook_source.delete",
+  "webhook_source.rotate_token",
+  "webhook_source.reveal_token",
+  /** Inbound wiring refused to dispatch a runbook (not dispatchable, params bad). */
+  "webhook_source.runbook_blocked",
+  /** Inbound POST authenticated and was acted on. High-cardinality by design: see the limiter in inbound.ts. */
+  "webhook_source.ingest",
+  /** Anonymous ingest attempt that was refused. Bounded per source+peer by the limiter. */
+  "webhook_source.ingest_denied",
+  /** An admin let inbound webhooks dispatch this runbook (or took the mark away). */
+  "runbook.webhook_dispatch",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

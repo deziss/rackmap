@@ -125,6 +125,7 @@ function toRunbookDto(rb: RunbookRow): RunbookDto {
     concurrency: rb.concurrency,
     maxFailures: rb.maxFailures,
     requireApproval: rb.requireApproval,
+    webhookDispatchable: rb.webhookDispatchable,
     targetSelector: parseStoredSelector(rb.targetSelector),
     allowTargetOverride: rb.allowTargetOverride,
     schedule: rb.schedule,
@@ -174,7 +175,8 @@ function toRunDto(r: RunRow): RunbookRunDto {
     maxFailures: r.maxFailures,
     params,
     targetServerIds: targets,
-    triggeredBy: r.triggeredBy === "schedule" || r.triggeredBy === "api" ? r.triggeredBy : "user",
+    triggeredBy:
+      r.triggeredBy === "schedule" || r.triggeredBy === "api" || r.triggeredBy === "webhook" ? r.triggeredBy : "user",
     dryRun: r.dryRun,
     status: r.status as RunbookRunStatus,
     requestedBy: ref(r.requestedBy),
@@ -581,6 +583,155 @@ export async function requestRun(
   }
 
   return getRunDto(runId);
+}
+
+/**
+ * A run with no person behind it: an inbound webhook.
+ *
+ * THE INVARIANT this exists to protect is that a webhook can never execute an
+ * unapproved runbook. Three things enforce that here, and all three are the same
+ * code paths a manual run goes through, so they cannot drift:
+ *
+ *  1. There is no caller. `requestedById` is null, which means the four-eyes
+ *     check in approveRun() (`run.requestedById === caller.user.id`) can never
+ *     match a real person — nobody can approve this by accident of being the
+ *     requester. Audit records carry the source's name instead, so the trail
+ *     still says what caused it.
+ *  2. The approval decision is made with a synthetic actor that holds NO
+ *     permissions, which is the truth: an HTTP request cannot approve its own
+ *     run. So `needsApproval()` returns true for any `requireApproval` runbook
+ *     AND for every root runbook, exactly as it would for the least-privileged
+ *     user in the system. `dryRun` is not accepted as an input at all.
+ *  3. No target override exists in this signature. A payload cannot choose which
+ *     hosts a runbook runs on; it can only supply VALUES for parameter names the
+ *     admin named on the source (validated by resolveRunbookParamValues, so an
+ *     unknown or invalid name stops the run before anything is inserted).
+ *
+ * A runbook that requires no approval and runs as the SSH user therefore still
+ * runs: that is the admin's explicit decision, made twice (once by marking the
+ * runbook webhook-dispatchable, once by leaving approval off), and it means the
+ * conservative case is not "webhooks are useless" but "webhooks cannot escalate".
+ *
+ * Callers must have already checked Runbook.webhookDispatchable and that this
+ * specific source names this specific runbook; that check lives in
+ * services/webhooks/inbound.ts, next to the wiring it reads.
+ */
+export interface UnattendedRunRequest {
+  /** Human-readable cause for the audit trail: `webhook source "UptimeRobot" (#3)`. */
+  actorLabel: string;
+  /** Parameter VALUES keyed by admin-named runbook parameter names. */
+  params: Record<string, string>;
+  /** Merged into the audit `after` object (sourceId, inboundId, …). */
+  auditExtra?: Record<string, unknown>;
+}
+
+/** The actor an unattended run is evaluated against: no id, no role, no rights. */
+const UNATTENDED_ACTOR: SessionUser = { id: "", email: "", name: "", role: "viewer" };
+
+export async function requestUnattendedRun(
+  runbookId: number,
+  input: UnattendedRunRequest,
+  triggeredBy: "webhook",
+): Promise<{ runId: number; status: "queued" | "pending_approval" }> {
+  await assertFeatureEnabled("runbooks");
+  const rb = await loadRunbook(runbookId);
+  const defs = parseDefs(rb.parameters);
+
+  const resolvedParams = resolveRunbookParamValues(defs, input.params);
+  if (Object.keys(resolvedParams.errors).length) {
+    const detail = Object.entries(resolvedParams.errors)
+      .map(([k, v]) => `${k} ${v}`)
+      .join("; ");
+    throw new AppError("VALIDATION_ERROR", `Runbook parameters are invalid: ${detail}`, 400);
+  }
+
+  const { servers } = await resolveForRun(rb, undefined, { allowOverride: false });
+  if (servers.length === 0) throw new AppError("VALIDATION_ERROR", "The runbook's selector matches no servers", 400);
+
+  if (everyTargetNeedsLockedVault(servers, { asRoot: rb.runAs === "root" })) {
+    throw new AppError(
+      "VAULT_LOCKED",
+      "Every target needs its vault-encrypted password and the vault is locked for background jobs. Set VAULT_PASSPHRASE or unlock the vault globally.",
+      409,
+    );
+  }
+
+  // No permissions at all, so requireApproval and runAs:"root" both wait. There is
+  // no code path from here to "approved" — approval only happens in approveRun().
+  const status = needsApproval(rb, UNATTENDED_ACTOR, false) ? "pending_approval" : "queued";
+  const runId = await insertRun({
+    runbook: rb,
+    servers,
+    defs,
+    values: resolvedParams.values,
+    triggeredBy,
+    requestedById: null,
+    status,
+    dryRun: false,
+  });
+
+  await writeAuditDirect({
+    ctx: { actorId: null, actorEmail: null, ip: null },
+    category: "security",
+    action: `${triggeredBy === "webhook" ? "runbook.webhook_dispatch" : "runbook.run_request"}`,
+    entity: "RunbookRun",
+    entityId: String(runId),
+    after: {
+      runbookId: rb.id,
+      runbookName: rb.name,
+      runbookVersion: rb.version,
+      scriptSha256: sha256(rb.script),
+      runAs: rb.runAs,
+      targetServerIds: servers.map((s) => s.id),
+      // Names only, as everywhere else: values may be secrets, and here they also
+      // came from an anonymous HTTP request.
+      paramNames: Object.keys(resolvedParams.values),
+      dryRun: false,
+      status,
+      triggeredBy,
+      causedBy: input.actorLabel,
+      ...(input.auditExtra ?? {}),
+    },
+  });
+
+  if (status === "queued") {
+    kickRunbookWorker();
+  } else {
+    await emitAlert({
+      type: "runbook_approval",
+      severity: "info",
+      action: "info",
+      title: `Runbook "${rb.name}" is waiting for approval (requested by ${input.actorLabel})`,
+      summary: `An inbound webhook requested a run on ${servers.length} host(s). ${rb.runAs === "root" ? "It runs as root. " : ""}No human requested it — check the wiring before approving.`,
+      payload: { runId, runbookId: rb.id, requestedBy: input.actorLabel },
+      runbookRunId: runId,
+    }).catch((err) => console.warn("[runbooks] approval alert failed:", err));
+  }
+
+  return { runId, status };
+}
+
+/**
+ * Flips Runbook.webhookDispatchable. Guarded by `runbook:update`, which is
+ * admin-only — that is the whole point: the mark that lets an anonymous HTTP
+ * request cause a run must only be placeable by someone who can author the
+ * runbook itself. Turning it off takes effect on the next POST (the mark is read
+ * per request), which makes it an immediate kill switch.
+ */
+export async function setWebhookDispatchable(id: number, enabled: boolean, caller: Caller): Promise<RunbookDto> {
+  const before = await loadRunbook(id);
+  if (before.webhookDispatchable === enabled) return toRunbookDto(before);
+  const row = await prisma.runbook.update({ where: { id }, data: { webhookDispatchable: enabled }, include: runbookInclude });
+  await writeAuditDirect({
+    ctx: caller.audit,
+    category: "security",
+    action: "runbook.webhook_dispatch",
+    entity: "Runbook",
+    entityId: String(id),
+    before: { webhookDispatchable: before.webhookDispatchable },
+    after: { webhookDispatchable: enabled, requireApproval: before.requireApproval, runAs: before.runAs },
+  });
+  return toRunbookDto(row);
 }
 
 // ─── Runs ────────────────────────────────────────────────────────────────────

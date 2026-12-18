@@ -500,6 +500,91 @@ STATUS_PAGE_CACHE_SECONDS=30      # 0 disables the cache
 STATUS_PAGE_RATE_LIMIT_MAX=120    # anonymous requests per peer per minute
 ```
 
+### Webhooks (inbound and outbound, T2-6)
+
+Two independent halves that share nothing but a name and one secret-rotation
+convention.
+
+**Outbound endpoints** are RackMap POSTing its own alert events to a URL of yours
+on a timer, with retries and backoff. They reuse the *existing* alerting outbound
+policy — `ALERT_OUTBOUND_ALLOW_PRIVATE`, `ALERT_OUTBOUND_ALLOW_HTTP` and
+`ALERT_OUTBOUND_ALLOWLIST` (see [Alert channels](#alert-channels)) and the same
+SSRF guard (`lib/outbound-http.ts`: every resolved address checked, socket pinned
+to it, link-local and cloud-metadata ranges always refused, redirects never
+followed, response capped). They deliberately do **not** use `INFERENCE_OUTBOUND_*`,
+which is the separate probe policy. Loosening either is a decision about the
+probe surface, not about webhooks.
+
+**Inbound sources** are your systems POSTing a JSON payload to an anonymous URL.
+Trust model, stated exactly as implemented — no more:
+
+- The ingest token in the URL is a **bearer secret**. Anyone holding it can post
+  as that source. It is not an identity and not a user.
+- An HMAC signature proves only that the sender knows the source's signing
+  secret. It proves nothing about *who* they are — and, without the timestamp
+  window below, nothing about *when* the message was meant to arrive.
+- `X-RackMap-Signature: sha256=HMAC(secret, timestamp + "." + rawBody)` is
+  verified **over the raw body**, and the `X-RackMap-Timestamp` must be within
+  `WEBHOOK_INBOUND_MAX_SKEW_SECONDS` of RackMap's clock, in either direction.
+  **That window is the entire replay defence.** There is deliberately no nonce or
+  replay cache: a captured request *can* be replayed inside the window. Per-source
+  dedupe (`dedupePath`, else the `X-RackMap-Event-Id` header) reduces the damage a
+  duplicate causes but is best-effort, not a guarantee. Raising the window widens
+  the replay hole; a sender with a skewed clock is the usual reason anyone is
+  tempted — fix its clock with NTP instead.
+- A payload can never name a server, an action or a runbook. An admin chose all
+  three when wiring the source; the payload can only supply a *value* for a
+  payload path the admin already named.
+- Wiring a source to a runbook permits nothing on its own. The runbook must
+  separately carry `webhookDispatchable` (admin-only mark, `runbook:update`,
+  re-read on every request so unmarking is an immediate kill switch), the
+  runbook's own approval rules still apply, and a webhook-dispatched run has no
+  requester — `requestedById` is null — so self-approval is structurally
+  impossible. `runAs: "root"` runs land in the approval queue for the same reason.
+
+```ini
+# ── Outbound delivery loop ───────────────────────────────────────────────────
+WEBHOOK_DISPATCH_ENABLED=true          # master switch for the delivery loop
+WEBHOOK_DISPATCH_INTERVAL_MS=3000      # tick; minimum 1000
+WEBHOOK_SEND_CONCURRENCY=4             # in-flight POSTs per tick, 1-20
+WEBHOOK_OUTBOUND_TIMEOUT_MS=10000      # per-POST timeout, minimum 1000
+WEBHOOK_RESPONSE_MAX_BYTES=2048        # receiver body captured into the log, 0-65536 (0 = capture nothing)
+WEBHOOK_DELIVERY_RETENTION_DAYS=30     # delivery rows kept, minimum 1
+WEBHOOK_MAX_EVENT_AGE_MS=21600000      # older than this (6h) an event is `expired`, not delivered late; min 60000
+WEBHOOK_RATE_LIMIT_PER_MINUTE=60       # per-endpoint token bucket, 1-1000
+
+# ── Inbound ingest ───────────────────────────────────────────────────────────
+WEBHOOK_INBOUND_MAX_BODY_BYTES=65536   # hard ceiling per POST, 0-1048576; a source may only LOWER it
+WEBHOOK_INBOUND_KEEP_BYTES=8192        # stored payload prefix, 0-262144 (0 = store no body at all); true length still recorded
+WEBHOOK_INBOUND_MAX_SKEW_SECONDS=300   # THE replay window, 30-86400. See the note above before raising it.
+WEBHOOK_INBOUND_RATE_LIMIT_MAX=120     # per minute per source token, 1-100000
+WEBHOOK_INBOUND_PEER_RATE_LIMIT_MAX=300 # per minute per peer across ALL tokens — this is what makes token guessing pointless
+WEBHOOK_INBOUND_RETENTION_DAYS=30      # inbound log age limit, minimum 1
+WEBHOOK_INBOUND_KEEP=1000              # inbound rows kept per source in addition to the age limit, minimum 10
+```
+
+Retries use a fixed backoff ladder (immediate, 30s, 2m, 10m, 30m, 2h) with ±20%
+jitter so a fleet of receivers does not synchronise, bounded by each endpoint's
+`maxAttempts` (1-8, default 4). A receiver's error text and response body are
+stored **sanitized**: URLs and token-shaped values replaced with `[url]`/`[token]`,
+control characters collapsed to spaces, length bounded.
+
+**Maintenance-window suppression, which is the question everyone asks.** Outbound
+webhook delivery is a delivery, so it obeys the v1.3.0 rule: suppression is decided
+once at emission time against a covering maintenance window and is never
+re-evaluated at send time; a `resolve` for an alert that was already delivered is
+never suppressed (an incident must close on your side); and `escalation` events
+bypass window suppression entirely — that exemption is v1.3.0 alerting behaviour which
+the bus inherits through the shared rule (`services/webhooks/suppression.ts`), so the
+two surfaces can never disagree about what a window silences.
+**Inbound ingest is not suppressed by maintenance windows at all** — a POST is a
+record of something someone else observed, not a RackMap notification, and
+silently discarding it would lose inventory evidence. A test pins that decision;
+if you change the semantics, change the test on purpose rather than by accident.
+
+Per-endpoint quiet hours (set in the UI) *defer* deliveries instead of dropping
+them, exactly like alert-channel quiet hours, and are independent of windows.
+
 ### Browser SSH terminal (admin-only)
 
 `SSH_ENABLED` gates **only** the interactive terminal; other features still run

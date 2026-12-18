@@ -49,6 +49,24 @@ export const statement = {
   maintenanceWindow: ["read", "create", "update", "delete", "acknowledge"],
   escalationPolicy: ["read", "create", "update", "delete"],
   statusPage: ["read", "create", "update", "delete"],
+  /**
+   * T2-6 webhooks, both directions, in one family: they are one integration
+   * surface, and an operator who configures the outbound side has to know what
+   * the inbound side is wired to do. The two dangerous halves are still split:
+   *  - `manage` edits the wiring. On an inbound source that means choosing which
+   *    runbook it may dispatch, so `manage` amounts to "may cause a runbook to be
+   *    scheduled" — which is why it is admin-only, like `runbook:create`. Granting
+   *    it to an editor would be a privilege-escalation path (editor → webhook
+   *    source → root runbook) and that holds even with approval in the loop.
+   *  - `rotateToken` covers rotating and revealing an ingest token and rotating an
+   *    endpoint's signing secret. Token material is a bearer credential, so it is
+   *    a write, never part of a read.
+   *  - `read` lists the integrations and both delivery logs. It never returns
+   *    secret material (same rule as `alertChannel.read`) — an endpoint's URL
+   *    hint can name an internal host, so this stays with the people who can
+   *    already see alert-channel configuration.
+   */
+  webhook: ["read", "manage", "delete", "rotateToken"],
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create", "revoke"],
   gpu: ["read", "manage", "delete"],
@@ -91,6 +109,10 @@ export const viewer = ac.newRole({
   heartbeat: ["read"],
   gpu: ["read"],
   // Windows and status pages are read-only situational awareness, like heartbeats.
+  // Webhook integrations are deliberately NOT in this list: an endpoint's URL hint
+  // and an inbound payload can name internal hosts, and a viewer holds neither
+  // alertChannel.read nor runbook.read, so the page would be a list of names they
+  // cannot act on anyway.
   maintenanceWindow: ["read"],
   escalationPolicy: ["read"],
   statusPage: ["read"],
@@ -118,6 +140,12 @@ export const editor = ac.newRole({
   maintenanceWindow: ["read", "acknowledge"],
   escalationPolicy: ["read"],
   statusPage: ["read"],
+  // Editors can read the integration wiring and both delivery logs, exactly as
+  // they can read (masked) alert channels. They cannot edit it: a webhook source
+  // is an anonymous door into RackMap whose wiring chooses which runbook gets
+  // dispatched, so handing `manage` to an editor would be an escalation path from
+  // ``can execute runbooks`` to ``can schedule any runbook from the internet``.
+  webhook: ["read"],
   sshCa: ["read", "sign"],
   sshCredential: ["manage"],
   // Reads their own recordings (the service enforces "their own"); cannot delete
@@ -160,6 +188,9 @@ export const admin = ac.newRole({
   maintenanceWindow: ["read", "create", "update", "delete", "acknowledge"],
   escalationPolicy: ["read", "create", "update", "delete"],
   statusPage: ["read", "create", "update", "delete"],
+  // See the `webhook` block in `statement`: manage/rotateToken are the halves that
+  // choose which runbook an anonymous caller can schedule.
+  webhook: ["read", "manage", "delete", "rotateToken"],
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create", "revoke"],
   gpu: ["read", "manage", "delete"],

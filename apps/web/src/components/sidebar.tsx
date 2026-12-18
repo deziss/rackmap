@@ -36,6 +36,7 @@ import {
   Wrench,
   PhoneCall,
   MonitorDot,
+  Webhook,
   ShieldCheck,
   FileClock,
   ServerCog,
@@ -76,6 +77,7 @@ type NavPath =
   | "/maintenance"
   | "/escalation"
   | "/status-pages"
+  | "/webhooks"
   | "/ssh-ca"
   | "/ssh-sessions";
 
@@ -133,6 +135,7 @@ const navSections: NavSection[] = [
       { to: "/maintenance", label: "Maintenance Windows", icon: Wrench, permission: "maintenanceWindow.read" },
       { to: "/escalation", label: "Escalation", icon: PhoneCall, permission: "escalationPolicy.read" },
       { to: "/status-pages", label: "Status Pages", icon: MonitorDot, permission: "statusPage.read" },
+      { to: "/webhooks", label: "Webhooks", icon: Webhook, permission: "webhook.read" },
     ],
   },
   {

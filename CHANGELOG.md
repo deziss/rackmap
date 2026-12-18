@@ -28,6 +28,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     placement changes get a dedicated `server.placement_update` audit row with old → new.
   - **Not license-gated**, deliberately: §6 gating scales volume and governance, not inventory depth — and racks
     are the thing the product is named after.
+- **T2-6: Webhooks, both directions.** A generic outbound event bus and an inbound
+  ingest surface, one admin screen, one secret convention, five new tables.
+  - **Outbound event bus, fed from the single alert-emission point.** Every event the
+    alerting pipeline already produces (`server_down` … `escalation`, `test`) is fanned
+    out to registered endpoints through their own outbox — the alert dispatcher's
+    claiming protocol, lease arithmetic, backoff table (0/30s/2m/10m/30m/2h ±20%) and
+    token bucket, on a separate loop and prune lock, so a broken receiver can never
+    stall alert delivery or vice versa. Events older than `WEBHOOK_MAX_EVENT_AGE_MS`
+    are `expired`, not delivered hours late. Delivery is **suppressed** (recorded as
+    such, not silently dropped) when a maintenance window covered the target — decided
+    once at emission, never re-evaluated at send; resolves are never suppressed and
+    `escalation` bypasses suppression, exactly as in the alert pipeline since v1.3.0.
+    Quiet hours per endpoint *defer*, like alert channels.
+  - **The URL is the dangerous part, and it is treated that way.** Endpoint URLs are
+    validated and sent exclusively through `lib/outbound-http.ts` (every resolved
+    address checked, socket pinned to the checked answer, link-local and metadata
+    ranges always refused, redirects never followed, response capped), under the same
+    `ALERT_OUTBOUND_*` policy as alert webhooks — not the inference probe policy. URLs
+    and HMAC secrets are AES-GCM sealed at rest; reads return a masked `urlHint` and
+    two booleans, and nothing else — `SELECT *` leaks nothing readable either.
+  - **Inbound ingest for systems that cannot SSH anywhere.** An anonymous POST to
+    `/api/v1/events/ingest/:token` records the payload (bounded, sanitized, retained
+    per `WEBHOOK_INBOUND_RETENTION_DAYS`/`WEBHOOK_INBOUND_KEEP`), can append an admin-written note and
+    admin-chosen tags to the server matched through an admin-named payload path, and can
+    dispatch exactly one admin-chosen runbook with parameters fed from admin-named
+    payload paths. `POST` bodies are capped twice (declared `Content-Length` and actual
+    bytes), rate-limited per source token **and** per peer across all tokens, deduped by
+    an admin-named path or `X-RackMap-Event-Id`, and HMAC-verified over the **raw** body
+    against a bounded clock window. Every behaviour above is pinned by 72 tests.
+  - **The runbook invariant, in four layers.** (1) The runbook must carry
+    `webhookDispatchable`, settable only via `PUT /runbooks/:id/webhook-dispatchable`
+    under `runbook:update` (admin — the same person who can author the script); the
+    source's own config grants nothing. (2) The mark is re-read on every request —
+    unmarking is an immediate kill switch. (3) A payload can only supply *values* for
+    paths the admin named; it cannot name a runbook, server or action, and a parameter
+    that fails the runbook's own validation blocks the dispatch. (4) Dispatch goes
+    through the *existing* `requestUnattendedRun` path with `requestedById: null`, so
+    `requireApproval` and `runAs: "root"` land in the approval queue and self-approval
+    is structurally impossible — no approval rule can be configured away from the
+    webhook side at all. Refusals record a `runbook_blocked` attempt and a `security`
+    audit row while still answering 200, so senders stop retrying a refusal.
+  - **Honest trust model, in the docs and the code headers.** The ingest token is a
+    bearer secret. An HMAC signature proves only knowledge of the signing secret — not
+    identity — and the replay defence is exactly `WEBHOOK_INBOUND_MAX_SKEW_SECONDS`
+    (default 300 s) with **no nonce cache**; dedupe is best-effort damage-limiting, not
+    replay protection. README and `docs/CONFIGURATION.md` say this in these words
+    rather than claiming "replay-proof signatures".
+  - **Admin UI** (`/webhooks`, sidebar entry gated on `webhook.read`): endpoints and
+    sources with enable switches, create/edit dialogs, per-endpoint quiet hours,
+    send-test, subscription/filter editing, recent-delivery and inbound logs with
+    sanitized response bodies and per-action attempt detail, and rotate/reveal flows
+    that follow the existing show-once token pattern. Editing an endpoint never fakes a
+    prefill of the sealed URL/secret; wiring a source to a runbook states the runbook's
+    current dispatchable truth and can set the mark only for callers who hold
+    `runbook:update`.
+  - **RBAC:** new `webhook` permission family — viewer nothing; editor `read`
+    (masked) only; admin `read`+`manage`+`delete`+`rotateToken`. Per-route guards are
+    pinned by 74 tests, including the anonymous ingest route never answering 401/403
+    even when the sender sends its own `Authorization`/`X-Api-Key` headers (the reason
+    it mounts *before* API-key auth).
+  - 15 new `WEBHOOK_*` environment variables, all documented with bounds in
+    `docs/CONFIGURATION.md`.
+
+### Fixed
+- **The inbound ingest route could never match any request.** `new Hono().post("/{regex}")`
+  is not a parameter — Hono substitutes a regex only for a *named* param — so the route
+  silently answered 404 for every token and the entire inbound surface was dead code.
+  Now `/:token{regex}`, matching the heartbeat-ping convention; reverting the fix fails
+  69 of the inbound tests.
+- **Webhook notes were silently dropped on long remarks.** The note-append bounded the
+  combined remark with a head-keeping truncate while the constant and comment both
+  promise the tail is kept, so on remarks over 2000 chars the just-written note vanished
+  while the attempt reported success. Now truncated tail-keeping (`keepTail`).
+- **A NUL byte in a receiver's response body could poison the delivery log.** Response
+  bodies are now stripped of NULs before sanitization/storage (caught by the outbound
+  suite).
+
+### Tests
+- 179 new tests (33 outbound event bus, 74 per-route guards and secret redaction,
+  72 inbound ingest). Full API suite: **2239 passed / 85 files** (from a 2060/82 baseline).
+  Every production fix above is mutation-checked: removing the behaviour fails the tests.
 
 ## [1.3.0] — 2026-12-17
 

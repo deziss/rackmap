@@ -17,6 +17,7 @@ import {
   listRunbooks,
   previewRunbookTargets,
   requestRun,
+  setWebhookDispatchable,
   updateRunbook,
 } from "./runbook.service.js";
 
@@ -73,6 +74,28 @@ export const runbookRoutes = new Hono()
     zValidator("json", RunbookPreviewTargetsInput),
     async (c) => {
       return c.json(await previewRunbookTargets(c.req.valid("param").id, c.req.valid("json"), c.get("user")));
+    },
+  )
+
+  /**
+   * PUT /runbooks/:id/webhook-dispatchable — the admin's mark that lets an
+   * inbound webhook cause runs of THIS runbook.
+   *
+   * `runbook:update` is admin-only, deliberately: the mark hands a slice of the
+   * runbook's power to whoever holds an ingest token, so only the person who can
+   * author the script may decide that. Turning it off takes effect on the next
+   * POST, so it doubles as the kill switch. Audited as runbook.webhook_dispatch
+   * with requireApproval and runAs alongside the flag, so the audit trail shows
+   * what the mark actually permitted at the time.
+   */
+  .put(
+    "/:id/webhook-dispatchable",
+    requirePermission({ runbook: ["update"] }),
+    zValidator("param", idParam),
+    zValidator("json", z.object({ enabled: z.boolean() })),
+    async (c) => {
+      const { id } = c.req.valid("param");
+      return c.json(await setWebhookDispatchable(id, c.req.valid("json").enabled, callerOf(c)));
     },
   )
 

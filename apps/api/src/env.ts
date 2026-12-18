@@ -329,6 +329,52 @@ export const EnvSchema = z.object({
   ALERT_OUTBOUND_ALLOWLIST: z.string().default(""),
   ALERT_DELIVERY_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
   ALERT_MAX_EVENT_AGE_MS: z.coerce.number().int().min(60_000).default(21_600_000),
+  // ── T2-6 webhooks: outbound event bus ──────────────────────────────────────
+  // The outbound side is deliberately NOT separately licensed or feature-flagged:
+  // it is the same AlertEvents the channels already get, pushed to one more
+  // target. Destination policy also reuses ALERT_OUTBOUND_* (see below) rather
+  // than inventing WEBHOOK_OUTBOUND_*, because an endpoint is exactly the same
+  // class of admin-supplied URL as a webhook alert channel, and two knob sets
+  // would drift. It uses the "webhook" OutboundRule, the same one the channels'
+  // generic webhook formatter uses — never the "metrics" one, which is the
+  // separate probe policy (INFERENCE_OUTBOUND_*) and must stay separate.
+  WEBHOOK_DISPATCH_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  WEBHOOK_DISPATCH_INTERVAL_MS: z.coerce.number().int().min(1000).default(3000),
+  /** In-flight POSTs per dispatch tick. Same reasoning as the alert dispatcher's 5. */
+  WEBHOOK_SEND_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(4),
+  WEBHOOK_OUTBOUND_TIMEOUT_MS: z.coerce.number().int().min(1000).default(10_000),
+  /** How much of the receiver's body is captured into the delivery log. */
+  WEBHOOK_RESPONSE_MAX_BYTES: z.coerce.number().int().min(0).max(65_536).default(2_048),
+  WEBHOOK_DELIVERY_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
+  /** A real event older than this is expired rather than delivered hours late. */
+  WEBHOOK_MAX_EVENT_AGE_MS: z.coerce.number().int().min(60_000).default(21_600_000),
+  /** Per-endpoint token bucket, matching what the generic webhook channel allows. */
+  WEBHOOK_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).max(1000).default(60),
+  // ── T2-6 webhooks: inbound ingest ──────────────────────────────────────────
+  /** Hard ceiling on one POST body. A source may only LOWER it (maxBodyBytes). */
+  WEBHOOK_INBOUND_MAX_BODY_BYTES: z.coerce.number().int().min(0).max(1_048_576).default(65_536),
+  /** How much of a stored raw payload is kept; the rest is dropped, the length is recorded. */
+  WEBHOOK_INBOUND_KEEP_BYTES: z.coerce.number().int().min(0).max(262_144).default(8_192),
+  /**
+   * Replay window, and the ONLY replay defence we have (plus the per-source
+   * dedupe key). A signed POST whose `X-RackMap-Timestamp` is further than this
+   * from our clock — in either direction — is refused. There is no nonce cache, so
+   * a captured body+headers CAN be replayed inside this window; docs say so.
+   * Raising it widens that window, and a sender with a skewed clock is the usual
+   * reason anyone is tempted to. Prefer fixing the clock (NTP).
+   */
+  WEBHOOK_INBOUND_MAX_SKEW_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
+  /** Anonymous requests per minute per source token. Bounds one chatty/rotten sender. */
+  WEBHOOK_INBOUND_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(100_000).default(120),
+  /** Anonymous requests per minute per peer across ALL tokens: what makes token guessing pointless. */
+  WEBHOOK_INBOUND_PEER_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(100_000).default(300),
+  /** Rows kept in the inbound log before the hourly prune removes them. */
+  WEBHOOK_INBOUND_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
+  /** Inbound POSTs kept per source (in addition to the age limit). */
+  WEBHOOK_INBOUND_KEEP: z.coerce.number().int().min(10).default(1000),
   // Cron heartbeat monitoring
   HEARTBEAT_SWEEP_INTERVAL_MS: z.coerce.number().int().min(5000).default(30_000),
   HEARTBEAT_PING_KEEP: z.coerce.number().int().min(10).default(200),

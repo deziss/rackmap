@@ -57,6 +57,9 @@ model User {
   sshCertificates        SshUserCertificate[]   @relation("SshCertHolder")
   sshPublicKeys          UserSshPublicKey[]     @relation("UserSshKeys")
   sshSessions            SshSessionRecord[]     @relation("SshSessionActor")
+  // ── T2-6 webhooks ──
+  webhookEndpointsCreated WebhookEndpoint[]   @relation("WebhookEndpointCreator")
+  webhookSourcesCreated  WebhookSource[]      @relation("WebhookSourceCreator")
 
   @@map("user")
 }
@@ -881,6 +884,13 @@ model Runbook {
   nextScheduledAt     DateTime?
   version             Int          @default(1)
   deletedAt           DateTime?
+  /// T2-6: an admin has explicitly allowed inbound webhooks to dispatch this
+  /// runbook. Off by default, and switching it on grants NOTHING by itself — the
+  /// run still goes through `requireApproval`/four-eyes exactly as a manual one
+  /// does. See services/webhooks/inbound.ts.
+  webhookDispatchable Boolean      @default(false)
+  /// Inbound webhook sources wired to dispatch this runbook.
+  webhookSources      WebhookSource[] @relation("WebhookSourceRunbook")
   createdById         String?
   createdBy           User?        @relation("RunbookCreator", fields: [createdById], references: [id], onDelete: SetNull)
   updatedById         String?
@@ -1805,4 +1815,213 @@ model SshCommandRule {
 
   @@index([enabled, action])
   @@map("ssh_command_rule")
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// T2-6 — Inbound webhooks and the generic event bus
+//
+// Two directions, deliberately separate tables, because they answer different
+// questions and have different trust levels:
+//
+//   OUTBOUND (WebhookEndpoint + WebhookDelivery) — RackMap pushing its own
+//   AlertEvents to an operator-supplied URL. The URL is admin configuration and
+//   is therefore treated as hostile input: it leaves through lib/outbound-http.ts
+//   (DNS-pinned, no redirects, metadata ranges refused, bounded response). One
+//   delivery row per attempt-chain, exactly like AlertDelivery, so "did my
+//   receiver get this?" is a query rather than a guess.
+//
+//   INBOUND (WebhookSource + WebhookInbound + WebhookInboundAttempt) — the
+//   outside world pushing into RackMap over an anonymous URL. Every row here is
+//   written from unauthenticated input, so the row set is append-only from the
+//   caller's point of view, the payload is stored truncated, and what the payload
+//   can CAUSE is a fixed, admin-wired list of actions (see services/webhooks/
+//   inbound.ts). A sender can never name an action, a server, or a runbook.
+//
+// No license flag gates any of this. The Tier-1 precedent is to gate on scale and
+// governance, not on features (see docs/open-core.md), and webhooks are neither:
+// they carry no extra hosts and no extra governance. Alert CHANNELS stay gated
+// where they already were — the bus that feeds them does not add a paid feature.
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// An outbound webhook subscription: "push RackMap events to this URL".
+model WebhookEndpoint {
+  id                  Int      @id @default(autoincrement())
+  name                String   @unique
+  description         String?
+  /// v3 encryptSecret() of {url, secret, headers}. The URL is secret-bearing (it
+  /// can carry a token in its path), so it is encrypted with the rest.
+  secretEnc           String?
+  /// Masked, display-safe form of the URL, e.g. "hooks.example.com/…/a1B2".
+  urlHint             String?
+  /// Has an HMAC signing secret. The value itself is never revealed by a read.
+  hasSecret           Boolean  @default(false)
+  /// Subscribed ALERT_EVENT_TYPES. Empty array = every event type.
+  events              String[]
+  /// Same shape and semantics as AlertChannel.filters (severity/server/tag/env).
+  filters             Json?
+  enabled             Boolean  @default(true)
+  /// Per-endpoint quiet hours: [{start:"22:00",end:"07:00",days?:[0-6]}].
+  /// Like a channel's, these DEFER a delivery rather than drop it.
+  quietHours          Json?
+  quietTimezone       String   @default("UTC")
+  /// Attempts before a delivery is marked failed. Bounded in the input schema.
+  maxAttempts         Int      @default(4)
+  consecutiveFailures Int      @default(0)
+  lastSuccessAt       DateTime?
+  lastFailureAt       DateTime?
+  lastError           String?
+  deliveries          WebhookDelivery[]
+
+  createdById         String?
+  createdBy           User?    @relation("WebhookEndpointCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([enabled])
+  @@map("webhook_endpoint")
+}
+
+/// One attempt-chain against one endpoint for one event (or one test push).
+model WebhookDelivery {
+  id             Int              @id @default(autoincrement())
+  endpointId     Int
+  endpoint       WebhookEndpoint  @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  /// "event" (fed by emitAlert) | "test" (an operator clicked Test).
+  kind           String           @default("event")
+  /// AlertEvent this came from. Deliberately NOT a foreign key: alert events are
+  /// pruned on their own retention, and a delivery log that answers "what did we
+  /// send last month?" must not disappear with them.
+  alertEventId   Int?
+  /// Inline body for kind="test" events, so a test needs no AlertEvent row.
+  testPayload    Json?
+  /// pending | sending | retrying | succeeded | failed | expired | suppressed
+  status         String           @default("pending")
+  attempts       Int              @default(0)
+  maxAttempts    Int              @default(4)
+  nextAttemptAt  DateTime         @default(now())
+  /// Replica currently sending (same optimistic per-row claim as AlertDelivery).
+  lockedBy       String?
+  lockedUntil    DateTime?
+  lastStatusCode Int?
+  lastLatencyMs  Int?
+  /// Receiver body, sanitized and truncated to WEBHOOK_RESPONSE_MAX_BYTES.
+  responseBody   String?
+  /// Sanitized, <= 1000 chars, never contains the URL or the signing secret.
+  lastError      String?
+  sentAt         DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([endpointId, createdAt])
+  @@index([alertEventId])
+  @@map("webhook_delivery")
+}
+
+/// An inbound integration: "outside system may POST to /api/v1/events/ingest/:token".
+model WebhookSource {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  description String?
+  /// sha256 hex of the ingest token — the lookup key; the raw token is only in `tokenEnc`.
+  tokenHash   String   @unique
+  tokenEnc    String
+  tokenPrefix String?
+  /// HMAC secret for verifying the raw body. Null = the token alone authenticates.
+  secretEnc   String?
+  secretHint  String?
+  enabled     Boolean  @default(true)
+
+  // ── What a payload may cause. All of it is admin-authored, none of it is
+  //    nameable by the sender: the payload can only supply a VALUE for a field
+  //    the admin already chose, and even that only if the match exists.
+  /// "none" | "hostname" | "ip" | "domain" — how to read the value at `matchPath`.
+  matchField  String   @default("none")
+  /// Dotted path into the JSON payload for the match value, e.g. "labels.instance".
+  matchPath   String?
+  /// Append a line to the matched server's remark. Non-destructive (bounded tail).
+  noteTemplate String?
+  /// Tag ids to add to the matched server (idempotent).
+  tagIds      Int[]
+  /// Runbook this source may dispatch. Requires Runbook.webhookDispatchable AND
+  /// the runbook's own approval rules — see services/webhooks/inbound.ts.
+  runbookId   Int?
+  runbook     Runbook? @relation("WebhookSourceRunbook", fields: [runbookId], references: [id], onDelete: SetNull)
+  /// {paramName: "dotted.payload.path"} — payload-sourced runbook parameters.
+  runbookParams Json?
+  /// Dotted path for the idempotency/dedupe key. Null = no dedupe.
+  dedupePath  String?
+
+  /// Receiver-side etiquette only: bounds how much a chatty sender can cost.
+  maxBodyBytes Int?
+  requireSignature Boolean @default(false)
+
+  createdById String?
+  createdBy   User?   @relation("WebhookSourceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  inbounds    WebhookInbound[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([enabled])
+  @@map("webhook_source")
+}
+
+/// One inbound POST, whatever became of it. Append-only from the caller's side.
+model WebhookInbound {
+  id            Int      @id @default(autoincrement())
+  sourceId      Int
+  source        WebhookSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  /// sha256 hex of the extracted dedupe key. Unique per source when present, so
+  /// a sender that supplies a stable delivery id is protected from itself.
+  dedupeHash    String?
+  /// "accepted" | "duplicate" | "rejected"
+  outcome       String
+  /// Machine reason for anything not accepted: no-signature | bad-signature |
+  /// stale-timestamp | too-large | bad-payload | disabled | rate-limited
+  reason        String?
+  statusCode    Int      @default(200)
+  contentType   String?
+  contentLength Int?
+  bodyTruncated Boolean  @default(false)
+  /// Raw body, truncated to WEBHOOK_INBOUND_KEEP_BYTES. NUL-stripped for Postgres.
+  rawBody       String?
+  /// Parsed envelope when the body was JSON.
+  payload       Json?
+  /// Only the headers identity needs: signature, timestamp, delivery id, UA.
+  headers       Json?
+  remoteIp      String?
+  userAgent     String?
+  /// The sender's own delivery/idempotency id, when it sent one.
+  deliveryId    String?
+  matchedServerId Int?
+  /// Bounded summary of the actions taken: ["record","match","note","tag","runbook"].
+  actions       Json?
+  runbookRunId  Int?
+  latencyMs     Int?
+  attempts      WebhookInboundAttempt[]
+  createdAt     DateTime @default(now())
+
+  @@unique([sourceId, dedupeHash])
+  @@index([sourceId, createdAt])
+  @@index([createdAt])
+  @@map("webhook_inbound")
+}
+
+/// Per-action history for one inbound POST: what the payload was allowed to do,
+/// and what actually happened. Mirrors WebhookDelivery on the outbound side.
+model WebhookInboundAttempt {
+  id        Int      @id @default(autoincrement())
+  inboundId Int
+  inbound   WebhookInbound @relation(fields: [inboundId], references: [id], onDelete: Cascade)
+  /// record | match_server | note | tag | runbook_dispatch | runbook_blocked
+  kind      String
+  ok        Boolean
+  /// Sanitized, <= 500 chars. Never a payload value or a secret.
+  detail    String?
+  serverId  Int?
+  runbookRunId Int?
+  createdAt DateTime @default(now())
+
+  @@index([inboundId])
+  @@map("webhook_inbound_attempt")
 }
