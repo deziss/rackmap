@@ -225,6 +225,21 @@ export const statement = {
    */
   objectStore: ["read", "test", "manage", "prune"],
   /**
+   * T5 `files` — the Files feature (file roots + the read-only browser).
+   *  * file.read      list/stat inside an enabled root (browser, search).
+   *  * file.download  fetch bytes: GET, Range, directory export (fm-ops).
+   *  * file.write     upload / mkdir / rename / delete inside writable roots.
+   *  * file.manage    create/edit/remove FileRoot rows and run their probe.
+   *  * file.backup    the transfer/backup surfaces wave 2 adds (rsync jobs).
+   *  * file.command   reserved: run a registered command against a root's
+   *                   host (wave 2 wires it — the statement is complete now
+   *                   so later waves do not have to touch this block).
+   * Viewer gets read+download (content visibility, like reading a doc);
+   * write is editor+; manage and backup are admin-only: choosing what the
+   * whole tenant can browse is repointing the app at arbitrary filesystems.
+   */
+  file: ["read", "download", "write", "manage", "backup", "command"],
+  /**
    * T3-C active subnet discovery. Admin-only, every action, and deliberately
    * not split for delegation: an active scan is a NETWORK WRITE against hosts
    * that are not in the inventory yet — there is no per-host grant to scope it
@@ -370,6 +385,10 @@ export const viewer = ac.newRole({
   // alertChannel.read nor runbook.read, so the page would be a list of names they
   // cannot act on anyway.
   maintenanceWindow: ["read"],
+  // Files: browsing the admin-blessed roots is situational awareness, like
+  // every other read. Download is included — if the admin exposed a tree,
+  // viewing it implies fetching it. No write verbs.
+  file: ["read", "download"],
   escalationPolicy: ["read"],
   statusPage: ["read"],
   // Reports re-expose rows this role can already list (/servers, /patches,
@@ -444,6 +463,10 @@ export const editor = ac.newRole({
   // RackMap at another bucket and cannot delete remote objects. See `objectStore`
   // in `statement` for why `test` is split from `manage`.
   objectStore: ["read", "test"],
+  // Files: editors browse and fetch like viewers, plus they can place files
+  // inside roots that are not readOnly (the admin controls both halves).
+  // Never file.manage — creating a root decides what tenant data is exposed.
+  file: ["read", "download", "write"],
   // Editors run the rackmap.yaml export and produce plans (dry runs change
   // nothing) — the GitOps operator's daily loop. Apply is admin-only: one call
   // reconciles servers, racks, tags and windows, and prunes. See `iaac`.
@@ -505,6 +528,8 @@ export const admin = ac.newRole({
   // All four verbs. `prune` deliberately lives here and nowhere else: it deletes
   // the off-volume copy, which after a disk loss IS the only copy.
   objectStore: ["read", "test", "manage", "prune"],
+  // Files: all six verbs (see the `file` statement block for the rationale).
+  file: ["read", "download", "write", "manage", "backup", "command"],
 
   // T3-C: admin-only on both halves — see the `discovery` and `cloudSync`
   // blocks in `statement`. Not granted to editor or viewer at all.
