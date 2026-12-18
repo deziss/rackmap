@@ -14,6 +14,8 @@ import {
   activateLicense,
   deactivateLicense,
   licenseKeys,
+  fetchMe,
+  systemKeys,
 } from "@/lib/queries";
 import { toast } from "sonner";
 import { Bell, ShieldCheck, ShieldAlert, KeyRound, Lock, Unlock, Eye, EyeOff, Loader2, Sparkles, CheckCircle2, Server, Globe } from "lucide-react";
@@ -27,18 +29,24 @@ import { Database } from "lucide-react";
 import { BillingHistoryCard } from "@/components/billing-history-card";
 import { AlertChannelsSection } from "@/components/alerts/alert-channels-section";
 import { BmcCredentialsSection } from "@/components/bmc/bmc-credentials-section";
+import { ObjectStorageSection } from "@/components/object-store/object-storage-section";
 import { ServerCog } from "lucide-react";
-import { BellRing } from "lucide-react";
+import { BellRing, HardDrive } from "lucide-react";
 
 export const Route = createFileRoute("/_auth/settings")({
   component: SettingsPage,
 });
 
-type SettingsTab = "subscription" | "notifications" | "vault" | "bmc" | "alerts" | "maintenance";
+type SettingsTab = "subscription" | "notifications" | "vault" | "bmc" | "objectStore" | "alerts" | "maintenance";
 
 function SettingsPage() {
   const { data: session } = authClient.useSession();
   const isAdmin = session?.user?.role === "admin";
+  // T3-B: the object-storage panel is gated on the API's own permission map rather
+  // than on role, because an editor is allowed to see (and re-test) where backups go;
+  // only saving the destination and deleting objects are admin-only.
+  const { data: me } = useQuery({ queryKey: systemKeys.me, queryFn: fetchMe, staleTime: 60_000 });
+  const canObjectStore = Boolean(me?.can?.["objectStore.read"]);
   const [activeTab, setActiveTab] = useState<SettingsTab>("subscription");
   const [checkoutOpen, setCheckoutOpen] = useState(false);
 
@@ -106,6 +114,22 @@ function SettingsPage() {
               BMC Credentials
             </button>
           )}
+          {/* T3-B: off-volume backups. Visible to editors because diagnosing a
+              nightly shipping failure is operational work; the panel itself
+              disables saving the destination and deleting objects for them. */}
+          {canObjectStore && (
+            <button
+              onClick={() => setActiveTab("objectStore")}
+              className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${
+                activeTab === "objectStore"
+                  ? "bg-background text-foreground shadow-sm font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <HardDrive className="h-3.5 w-3.5 text-sky-400" />
+              Object Storage
+            </button>
+          )}
           {isAdmin && (
             <button
               onClick={() => setActiveTab("alerts")}
@@ -157,6 +181,12 @@ function SettingsPage() {
       {activeTab === "bmc" && isAdmin && (
         <div className="animate-fade-in">
           <BmcCredentialsSection />
+        </div>
+      )}
+
+      {activeTab === "objectStore" && canObjectStore && (
+        <div className="animate-fade-in">
+          <ObjectStorageSection />
         </div>
       )}
 

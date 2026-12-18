@@ -114,6 +114,10 @@ export function buildPermissionMap(role: string): Record<string, boolean> {
     ["bmc.read", "bmc", "read"],
     ["bmc.control", "bmc", "control"],
     ["bmc.manage", "bmc", "manage"],
+    ["objectStore.read", "objectStore", "read"],
+    ["objectStore.test", "objectStore", "test"],
+    ["objectStore.manage", "objectStore", "manage"],
+    ["objectStore.prune", "objectStore", "prune"],
   ];
   return Object.fromEntries(checks.map(([key, r, a]) => [key, can(role, r, a)]));
 }
