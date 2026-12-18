@@ -45,12 +45,26 @@ export interface WebhookSendOutcome {
  * echoes a stack trace with a connection string in it must not turn the delivery
  * log into a second place where that secret lives.
  */
+/**
+ * Postgres refuses 0x00 in any text value, and every byte here comes from a
+ * receiver: a body containing a NUL used to make the health write throw, which
+ * lost the delivery result and retried the row with no attempt counted.
+ */
+function stripNul(s: string): string {
+  return s.replace(/\u0000/g, "");
+}
+
+/** Sanitized AND NUL-free — safe for responseBody and for every lastError. */
+function safeText(s: string): string {
+  return sanitizeError(stripNul(s));
+}
+
 function capture(body: string): string | null {
   const cap = env.WEBHOOK_RESPONSE_MAX_BYTES;
   if (cap <= 0) return null;
-  const t = body.trim();
+  const t = stripNul(body).trim();
   if (!t) return null;
-  return truncate(t.replace(/\u0000/g, ""), cap);
+  return truncate(t, cap);
 }
 
 export async function sendWebhook(req: BuiltRequest, policy: OutboundPolicy = getOutboundPolicy(req.rule)): Promise<WebhookSendOutcome> {
@@ -74,17 +88,17 @@ export async function sendWebhook(req: BuiltRequest, policy: OutboundPolicy = ge
       retryAfterMs: c.retryAfterMs,
       lastLatencyMs: latencyMs,
       responseBody: capture(res.body),
-      error: c.ok ? null : sanitizeError(c.error ?? `HTTP ${res.status}`),
+      error: c.ok ? null : safeText(c.error ?? `HTTP ${res.status}`),
     };
   } catch (err) {
     const latencyMs = Date.now() - started;
     if (err instanceof OutboundBlockedError) {
       // Permanent and deliberate: the destination is not allowed, full stop.
-      return { ok: false, retryable: false, statusCode: null, lastLatencyMs: latencyMs, responseBody: null, error: sanitizeError(`Blocked: ${err.message}`) };
+      return { ok: false, retryable: false, statusCode: null, lastLatencyMs: latencyMs, responseBody: null, error: safeText(`Blocked: ${err.message}`) };
     }
     if (err instanceof OutboundNetworkError) {
-      return { ok: false, retryable: true, statusCode: null, lastLatencyMs: latencyMs, responseBody: null, error: sanitizeError(err.message) };
+      return { ok: false, retryable: true, statusCode: null, lastLatencyMs: latencyMs, responseBody: null, error: safeText(err.message) };
     }
-    return { ok: false, retryable: true, statusCode: null, lastLatencyMs: latencyMs, responseBody: null, error: sanitizeError((err as Error).message ?? "send failed") };
+    return { ok: false, retryable: true, statusCode: null, lastLatencyMs: latencyMs, responseBody: null, error: safeText((err as Error).message ?? "send failed") };
   }
 }
