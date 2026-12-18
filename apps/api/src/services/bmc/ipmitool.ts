@@ -414,6 +414,8 @@ export function parseIpmiSdr(stdout: string): BmcSensorDto[] {
     const trimmed = line.trim();
     if (!trimmed || /^-+$/.test(trimmed.replace(/\s/g, ""))) continue;
     if (/^-\s*id\s+name/i.test(trimmed) || /^sensor id/i.test(trimmed)) continue; // header row
+    // `sdr elist` with a machine-printed header line: Name,ID,Status,Entity,Reading,Raw
+    if (/^name,\s*id,\s*status/i.test(trimmed)) continue;
 
     if (trimmed.includes(",")) {
       const row = parseSdrElistRow(trimmed);
@@ -469,6 +471,11 @@ function parseSdrFixedWidthRow(line: string): BmcSensorDto | null {
 
 function classifySdrName(name: string, hint?: string): BmcSensorDto["kind"] {
   const key = `${name} ${hint ?? ""}`.toLowerCase();
+  // A power-supply sensor is reported as `power` even when the reading it prints
+  // is in volts. The UI's power-supply sanity check keys off this kind, and
+  // `PSU2 Voltage, cr, No Reading` means a dead PSU — not a voltage curiosity —
+  // so classifying it as `voltage` would hide a failed supply from that check.
+  if (/\bpsu\b|psu\d|\bpwr supply\b|power supply|power unit/.test(name.toLowerCase())) return "power";
   for (const [token, kind] of Object.entries(SDR_TYPE_KINDS)) {
     if (key.includes(token.toLowerCase())) return kind;
   }
@@ -505,7 +512,7 @@ export function worstSensorStatus(sensors: readonly BmcSensorDto[]): "ok" | "war
 /** Severity words appearing in SEL text. */
 function severityFromSel(line: string): BmcSelEntryDto["severity"] {
   const s = line.toLowerCase();
-  if (/\bcritical\b|non-recoverable|fatal|power supply.*lost|thermal trip/.test(s)) return "critical";
+  if (/\bcritical\b|non-recoverable|fatal|thermal trip|(psu|power unit|power supply).*lost/.test(s)) return "critical";
   if (/\bwarning\b|correctable|non-critical|degraded|out of range|lower critical|upper critical/.test(s)) return "warning";
   if (/asserted|deasserted|transition|button|boot|init/.test(s)) return "info";
   if (/ok\b|state enabled|presence detected/.test(s)) return "ok";
