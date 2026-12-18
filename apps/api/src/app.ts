@@ -54,6 +54,7 @@ import { maintenanceWindowRoutes, serviceMaintenanceRoutes, serverMaintenanceRou
 import { escalationPolicyRoutes, escalationRunRoutes } from "./modules/maintenance/escalation.routes.js";
 import { statusPageRoutes } from "./modules/maintenance/status-page.routes.js";
 import { publicStatusRoutes } from "./modules/public/public-status.routes.js";
+import { rackRoutes } from "./modules/racks/rack.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -178,6 +179,7 @@ export function createApp() {
   app.route("/api/v1/services", serviceRoutes);
 
   app.route("/api/v1/tags", tagRoutes);
+  app.route("/api/v1/racks", rackRoutes);
   app.route("/api/v1/audit", auditRoutes);
   app.route("/api/v1/views", viewRoutes);
   app.route("/api/v1/api-keys", apiKeyRoutes);

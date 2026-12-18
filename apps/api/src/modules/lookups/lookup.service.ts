@@ -56,5 +56,13 @@ export async function deleteLookup(type: LookupType, id: number) {
   if (serverCount > 0) {
     throw conflict(`Cannot delete: ${serverCount} server(s) reference this entry`);
   }
+  // T2-12: racks restrict on Location too; report it the same way instead of
+  // letting the FK violation surface as a 500.
+  if (type === "locations") {
+    const rackCount = await prisma.rack.count({ where: { locationId: id } });
+    if (rackCount > 0) {
+      throw conflict(`Cannot delete: ${rackCount} rack(s) reference this location`);
+    }
+  }
   return delegate(type).delete({ where: { id } });
 }

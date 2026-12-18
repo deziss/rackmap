@@ -178,6 +178,12 @@ export const AUDIT_ACTIONS = [
   "ssh_command_rule.update",
   "ssh_command_rule.delete",
   "ssh_command.break_glass_use",
+  // ── T2-12 DCIM-lite racks ──
+  "rack.create",
+  "rack.update",
+  "rack.delete",
+  /** Placement (rack/U/face) changed on a server — reported old → new. */
+  "server.placement_update",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
