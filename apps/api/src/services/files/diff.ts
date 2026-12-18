@@ -142,8 +142,16 @@ export async function diffVersions(
       continue; // keep counting stats, stop shipping lines
     }
     budget -= p.lines.length;
-    if (budget < 0) truncated = true;
-    hunks.push({ oldStart: p.oldStart, oldLines: p.oldLines, newStart: p.newStart, newLines: p.newLines, lines: p.lines });
+    if (budget < 0) {
+      // This hunk alone would cross the cap: ship the part that fits and say
+      // so. Shipping the whole oversized hunk because it arrived first would
+      // make MAX_HUNK_LINES a lie exactly when it matters most.
+      truncated = true;
+      const keep = Math.max(0, p.lines.length + budget);
+      hunks.push({ oldStart: p.oldStart, oldLines: p.oldLines, newStart: p.newStart, newLines: p.newLines, lines: p.lines.slice(0, keep) });
+    } else {
+      hunks.push({ oldStart: p.oldStart, oldLines: p.oldLines, newStart: p.newStart, newLines: p.newLines, lines: p.lines });
+    }
   }
   await writeAuditDirect({
     ctx,
