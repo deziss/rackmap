@@ -4,8 +4,9 @@ import type { ParsedContainerRow } from "../services/containers/parse.js";
 
 /** Change-log diff (T2-13): added/removed/restarted, and what is NOT a change. */
 
-function row(over: Partial<ParsedContainerRow> & Pick<ParsedContainerRow, "containerId" | "name">): ParsedContainerRow {
+function row(over: Partial<ParsedContainerRow> & Pick<ParsedContainerRow, "containerId">): ParsedContainerRow {
   return {
+    name: "c",
     runtime: "docker",
     image: "img:1",
     imageBase: "img",
