@@ -16,12 +16,16 @@ import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
-import { conflict, notFound } from "../../lib/errors.js";
+import { notFound } from "../../lib/errors.js";
 import {
+  WINDOW_SELECT,
+  assertNoWindowOverlap,
   assertTargetsResolve,
   assertWindowInput,
+  createMaintenanceWindow,
   refreshOccurrences,
   toWindowDto,
+  type WindowRow,
   type WindowWriteInput,
 } from "../../services/maintenance/windows.service.js";
 import { invalidateCoverageCache, loadCoverage, serverSpans, serviceSpans } from "../../services/maintenance/store.js";
@@ -55,34 +59,6 @@ const OccurrenceQuery = z.object({
   days: z.coerce.number().int().min(1).max(90).default(14),
 });
 
-const WINDOW_SELECT = {
-  id: true,
-  name: true,
-  description: true,
-  kind: true,
-  recurrence: true,
-  timezone: true,
-  durationMinutes: true,
-  startsAt: true,
-  endsAt: true,
-  scope: true,
-  suppressAlerts: true,
-  suppressDependents: true,
-  showOnStatusPages: true,
-  enabled: true,
-  createdAt: true,
-  updatedAt: true,
-  targets: { select: { kind: true, targetId: true } },
-} as const;
-
-type WindowRow = Awaited<ReturnType<typeof loadWindow>>;
-
-async function loadWindow(id: number) {
-  const w = await prisma.maintenanceWindow.findUnique({ where: { id }, select: WINDOW_SELECT });
-  if (!w) throw notFound("Maintenance window");
-  return w;
-}
-
 /** Body + resolved row → the shape the service layer validates and stores. */
 function toWriteInput(body: MaintenanceWindowCreateInput): WindowWriteInput {
   return {
@@ -103,30 +79,10 @@ function toWriteInput(body: MaintenanceWindowCreateInput): WindowWriteInput {
   };
 }
 
-/**
- * The duplicate-window guard. An overlapping second window for the same target
- * is almost always an accident (two people booking the same host), and a
- * `?force=true` retry is a cheap price for catching it.
- */
-async function assertNoOverlap(input: WindowWriteInput, exceptWindowId?: number): Promise<void> {
-  if (input.scope === "all") return;
-  const startsAt = input.startsAt;
-  const endsAt = input.endsAt ?? new Date(startsAt.getTime() + input.durationMinutes * 60_000);
-  const others = await prisma.maintenanceWindow.findMany({
-    where: {
-      enabled: true,
-      id: exceptWindowId !== undefined ? { not: exceptWindowId } : undefined,
-      OR: [
-        { startsAt: { lt: endsAt }, endsAt: null },
-        { startsAt: { lt: endsAt }, endsAt: { gt: startsAt } },
-      ],
-      targets: { some: { OR: input.targets.map((t) => ({ kind: t.kind, targetId: t.targetId })) } },
-    },
-    select: { id: true, name: true },
-  });
-  if (others.length > 0) {
-    throw conflict(`Overlaps the existing window "${others[0]!.name}" (#${others[0]!.id}) on the same target`);
-  }
+async function loadWindow(id: number): Promise<WindowRow> {
+  const w = await prisma.maintenanceWindow.findUnique({ where: { id }, select: WINDOW_SELECT });
+  if (!w) throw notFound("Maintenance window");
+  return w;
 }
 
 const AckDtoShape = (a: {
@@ -253,56 +209,7 @@ export const maintenanceWindowRoutes = new Hono()
     async (c) => {
       const body = c.req.valid("json");
       const force = c.req.query("force") === "true";
-      const input = toWriteInput(body);
-      assertWindowInput(input);
-      await assertTargetsResolve(input);
-      if (!force) await assertNoOverlap(input);
-
-      const ctx = getAuditCtx(c);
-      const email = (c.get("user") as { email?: string } | undefined)?.email ?? "system";
-      const window = await prisma.maintenanceWindow.create({
-        data: {
-          name: input.name,
-          description: input.description,
-          kind: input.kind,
-          recurrence: input.recurrence,
-          timezone: input.timezone,
-          durationMinutes: input.durationMinutes,
-          startsAt: input.startsAt,
-          endsAt: input.endsAt,
-          scope: input.scope,
-          suppressAlerts: input.suppressAlerts,
-          suppressDependents: input.suppressDependents,
-          showOnStatusPages: input.showOnStatusPages,
-          enabled: input.enabled,
-          createdById: ctx.actorId ?? null,
-          targets: {
-            createMany: {
-              // scope:"all" stores no rows: the DTO says `scope:"all"` and the
-              // occurrence materialisation writes the "all" sentinel itself.
-              // Nested createMany supplies windowId itself.
-              data: input.scope === "all" ? [] : input.targets,
-              skipDuplicates: true,
-            },
-          },
-        },
-        select: WINDOW_SELECT,
-      });
-      await refreshOccurrences(window.id);
-      // Badges and banners read a short-lived coverage cache. Leaving it warm
-      // would make a window you just created take up to its TTL to appear, which
-      // reads as "my window did nothing".
-      invalidateCoverageCache();
-      await writeAuditDirect({
-        ctx,
-        category: "data",
-        action: "maintenance_window.create",
-        entity: "MaintenanceWindow",
-        entityId: String(window.id),
-        after: { ...input, startsAt: input.startsAt.toISOString(), endsAt: input.endsAt?.toISOString() ?? null, forced: force },
-      });
-      // The actor is recorded on the row; the audit row carries the id.
-      void email;
+      const window = await createMaintenanceWindow(toWriteInput(body), getAuditCtx(c), { force });
       return c.json(await toWindowDto(window), 201);
     },
   )
@@ -343,7 +250,7 @@ export const maintenanceWindowRoutes = new Hono()
       assertWindowInput(merged);
       await assertTargetsResolve(merged);
       if (merged.scope !== "all" && (body.targets || body.startsAt || body.endsAt || body.kind)) {
-        await assertNoOverlap(merged, id);
+        await assertNoWindowOverlap(merged, id);
       }
 
       const ctx = getAuditCtx(c);

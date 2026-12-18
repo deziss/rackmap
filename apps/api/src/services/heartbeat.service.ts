@@ -13,6 +13,9 @@ import {
 import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { encryptSecret, decryptSecretDetailed } from "../lib/crypto.js";
+import { writeAuditDirect, type AuditCtx } from "../lib/audit.js";
+import { notFound } from "../lib/errors.js";
+import { computeAfterEdit } from "./heartbeat-schedule.js";
 import { emitAlert, type AlertEventInput } from "./alerting/emit.js";
 import { withJobLock, INSTANCE_ID } from "./job-lock.service.js";
 
@@ -170,6 +173,75 @@ export function lastCompletionAt(hb: { lastSuccessAt: Date | null; lastFailureAt
   const b = hb.lastFailureAt?.getTime() ?? -Infinity;
   const max = Math.max(a, b);
   return Number.isFinite(max) ? new Date(max) : null;
+}
+
+// ─── Pause / resume ──────────────────────────────────────────────────────────
+
+/**
+ * Pause and resume, as a service rather than inline in the routes.
+ *
+ * Two callers need exactly this behaviour: `POST /heartbeats/:id/pause` and the
+ * bulk "mute monitoring for these N hosts" action, which fans out over each
+ * host's heartbeats. Muting is where an accidental copy-paste of this logic
+ * would hurt most — resume has to re-arm the deadlines through the scheduler's
+ * own `computeAfterEdit()` or the heartbeat either never alerts again or alerts
+ * the instant it comes back — so there is one implementation and both callers
+ * share it.
+ *
+ * Both are idempotent, and `changed` says whether anything actually moved: the
+ * route just returns the row either way, while the bulk action reports a host
+ * whose heartbeats were already paused as *skipped*, not as a success.
+ */
+export interface HeartbeatToggleResult {
+  heartbeat: HeartbeatDto;
+  changed: boolean;
+}
+
+export async function pauseHeartbeat(id: number, ctx: AuditCtx = {}): Promise<HeartbeatToggleResult> {
+  const before = await prisma.heartbeat.findUnique({ where: { id }, include: heartbeatInclude });
+  if (!before) throw notFound("Heartbeat");
+  if (before.status === "paused") return { heartbeat: toHeartbeatDto(before), changed: false };
+  const hb = await prisma.heartbeat.update({
+    where: { id },
+    data: { status: "paused", expectedAt: null, alertAt: null },
+    include: heartbeatInclude,
+  });
+  await writeAuditDirect({
+    ctx,
+    category: "data",
+    action: "heartbeat.pause",
+    entity: "Heartbeat",
+    entityId: String(id),
+    before: { status: before.status },
+    after: { status: "paused" },
+  });
+  return { heartbeat: toHeartbeatDto(hb), changed: true };
+}
+
+export async function resumeHeartbeat(id: number, ctx: AuditCtx = {}): Promise<HeartbeatToggleResult> {
+  const before = await prisma.heartbeat.findUnique({ where: { id }, include: heartbeatInclude });
+  if (!before) throw notFound("Heartbeat");
+  if (before.status !== "paused") return { heartbeat: toHeartbeatDto(before), changed: false };
+  const now = new Date();
+  const done = lastCompletionAt(before);
+  // It was running before the pause (or lives on a crontab): start the clock again.
+  const armed = done !== null || parseCronSource(before.cronSource) !== null;
+  const d = computeAfterEdit(before, done, now, armed);
+  const hb = await prisma.heartbeat.update({
+    where: { id },
+    data: { status: "new", expectedAt: d.expectedAt, alertAt: d.alertAt },
+    include: heartbeatInclude,
+  });
+  await writeAuditDirect({
+    ctx,
+    category: "data",
+    action: "heartbeat.resume",
+    entity: "Heartbeat",
+    entityId: String(id),
+    before: { status: "paused" },
+    after: { status: "new", expectedAt: d.expectedAt, alertAt: d.alertAt },
+  });
+  return { heartbeat: toHeartbeatDto(hb), changed: true };
 }
 
 // ─── Alerts ──────────────────────────────────────────────────────────────────

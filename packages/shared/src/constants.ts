@@ -228,6 +228,13 @@ export const AUDIT_ACTIONS = [
   "report.run",
   "report.download",
   "report.retention",
+  // ── T2-3 bulk / fleet actions ──
+  // One summary row per bulk request: which operation, which hosts, what the
+  // per-host outcomes were. The individual mutations keep auditing themselves
+  // (`server.update`, `heartbeat.pause`, `maintenance_window.create`,
+  // `server.patch_scan`…), so this row is the "who ran this over the fleet"
+  // anchor the per-host rows are found next to.
+  "bulk.execute",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

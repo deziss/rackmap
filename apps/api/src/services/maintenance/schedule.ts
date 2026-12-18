@@ -1,6 +1,7 @@
 import { Cron } from "croner";
 import { isValidMaintenanceTimeZone, normalizeHeartbeatSchedule } from "@inv/shared";
 import { env } from "../../env.js";
+import { validationError } from "../../lib/errors.js";
 
 /**
  * Maintenance window scheduling — pure maths, no clock and no I/O except the one
@@ -137,10 +138,14 @@ export function occurrenceHorizon(from: Date): Date {
 /** A one-off window cannot span more than MAINTENANCE_MAX_WINDOW_SPAN_DAYS. */
 export function assertSpanAllowed(startsAt: Date, endsAt: Date | null): void {
   if (!endsAt) return;
-  if (endsAt.getTime() <= startsAt.getTime()) throw new Error("A window must end after it starts");
+  // validationError, not a bare Error: these are wrong-form responses (400),
+  // and the bulk router has the same policy — a form error must never surface
+  // as a 500. (The direct window POST already catches the span error the same
+  // way through its Zod superRefine; this path had no such catch.)
+  if (endsAt.getTime() <= startsAt.getTime()) throw validationError("A window must end after it starts");
   const days = (endsAt.getTime() - startsAt.getTime()) / 86_400_000;
   if (days > env.MAINTENANCE_MAX_WINDOW_SPAN_DAYS) {
-    throw new Error(`A window may not be longer than ${env.MAINTENANCE_MAX_WINDOW_SPAN_DAYS} days`);
+    throw validationError(`A window may not be longer than ${env.MAINTENANCE_MAX_WINDOW_SPAN_DAYS} days`);
   }
 }
 

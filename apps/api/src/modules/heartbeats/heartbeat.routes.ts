@@ -32,6 +32,8 @@ import {
   lastCompletionAt,
   loadRecentPings,
   parseCronSource,
+  pauseHeartbeat,
+  resumeHeartbeat,
   revealHeartbeatToken,
   toHeartbeatDto,
   type HeartbeatWithServer,
@@ -302,50 +304,15 @@ export const heartbeatRoutes = new Hono()
   // POST /heartbeats/:id/pause
   .post("/:id/pause", requirePermission({ heartbeat: ["update"] }), zValidator("param", idParam), async (c) => {
     const { id } = c.req.valid("param");
-    const before = await loadHeartbeat(id);
-    if (before.status === "paused") return c.json({ heartbeat: toHeartbeatDto(before) });
-    const hb = await prisma.heartbeat.update({
-      where: { id },
-      data: { status: "paused", expectedAt: null, alertAt: null },
-      include: heartbeatInclude,
-    });
-    await writeAuditDirect({
-      ctx: getAuditCtx(c),
-      category: "data",
-      action: "heartbeat.pause",
-      entity: "Heartbeat",
-      entityId: String(id),
-      before: { status: before.status },
-      after: { status: "paused" },
-    });
-    return c.json({ heartbeat: toHeartbeatDto(hb) });
+    const { heartbeat } = await pauseHeartbeat(id, getAuditCtx(c));
+    return c.json({ heartbeat });
   })
 
   // POST /heartbeats/:id/resume
   .post("/:id/resume", requirePermission({ heartbeat: ["update"] }), zValidator("param", idParam), async (c) => {
     const { id } = c.req.valid("param");
-    const before = await loadHeartbeat(id);
-    if (before.status !== "paused") return c.json({ heartbeat: toHeartbeatDto(before) });
-    const now = new Date();
-    const done = lastCompletionAt(before);
-    // It was running before the pause (or lives on a crontab): start the clock again.
-    const armed = done !== null || parseCronSource(before.cronSource) !== null;
-    const d = computeAfterEdit(before, done, now, armed);
-    const hb = await prisma.heartbeat.update({
-      where: { id },
-      data: { status: "new", expectedAt: d.expectedAt, alertAt: d.alertAt },
-      include: heartbeatInclude,
-    });
-    await writeAuditDirect({
-      ctx: getAuditCtx(c),
-      category: "data",
-      action: "heartbeat.resume",
-      entity: "Heartbeat",
-      entityId: String(id),
-      before: { status: "paused" },
-      after: { status: "new", expectedAt: d.expectedAt, alertAt: d.alertAt },
-    });
-    return c.json({ heartbeat: toHeartbeatDto(hb) });
+    const { heartbeat } = await resumeHeartbeat(id, getAuditCtx(c));
+    return c.json({ heartbeat });
   })
 
   // POST /heartbeats/:id/rotate-token {rewriteCron?} → {heartbeat, token, pingUrl}

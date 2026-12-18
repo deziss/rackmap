@@ -1,7 +1,8 @@
 import type { MaintenanceWindowDto } from "@inv/shared";
-import { validationError } from "../../lib/errors.js";
+import { conflict, validationError } from "../../lib/errors.js";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
+import { writeAuditDirect, type AuditCtx } from "../../lib/audit.js";
 import { withJobLock } from "../job-lock.service.js";
 import {
   assertSpanAllowed,
@@ -109,6 +110,97 @@ export async function assertTargetsResolve(input: WindowWriteInput): Promise<voi
   if (tags !== tagIds.length) throw validationError("One or more selected tags no longer exist");
 }
 
+/**
+ * The duplicate-window guard. An overlapping second window for the same target
+ * is almost always an accident (two people booking the same host), and a
+ * `?force=true` retry is a cheap price for catching it.
+ */
+export async function assertNoWindowOverlap(input: WindowWriteInput, exceptWindowId?: number): Promise<void> {
+  if (input.scope === "all") return;
+  const startsAt = input.startsAt;
+  const endsAt = input.endsAt ?? new Date(startsAt.getTime() + input.durationMinutes * 60_000);
+  const others = await prisma.maintenanceWindow.findMany({
+    where: {
+      enabled: true,
+      id: exceptWindowId !== undefined ? { not: exceptWindowId } : undefined,
+      OR: [
+        { startsAt: { lt: endsAt }, endsAt: null },
+        { startsAt: { lt: endsAt }, endsAt: { gt: startsAt } },
+      ],
+      targets: { some: { OR: input.targets.map((t) => ({ kind: t.kind, targetId: t.targetId })) } },
+    },
+    select: { id: true, name: true },
+  });
+  if (others.length > 0) {
+    throw conflict(`Overlaps the existing window "${others[0]!.name}" (#${others[0]!.id}) on the same target`);
+  }
+}
+
+/**
+ * Create a window, end to end: validate, refuse a duplicate, insert with its * target rows, materialise occurrences, drop the coverage cache, audit.
+ *
+ * The single-window route and the bulk "book a window for this whole selection"
+ * action both go through here. Booking a window has six steps whose omission is
+ * silent (forget `refreshOccurrences()` and the window protects nothing until
+ * the next sweep; forget the cache invalidation and the UI says nothing for its
+ * whole TTL), so there is exactly one implementation of the sequence.
+ *
+ * `force` skips only the overlap guard — the same meaning it has on
+ * `POST /maintenance-windows?force=true`.
+ */
+export async function createMaintenanceWindow(
+  input: WindowWriteInput,
+  ctx: AuditCtx = {},
+  opts: { force?: boolean } = {},
+): Promise<WindowRow> {
+  assertWindowInput(input);
+  await assertTargetsResolve(input);
+  if (!opts.force) await assertNoWindowOverlap(input);
+
+  const window = await prisma.maintenanceWindow.create({
+    data: {
+      name: input.name,
+      description: input.description,
+      kind: input.kind,
+      recurrence: input.recurrence,
+      timezone: input.timezone,
+      durationMinutes: input.durationMinutes,
+      startsAt: input.startsAt,
+      endsAt: input.endsAt,
+      scope: input.scope,
+      suppressAlerts: input.suppressAlerts,
+      suppressDependents: input.suppressDependents,
+      showOnStatusPages: input.showOnStatusPages,
+      enabled: input.enabled,
+      createdById: ctx.actorId ?? null,
+      targets: {
+        createMany: {
+          // scope:"all" stores no rows: the DTO says `scope:"all"` and the
+          // occurrence materialisation writes the "all" sentinel itself.
+          // Nested createMany supplies windowId itself.
+          data: input.scope === "all" ? [] : input.targets,
+          skipDuplicates: true,
+        },
+      },
+    },
+    select: WINDOW_SELECT,
+  });
+  await refreshOccurrences(window.id);
+  // Badges and banners read a short-lived coverage cache. Leaving it warm
+  // would make a window you just created take up to its TTL to appear, which
+  // reads as "my window did nothing".
+  invalidateCoverageCache();
+  await writeAuditDirect({
+    ctx,
+    category: "data",
+    action: "maintenance_window.create",
+    entity: "MaintenanceWindow",
+    entityId: String(window.id),
+    after: { ...input, startsAt: input.startsAt.toISOString(), endsAt: input.endsAt?.toISOString() ?? null, forced: opts.force === true },
+  });
+  return window;
+}
+
 function fieldsOf(w: {
   recurrence: string | null;
   timezone: string;
@@ -143,8 +235,7 @@ const TARGET_KINDS = new Set(["server", "service", "tag"]);
 
 /**
  * Expand a window into occurrence rows (each with a frozen copy of its targets,
- * see MaintenanceOccurrenceTarget) up to the horizon.
- *
+ * see MaintenanceOccurrenceTarget) up to the horizon. *
  * Idempotent and replica-safe: existing starts are looked up first, and a create
  * that loses a race to another replica hits the (windowId, startsAt) unique index
  * and is swallowed. The sweep can therefore run every 30 seconds from several
@@ -475,7 +566,28 @@ export function stopMaintenanceSweeper(): void {
 
 // ─── DTOs ────────────────────────────────────────────────────────────────────
 
-type WindowRow = {
+/** Every column `WindowRow` describes, so create/get/PATCH return one shape. */
+export const WINDOW_SELECT = {
+  id: true,
+  name: true,
+  description: true,
+  kind: true,
+  recurrence: true,
+  timezone: true,
+  durationMinutes: true,
+  startsAt: true,
+  endsAt: true,
+  scope: true,
+  suppressAlerts: true,
+  suppressDependents: true,
+  showOnStatusPages: true,
+  enabled: true,
+  createdAt: true,
+  updatedAt: true,
+  targets: { select: { kind: true, targetId: true } },
+} as const;
+
+export type WindowRow = {
   id: number;
   name: string;
   description: string | null;

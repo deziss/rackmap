@@ -54,6 +54,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Web UI**: `/scheduled-reports` — definitions with next-run times, run history with
     delivery outcome and downloads, generate-now, create/edit dialog that states the egress
     in the form itself. Sidebar entry gated on `report.read`.
+- **Bulk / fleet actions (T2-3).** Multi-select hosts and run one existing
+  operation over the whole selection — the ergonomics a fleet admin expects and
+  the thing "manually, one host at a time" makes impossible past ~20 hosts.
+  - **Seven operations, zero second implementations.** Tag add / remove go
+    through `updateServer()`, health check through `runCheck()`, monitoring
+    mute / unmute through the heartbeat pause/resume service, patch scan through
+    `scanServerPatches()`, and maintenance windows through
+    `createMaintenanceWindow()` — the same functions the single-host routes
+    call, so a bulk action cannot develop behaviour its single-host equivalent
+    does not have. `maintenance_window` is deliberately ONE window row (one
+    audit row) covering the whole selection, not N windows.
+  - **`/api/v1/bulk`: `/actions` (the menu, with `allowed` + `licensed` flags),
+    `/preview` (what the selection resolves to), `/execute`.** The selection is
+    the runbook-target operators already know — tag / environment / location /
+    rack dimensions ANDed, values inside one dimension ORed, explicit
+    `serverIds` unioned, `excludeServerIds` subtracted — and it is NEVER empty:
+    "I chose nothing" must not mean "do it to everything".
+  - **Permission composition, enforced once, before host #1.** Each operation
+    requires exactly the permission(s) its single-host route requires
+    (`BULK_PERMISSIONS` is the record): tags `server:update`; check
+    `server:check`; mute/unmute `heartbeat:update` (NOT `server:update` —
+    pausing a monitor must not grant inventory edits); the window
+    `maintenanceWindow:create` (editors can only ACKNOWLEDGE windows, so the
+    fleet gate matches the single-host gate); patch scan `server:patch` plus the
+    existing `patch_management` licence. Roles are global in RackMap, and the
+    per-host approval flows (`revealPassword`, `ssh`) are not offered in bulk at
+    all, so a viewer gains nothing here — and one denied request never mutates
+    a partial batch.
+  - **Per-host results are the feature.** One row per host: `succeeded`,
+    `failed` with the single-host route's own error, or `skipped` with a machine
+    reason (`no_change`, `no_heartbeats`, `already_muted`,
+    `already_monitoring`). One host's SSH failure costs exactly one row and
+    never the batch. A `bulk.execute` audit row anchors every run on top of the
+    per-mutation rows the reused services write themselves.
+  - **The cap is a refusal, not a truncation.** A selection over
+    `BULK_MAX_TARGETS` (default 200) is a 400 naming the count — quietly
+    skipping the tail of a fleet action would leave operators believing hosts
+    were tagged, muted or scanned when they never were. `/preview` reports
+    `overCap` instead of throwing, so the UI can warn first.
+  - **Web UI**: checkbox multi-select on the servers table (page select-all,
+    viewers see no checkboxes), an action bar with the role/licence-filtered
+    action menu and a hosts preview, a typed confirmation for destructive
+    operations that names the hosts, an overlap-aware window booking form that
+    validates with the same rules as the single-window dialog, and a results
+    dialog listing every host's outcome, filterable and failed-first.
+  - **New env** `BULK_MAX_TARGETS` (200) and `BULK_CONCURRENCY` (5) —
+    documented in `docs/CONFIGURATION.md`. No schema change, no new permission,
+    no new licence flag.
+  - **Deliberately NOT included: bulk credential rotation.** Changing a login
+    password on N hosts needs an origin-known-new-password, rollback and
+    lockout handling; nothing reusable for any of that exists (the vault only
+    encrypts), and inventing it inside a fan-out is how fleets get locked out.
+    It needs its own single-host feature first. No "run arbitrary command on N
+    hosts" endpoint either — that is what runbooks with their approval flow are
+    for.
 - **DCIM-lite: rack U-positions and elevation view (T2-12).** Answers "where is it mounted" and nothing more —
   power, weight, cabling and IPAM stay out on purpose (roadmap §7: no NetBox competition).
   - **`Rack` model** under `Location`: name (unique per location), optional short code, height in U (default 42,

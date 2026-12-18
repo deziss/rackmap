@@ -1029,6 +1029,19 @@ RUNBOOK_OUTPUT_MAX_BYTES=262144
 RUNBOOK_APPROVAL_TTL_HOURS=24
 ```
 
+### Bulk / fleet actions (T2-3)
+
+```ini
+# Largest host set one bulk action may touch. Over the cap the API REFUSES the
+# request with the count named — it never quietly truncates, because a silently
+# shortened fleet action would leave operators believing hosts were tagged,
+# muted or scanned when they never were.
+BULK_MAX_TARGETS=200
+# SSH-bound bulk operations (patch scan) fan out at this width (1–50). Same
+# default as the fleet patch scan, the closest workload.
+BULK_CONCURRENCY=5
+```
+
 ### SSL certificate scan
 
 ```ini
