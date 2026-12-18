@@ -255,6 +255,85 @@ export const EnvSchema = z.object({
    */
   BMC_IPMITOOL_PATH: z.string().default("ipmitool"),
 
+  // ── T3-C subnet discovery (active scanning for onboarding) ─────────────────
+  // Master switch for the active scan engine. Cloud inventory sync is NOT
+  // affected by this flag (it has none of the same blast radius: it is a
+  // handful of HTTPS calls out to public provider APIs). Default true is safe
+  // because the scan still cannot send a packet without a target that passes
+  // DISCOVERY_ALLOWED_CIDRS, and the empty default of that allowlist is
+  // private-address-space only.
+  DISCOVERY_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /**
+   * The ONLY ranges RackMap will actively probe, comma-separated CIDRs, e.g.
+   *   DISCOVERY_ALLOWED_CIDRS="10.20.0.0/16,fd00:5::/64"
+   *
+   * Empty (the default) means: RFC1918 private space + IPv6 ULA only — RackMap
+   * will never scan public internet space it was not explicitly pointed at.
+   * Non-empty means: EXACTLY these ranges and nothing else, including public
+   * ones. Link-local/metadata (169.254.169.254, fd00:ec2::254, …), multicast
+   * and reserved space are refused even when explicitly listed, no exceptions.
+   * Scanning somebody else's address space is illegal in most jurisdictions;
+   * this allowlist means it requires an operator to have typed it in.
+   */
+  DISCOVERY_ALLOWED_CIDRS: z.string().default(""),
+  /**
+   * Hard ceiling on one scan, in ADDRESSES (not CIDR notation, so one number
+   * bounds IPv4 and IPv6 alike). The default 1024 is exactly a /22 — a mistyped
+   * /8 (4.29 billion addresses) is refused at the API before a packet is sent,
+   * not throttled. Address count is computed arithmetically, so even refusing
+   * the giant range costs nothing.
+   */
+  DISCOVERY_MAX_SCAN_ADDRESSES: z.coerce.number().int().min(2).max(65_536).default(1_024),
+  /** Per-probe TCP connect timeout. A filtered port costs this much scan time. */
+  DISCOVERY_PROBE_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(2_000),
+  /**
+   * Simultaneous open probes per scan. Concurrency alone is NOT the rate
+   * control (see DISCOVERY_MAX_PROBES_PER_SECOND); this bounds socket use.
+   */
+  DISCOVERY_MAX_CONCURRENCY: z.coerce.number().int().min(1).max(512).default(64),
+  /**
+   * Rate ceiling independent of concurrency: probes STARTED per second, across
+   * the whole scan. Without it a 64-deep p-limit on a fast network is a
+   * low-rate SYN flood against the operator's own gear, and firewalls/IDS rate
+   * limits exist for a reason. 0 would be meaningless, so the schema floors at 1.
+   */
+  DISCOVERY_MAX_PROBES_PER_SECOND: z.coerce.number().int().min(1).max(10_000).default(100),
+  /**
+   * Wall-clock budget for ONE scan. The scan finalises with what it has when
+   * the deadline passes (status "timeout", partial results kept) rather than
+   * stalling forever on a firewalled /22 where every probe waits the full
+   * connect timeout.
+   */
+  DISCOVERY_SCAN_TIMEOUT_MS: z.coerce.number().int().min(5_000).default(900_000),
+  /** Cap on the SSH banner read per address; SSH banners are ~255 bytes. */
+  DISCOVERY_BANNER_MAX_BYTES: z.coerce.number().int().min(64).default(4096),
+  /** Reverse-DNS lookups per scan (PTR records make triage readable). 0 disables. */
+  DISCOVERY_REVERSE_DNS: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+
+  // ── T3-C cloud inventory sync ──────────────────────────────────────────────
+  /** Request timeout for one provider API call. Cloud APIs are fast; hanging is not. */
+  CLOUD_SYNC_TIMEOUT_MS: z.coerce.number().int().min(1_000).default(10_000),
+  /**
+   * Cloud list APIs page; a single 10k-instance page is larger than a webhook
+   * response could ever be, so this has its own (much bigger) cap than the
+   * outbound default.
+   */
+  CLOUD_SYNC_MAX_RESPONSE_BYTES: z.coerce.number().int().min(65_536).default(8_388_608),
+  /**
+   * Extra hostnames the `cloud` outbound rule may talk to, beyond the built-in
+   * provider API hosts (api.hetzner.cloud, api.digitalocean.com, *.ovh.com,
+   * *.amazonaws.com, *.googleapis.com, …). Exists for provider mirrors, sovereign
+   * clouds (e.g. GovCloud is still *.amazonaws.com, but a private UCK endpoint
+   * is not) and tests. https only; private/metadata space stays refused.
+   */
+  CLOUD_SYNC_ALLOWLIST: z.string().default(""),
+
   // M13 — gates ONLY the browser SSH terminal websocket (ws/ssh.ws.ts), off by default.
   // This is not a general remote-execution kill-switch: /os-users, /logs, /atop/*,
   // /auto-discover and /auto-update still run remote commands over SSH when it is false.

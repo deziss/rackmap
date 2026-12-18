@@ -173,6 +173,9 @@ model CloudProvider {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   servers   Server[]
+  /// T3-C: sync configs attributed to this lookup row. Restrict means the
+  /// lookup-delete route reports the reference instead of orphaning inventory.
+  cloudSyncConfigs CloudSyncConfig[]
 }
 
 model GpuType {
@@ -311,6 +314,13 @@ model Server {
   /// Consecutive down count — triggers notification at threshold
   downStreak        Int            @default(0)
   notifiedDown      Boolean        @default(false)
+  /// ── T3-C cloud inventory sync ─────────────────────────────────────────────
+  /// The provider's OWN instance id (i-0abc…, Hetzner numeric id, droplet id),
+  /// verbatim. The upsert key together with `cloudProviderId` is this column —
+  /// NOT the remark field, because a machine-written key must never share a
+  /// column a human edits, and a human who clears the remark must not silently
+  /// orphan the instance its sync updates key on.
+  cloudProviderKey  String?        @map("cloud_provider_key")
   deletedAt         DateTime?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
@@ -2539,4 +2549,198 @@ model BmcCredential {
 
   @@index([provider])
   @@map("bmc_credential")
+}
+
+// ─── T3-C subnet discovery (onboarding at scale) ─────────────────────────────
+/// One active scan of one CIDR range. Created only after the range passes the
+/// size ceiling (DISCOVERY_MAX_SCAN_ADDRESSES) and the outbound policy
+/// (DISCOVERY_ALLOWED_CIDRS + metadata refusal) — so a row existing here always
+/// describes a range RackMap was allowed to probe, and who asked.
+///
+/// Exactly ONE scan runs per range at a time, guarded by the shared SchedulerLock
+/// (name `discovery:scan:<cidr>`); a second start request for the same active
+/// range is refused with 409 rather than queued, because two concurrent scans of
+/// one network double the packet rate against the operator's own gear.
+model DiscoveryScan {
+  id        Int    @id @default(autoincrement())
+  /// Normalised CIDR, e.g. "10.0.5.0/24". Also the lock key suffix.
+  cidr      String
+  /// TCP ports probed on every address (JSON array of ints), e.g. [22].
+  ports     Json
+  /// queued | running | completed | cancelled | timeout | failed
+  status    String @default("queued")
+  /// Address count computed BEFORE probing (the size guard's evidence).
+  totalAddresses Int @default(0)
+  /// addresses × ports; the denominator for progress.
+  totalProbes    Int @default(0)
+  probesDone     Int @default(0)
+  /// Addresses with at least one open port (deduplicated, unlike results).
+  reachableCount Int @default(0)
+  /// Set by the cancel endpoint; the engine checks it between probes.
+  cancelRequested Boolean @default(false)
+  startedAt  DateTime?
+  finishedAt DateTime?
+  /// Failure or refusal reason (policy block, engine crash). Never a packet.
+  error String?
+  /// Requesting operator email — this row is a "who scanned what" record even
+  /// before the audit log is consulted.
+  createdBy String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  results DiscoveryResult[]
+
+  @@index([status])
+  @@index([cidr, status])
+  @@map("discovery_scan")
+}
+
+/// One (address, port) observation. Metadata ONLY — a scan never stores a
+/// credential, a transcript, or a response body; the SSH banner is the first
+/// protocol line the server broadcasts to any connection, and reverse DNS is a
+/// public PTR record. Nothing below can execute anything.
+model DiscoveryResult {
+  id      Int  @id @default(autoincrement())
+  scanId  Int
+  scan    DiscoveryScan @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  /// Normalised IP literal (RFC 5952 for v6).
+  address String
+  port    Int
+  /// True when the TCP connect completed within DISCOVERY_PROBE_TIMEOUT_MS.
+  reachable Boolean @default(false)
+  /// Refusal/timeout code from the socket (ECONNREFUSED, ETIMEDOUT, …).
+  errorCode String?
+  latencyMs Int?
+  /// First protocol line if the port looked like SSH ("SSH-2.0-OpenSSH_8.9…").
+  sshBanner String?
+  /// PTR record, best effort; null when absent or reverse DNS is disabled.
+  reverseDns String?
+  firstSeenAt DateTime @default(now())
+  /// new | promoted | ignored — the triage state. "already known" is computed at
+  /// read time from the Server table (promotion must never be the only way an
+  /// operator learns a host is already in inventory).
+  promotionState String @default("new")
+  /// Server created by promotion (unauthenticated — no credential is stored).
+  promotedServerId Int?
+  /// Server whose ip matches this address at result-read time. Denormalised
+  /// when the scan finishes so the list join stays cheap; refreshed on read.
+  knownServerId Int?
+
+  @@unique([scanId, address, port])
+  @@index([scanId, reachable])
+  @@index([address])
+  @@map("discovery_result")
+}
+
+/// Addresses an operator marked as ignored. The scan engine consults this when
+/// writing results: a result for an ignored (address, port) is recorded with
+/// promotionState "ignored" so triage never re-surfaces it, exactly the semantic
+/// the roadmap asks for ("a later scan does not re-surface it").
+model DiscoveryIgnored {
+  id        Int    @id @default(autoincrement())
+  /// Normalised IP.
+  address   String
+  port      Int
+  reason    String?
+  createdBy String?
+  createdAt DateTime @default(now())
+
+  @@unique([address, port])
+  @@map("discovery_ignored")
+}
+
+// ─── T3-C cloud inventory sync ───────────────────────────────────────────────
+/// A configured connection to one cloud account. The *identity* of the provider
+/// is the existing `CloudProvider` lookup row (`cloudProviderId`) — this is an
+/// extension of it, not a parallel provider catalog: syncing a config stamps
+/// Server.cloudProviderId through the same picker and filters operators already
+/// use. What lives here is the sync machinery: sealed credentials (one JSON
+/// blob, provider-shaped, vault-sealed like every other secret in this repo),
+/// regions, and the last-run summary.
+model CloudSyncConfig {
+  id   Int    @id @default(autoincrement())
+  name String @unique
+  /// API dialect: "hetzner" | "digitalocean" | "ovh" | "aws" | "gcp".
+  /// Only providers in the implemented set can be created (enforced in the
+  /// service and the picker); an unimplemented dialect must never appear.
+  provider String
+  /// The lookup row synced servers are attributed to. Auto-created/lazily
+  /// linked; Restrict on delete so a sync inventory cannot be orphaned by a
+  /// lookup delete (the lookup route reports the reference instead).
+  cloudProviderId Int?
+  cloudProvider   CloudProvider? @relation(fields: [cloudProviderId], references: [id], onDelete: Restrict)
+  /// Provider regions to list (JSON array of strings). Empty = provider default.
+  regions Json?
+  enabled Boolean @default(true)
+  /// Vault-sealed provider-shaped credential JSON. NEVER returned by any
+  /// endpoint; responses carry `hasCredential` only.
+  credentialEnc String?
+  /// Optional operator-run endpoint prefix (private UCK, tests). Must still
+  /// pass the `cloud` outbound rule, which means it must be named in
+  /// CLOUD_SYNC_ALLOWLIST. https required at write time.
+  endpointOverride String?
+  /// Last completed run, denormalised for the list view. A summary row is
+  /// exactly that — the per-instance detail is on CloudSyncResult.
+  lastRunAt     DateTime?
+  lastRunStatus String?
+  lastRunSummary Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  runs CloudSyncRun[]
+
+  @@index([provider])
+  @@map("cloud_sync_config")
+}
+
+/// One sync attempt against one config. Triggered by the scheduler cadence or
+/// an operator ("sync now"). The row holds counts; the per-instance bookkeeping
+/// (created/updated/unchanged/skipped/absent) is CloudSyncResult.
+model CloudSyncRun {
+  id       Int @id @default(autoincrement())
+  configId Int
+  config   CloudSyncConfig @relation(fields: [configId], references: [id], onDelete: Cascade)
+  /// queued | running | succeeded | failed
+  status    String @default("queued")
+  /// "manual" | "test" (connection test creates no row) | "scheduled".
+  trigger   String @default("manual")
+  createdBy String?
+  totalInstances   Int @default(0)
+  created          Int @default(0)
+  updated          Int @default(0)
+  unchanged        Int @default(0)
+  /// Human-touched servers sync refused to overwrite.
+  skipped          Int @default(0)
+  /// Instances the provider no longer reports. NEVER auto-deleted; reported.
+  absent           Int @default(0)
+  startedAt  DateTime @default(now())
+  finishedAt DateTime?
+  error      String?
+
+  results CloudSyncResult[]
+
+  @@index([configId, startedAt])
+  @@map("cloud_sync_run")
+}
+
+/// Per-instance outcome of one run: the "what happened to THIS box" answer.
+/// `outcome` is deliberately closed: created | updated | unchanged |
+/// skipped_manually_edited | absent | error.
+model CloudSyncResult {
+  id   Int @id @default(autoincrement())
+  runId Int
+  run   CloudSyncRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  /// Provider's own instance id (EC2 instance id, Hetzner server id, …).
+  instanceId String
+  name       String?
+  /// Primary address the provider reported, if any.
+  address    String?
+  outcome    String
+  serverId   Int?
+  /// Why (skipped/error), or what changed. Metadata only, never credentials.
+  reason String?
+
+  @@unique([runId, instanceId])
+  @@index([runId, outcome])
+  @@map("cloud_sync_result")
 }
