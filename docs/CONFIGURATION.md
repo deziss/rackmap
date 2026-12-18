@@ -1704,7 +1704,7 @@ FILES_READ_DIR_TIMEOUT_MS=15000
 #### Editor & version store (T5 wave 2)
 
 Nine more variables shape the editor and the local version store
-([files.md §10](files.md)). Everything here is OFF-or-conservative by design:
+([files.md §12](files.md)). Everything here is OFF-or-conservative by design:
 with `FILES_EDIT_ENABLED=false` the whole surface 404s even though browsing is
 on — "expose bytes" and "expose saves" are different decisions.
 
@@ -1756,6 +1756,25 @@ FILES_PRUNE_CRON="15 4 * * *"
 # window is dropped before hashing. 0 = off, the default; a manual editor save
 # is never debounced. 0..86400 seconds
 FILES_VERSION_MIN_INTERVAL_SEC=0
+
+# --- Transfer UI (T5 wave 4). Generates rsync/scp/tar/rclone/aws commands and
+# the short pull token; RackMap never runs the commands itself. ---
+
+# Tri-state sub-switch like the editor: unset/"auto" follows FILES_ENABLED.
+# Off = the transfer routes 404 and the dialog stays closed; browsing is
+# unaffected.
+FILES_TRANSFER_ENABLED=auto
+
+# Lifetime of a minted pull token (the curl + ${RACKMAP_TOKEN} flow). It rides
+# the API-keys seam: hashed at rest, viewer-scoped, revocable at Profile →
+# API tokens. 1..1440 minutes — a transfer credential that outlives the
+# transfer is how standing secrets are born, hence the 24 h ceiling.
+FILES_TRANSFER_TOKEN_TTL_MIN=15
+
+# Paths per generated request (1..200). A 10 000-argument rsync line is not a
+# copy-pasteable command, it is an ARG_MAX incident; the dialog renders one
+# block per path, so this bounds the response too.
+FILES_TRANSFER_MAX_PATHS=200
 ```
 
 No variable here grants anything. Who browses (`file.read`), who fetches
@@ -1768,7 +1787,7 @@ subtracts write verbs per root regardless of role.
 Mutations (`mkdir`/`rename`/`copy`/`move`/`delete`/`batch`/`upload`) need no new
 knob beyond the RBAC of the paragraph above; the ten below govern **size and
 time**, and the archive ones are the reason a hostile `.zip` cannot take the box
-down ([files.md §12](files.md)). Every breach is `413 ARCHIVE_LIMIT` with
+down ([files.md §13](files.md)). Every breach is `413 ARCHIVE_LIMIT` with
 `details.cap` naming the exact variable to raise.
 
 ```ini

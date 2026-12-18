@@ -28,7 +28,7 @@
  * state meanings carry text, never colour alone.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, Copy, Download, ChevronLeft, ChevronRight, Maximize2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { AlertTriangle, Check, Copy, Download, ChevronLeft, ChevronRight, Maximize2, X, ZoomIn, ZoomOut, TerminalSquare } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/LangProvider";
@@ -44,9 +44,12 @@ export interface LightboxProps {
   entries: VfsEntry[];
   openPath: string | null;
   onOpenPath: (path: string | null) => void;
+  /** fm-transfer: "Get transfer command" opens the browser's single dialog for THIS file. */
+  canCommand?: boolean;
+  onTransfer?: (path: string) => void;
 }
 
-export function Lightbox({ root, entries, openPath, onOpenPath }: LightboxProps) {
+export function Lightbox({ root, entries, openPath, onOpenPath, canCommand = false, onTransfer }: LightboxProps) {
   const t = useT();
   const files = useMemo(() => entries.filter((e) => e.type === "file"), [entries]);
   const index = openPath == null ? -1 : files.findIndex((e) => e.path === openPath);
@@ -148,6 +151,7 @@ export function Lightbox({ root, entries, openPath, onOpenPath }: LightboxProps)
             canSeek={canSeek}
             onZoom={zoomBy}
             onAudio={setAudio}
+            onTransfer={canCommand && onTransfer ? () => onTransfer(entry.path) : undefined}
           />
           <Button
             size="icon"
@@ -187,7 +191,11 @@ export function Lightbox({ root, entries, openPath, onOpenPath }: LightboxProps)
               <Download className="h-3.5 w-3.5" /> {t("files.lightbox_download")}
             </a>
           </Button>
-          {/* NOTE(fm-transfer): a "Get transfer command" button slot belongs between these actions. */}
+          {canCommand && onTransfer && (
+            <Button size="sm" variant="ghost" onClick={() => onTransfer(entry.path)}>
+              <TerminalSquare className="h-3.5 w-3.5" /> {t("files.transfer_get_command")}
+            </Button>
+          )}
           {kind === "image" && (
             <span className="flex items-center gap-1">
               <Button size="icon" variant="ghost" onClick={() => setZoom((z) => Math.max(1, z / 1.5))} aria-label={t("files.lightbox_zoom_out")}>
@@ -220,9 +228,11 @@ interface ViewProps {
   canSeek: boolean;
   onZoom: (factor: number) => void;
   onAudio: (a: { path: string; url: string; name: string } | null) => void;
+  /** fm-transfer: present only when the operator holds file.command. */
+  onTransfer?: () => void;
 }
 
-function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) {
+function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio, onTransfer }: ViewProps) {
   const t = useT();
   const [retry, setRetry] = useState(0);
   const [state, setState] = useState<SlotState>({ phase: "loading" });
@@ -294,7 +304,7 @@ function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) 
   }
   if (state.phase === "error") {
     return (
-      <FallbackCard entry={entry} ident={ident} reason={state.reason} onRetry={() => setRetry((k) => k + 1)} />
+      <FallbackCard entry={entry} ident={ident} reason={state.reason} onRetry={() => setRetry((k) => k + 1)} onTransfer={onTransfer} />
     );
   }
 
@@ -346,7 +356,7 @@ function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) 
       </div>
     );
   }
-  return <FallbackCard entry={entry} ident={ident} reason={t("files.lightbox_no_preview")} onRetry={() => setRetry((k) => k + 1)} />;
+  return <FallbackCard entry={entry} ident={ident} reason={t("files.lightbox_no_preview")} onRetry={() => setRetry((k) => k + 1)} onTransfer={onTransfer} />;
 }
 
 const isAudioMime = (m: string) => m.split(";")[0].trim().toLowerCase().startsWith("audio/");
@@ -356,7 +366,7 @@ function capLines(text: string): string {
   return lines.length <= LIGHTBOX_TEXT_MAX_LINES ? text : lines.slice(0, LIGHTBOX_TEXT_MAX_LINES).join("\n");
 }
 
-function FallbackCard({ entry, ident, reason, onRetry }: { entry: VfsEntry; ident: string; reason: string; onRetry: () => void }) {
+function FallbackCard({ entry, ident, reason, onRetry, onTransfer }: { entry: VfsEntry; ident: string; reason: string; onRetry: () => void; onTransfer?: () => void }) {
   const t: Translate = useT();
   const kind = entryKind(entry.name, entry.mimeType);
   return (
@@ -378,7 +388,11 @@ function FallbackCard({ entry, ident, reason, onRetry }: { entry: VfsEntry; iden
         <Button size="sm" variant="ghost" onClick={onRetry}>
           {t("files.lightbox_reload")}
         </Button>
-        {/* NOTE(fm-transfer): "Get transfer command" belongs here once fm-transfer ships its dialog. */}
+        {onTransfer && (
+          <Button size="sm" variant="ghost" onClick={onTransfer}>
+            <TerminalSquare className="h-3.5 w-3.5" /> {t("files.transfer_get_command")}
+          </Button>
+        )}
       </div>
     </div>
   );

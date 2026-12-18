@@ -21,6 +21,7 @@ import { browseRoutes } from "./browse.routes.js";
 import { previewRoutes } from "./preview.routes.js";
 import { editRoutes } from "./edit.routes.js";
 import { mutateRoutes } from "./mutate.routes.js";
+import { transferRoutes } from "./transfer.routes.js";
 
 export const filesRoutes = new Hono()
   .route("/roots", rootsRoutes)
@@ -28,10 +29,13 @@ export const filesRoutes = new Hono()
   // fm-view: inline media previews (the only route that answers inline) +
   // the read-only ssh mounts/block-device view of a server (docs/files.md).
   .route("/", previewRoutes)
-  // fm-edit: text editing over CAS + the local version store (docs/files.md §10).
+  // fm-edit: text editing over CAS + the local version store (docs/files.md §12).
   .route("/", editRoutes)
   // fm-ops: mkdir/rename/copy/move/delete/batch/upload/compress/extract and the
   // streamed `download?as=` archive plane (docs/files.md). browse.routes.ts
   // imports its archiveDownloadResponse helper for the `?as=` case, so the
   // ordering here only affects the POST handlers, which browse has none of.
-  .route("/", mutateRoutes);
+  .route("/", mutateRoutes)
+  // fm-transfer: generated rsync/scp/rclone/aws commands + short-lived pull
+  // tokens, assembled from RackMap rows only (docs/files.md "Moving files…").
+  .route("/", transferRoutes);

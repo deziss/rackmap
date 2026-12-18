@@ -46,6 +46,11 @@ function FilesPage() {
   // T5-FM-EDIT: the browser decides view-vs-edit affordances; the server gate
   // is the same permission, so this only hides buttons that would 403.
   const canWrite = !!me?.can?.["file.write"];
+  // T5-FM-TRANSFER: same philosophy — these only hide affordances the API
+  // would gate again (transfer-commands is file.command + download/write
+  // depending on direction; the dialog itself re-checks per tab).
+  const canDownload = !!me?.can?.["file.download"];
+  const canCommand = !!me?.can?.["file.command"];
 
   if (!filesEnabled) {
     return (
@@ -78,7 +83,7 @@ function FilesPage() {
         {!active ? (
           <div className="flex flex-1 items-center justify-center p-10 text-sm text-muted-foreground">{t("files.roots.empty")}</div>
         ) : (
-          <Browser key={active.slug} root={active} canWrite={canWrite} onSelectRoot={setSlug} />
+          <Browser key={active.slug} root={active} canWrite={canWrite} canDownload={canDownload} canCommand={canCommand} onSelectRoot={setSlug} />
         )}
       </div>
     </div>

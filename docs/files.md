@@ -51,7 +51,7 @@ The API container is `node:24-alpine` plus `postgresql18-client` and
 ## 3. Enable it
 
 Eight variables, all defaulted OFF — see
-[CONFIGURATION.md](CONFIGURATION.md#files-t5) for the full text. The minimum:
+[CONFIGURATION.md](CONFIGURATION.md) for the full text. The minimum:
 
 ```bash
 FILES_ENABLED=true
@@ -120,7 +120,7 @@ ssh bases additionally refuse `/etc/ssh`.
 | `file.write` | upload/mkdir/rename/delete where the root allows it | editor, admin (wave 2 routes; the verbs exist now) |
 | `file.manage` | create/edit/delete FileRoot rows, `POST /probe`, the defaults picker | admin |
 | `file.backup` | reserved for the transfer wave (rsync/backup jobs) | admin (granted now, unused in core) |
-| `file.command` | reserved: registered commands against a root's host | admin (granted now, unused in core) |
+| `file.command` | generate transfer commands + mint pull tokens for a root (wave 4) | admin |
 | `server.read` | `GET /servers/:id/mounts` only — the mounts view reuses the **server** permission, not a new `file.*` verb, because it asks RackMap "what does this host you already manage have mounted?", not "may I browse this root?" | viewer, editor, admin |
 
 A root-level `readOnly` switch subtracts write verbs *per root*: `file.write`
@@ -304,7 +304,7 @@ importing anything else. Rules wave 2 may not break:
   anything binary, larger, or needing multi-file transactions is out of scope
   (download, edit on the host, re-upload).
 - **Not** a transfer/sync tool — wave 3 added per-entry copy/move and pure-JS
-  archives (§12), but there is still no rsync, no resumable/queued transfer and
+  archives (§13), but there is still no rsync, no resumable/queued transfer and
   no cross-root move; capabilities and copy/rename separation exist precisely so
   each backend can be honest about what it did.
 - **Not** a block-device browser — `/servers/:id/mounts` answers what exists,
@@ -336,7 +336,7 @@ importing anything else. Rules wave 2 may not break:
   adapter has it; the `FsObjectStore` fallback does not, and the capability
   flag reflects reality per built store).
 
-## 10. Version store (wave 2)
+## 12. Version store (wave 2)
 
 Editing a file through `/files` never overwrites history. Every accepted write
 becomes an immutable **version row** (`FileVersion`) plus a **content-addressed
@@ -426,7 +426,7 @@ until it fits (current versions and pins are never touched).
   carries the download URL and an `rsync`/`scp` hint. It is an ops config
   editor, not an IDE.
 
-## 12. Compress, extract and mutations (wave 3)
+## 13. Compress, extract and mutations (wave 3)
 
 This is the part the wave-1 capabilities existed for: `mkdir`, `rename`,
 `copy`, `move`, `delete`, `batch`, `upload`, `compress`, `extract`, and
@@ -439,9 +439,9 @@ move, and nopretence of a transaction across two backends.
 
 Every one of them rides the same VFS seam as browse: the route asks the
 adapter (`local` / `s3` / `ssh`) for the capability, and where the backend
-cannot do the honest thing the response says so instead of faking it (§12.4).
+cannot do the honest thing the response says so instead of faking it (§13.4).
 
-### 12.1 Why the archiver is pure JavaScript
+### 13.1 Why the archiver is pure JavaScript
 
 **RackMap's container has no `tar` and no `gzip`** — the API image is alpine,
 and shelling out to either binary would mean either installing two more
@@ -475,7 +475,7 @@ what the next wave (compressed backups, `fm-jobs`) should call:
 `formatFromName`, `detectCompression`, `jailMemberName`. Nothing in it knows
 about HTTP, tenancy, or which root it belongs to.
 
-### 12.2 Formats
+### 13.2 Formats
 
 | Format | Pack | Extract | Notes |
 | --- | --- | --- | --- |
@@ -501,7 +501,7 @@ setgid, sticky and group/other permutations therefore never enter an archive
 RackMap made, which is also why extracting a foreign one can *change* the
 mode of what lands — the archive is not a permissions transport.
 
-### 12.3 Extract is the dangerous half: what gets refused
+### 13.3 Extract is the dangerous half: what gets refused
 
 Extracting an archive is the only place in Files where attacker-controlled
 bytes decide **what paths get written**. The rules, in the order they run:
@@ -538,7 +538,7 @@ box (raise them only after reading what each defends against):
 | `FILES_MAX_MEMBER_NAME_BYTES` | 255 | `memberNameBytes` | Overlong names (Linux `NAME_MAX`), which fail half-way through a write |
 | `FILES_EXTRACT_DEADLINE_SEC` | 300 | `deadline` | Wall-clock cap for one pack/unpack, checked between members |
 | `FILES_MAX_UPLOAD_MB` | 512 | 413 `PAYLOAD_TOO_LARGE` | Per-request upload total, counted on observed bytes |
-| `FILES_S3_RENAME_MAX_KEYS` | 5 000 | 409 | Bounded s3 prefix rename (§12.4) |
+| `FILES_S3_RENAME_MAX_KEYS` | 5 000 | 409 | Bounded s3 prefix rename (§13.4) |
 
 A breach is always 413 `ARCHIVE_LIMIT` with `details.cap` naming the knob, and
 a cap hit **mid-pack never leaves a corpse at `dest`**: the pack stream feeds
@@ -550,7 +550,7 @@ truncated `scp` would; the response still says 413, never 201). The route
 awaits the pack result *after* the write for the same
 reason — a half-written archive can only ever be a failed request.
 
-### 12.4 What "renamed" means per backend (the honest truth table)
+### 13.4 What "renamed" means per backend (the honest truth table)
 
 | Operation | `local` | `s3` | `ssh` |
 | --- | --- | --- | --- |
@@ -569,12 +569,12 @@ as a **warning carrying the per-item reasons** — never as a green success.
 That is the entire purpose of 207 MULTI_STATUS here: "8 of 10 moved, these 2
 failed" is a different fact from "moved".
 
-### 12.5 Archived-in-place policy
+### 13.5 Archived-in-place policy
 
 `compress` writes its artefact inside the same root as its sources and
 `extract` writes its members inside the root holding the archive. RackMap is
 deliberately not an archive manager: it will unpack an archive you point at
-(subject to every refusal in §12.3), but the primary, fully-supported flow is
+(subject to every refusal in §13.3), but the primary, fully-supported flow is
 **an archive RackMap made** — through `compress` or `download?as=`, whose
 members came out of code that normalises modes, orders members deterministically
 and never emits links. Foreign archives pay the full cost of the cap table and
@@ -583,7 +583,7 @@ route around. Removing the source after a successful extract is always a
 **separate explicit** `delete` — the UI never chains the two, so a bad extract
 still has its archive next to it.
 
-### 12.6 Browser surface
+### 13.6 Browser surface
 
 The `/files` selection bar carries the mutation toolbar (new folder, rename,
 copy, cut, paste, compress, extract, delete) and a create/upload bar appears
@@ -595,3 +595,91 @@ written (entries, dirs, bytes, skipped, duplicates), upload shows a per-file pla
 with the size caps applied **before** a byte moves, and copy/paste reports
 clashes up front. Every result envelope — including 207 partials — is displayed
 verbatim with its reasons. Text is in en/de/fr/hi (`files.ops.*`).
+
+## 14. Moving files with your own tools (wave 4 — transfer UI over the command engine)
+
+RackMap browses, previews, edits and versions files. It deliberately does **not
+run these commands for you.** Copying tens of gigabytes through the API process
+would make RackMap a bandwidth proxy and a credential sink; instead the Files
+dialog generates, for every selection, the exact `rsync` / `scp` / tar-over-ssh /
+`rclone` / `aws s3` command that does the move — and you run it on a machine that
+already has the tool. Grammar, safety flags and filter semantics are the ones
+[docs/file-transfer-commands.md](file-transfer-commands.md) pins; the dialog is a
+thin consumer of the same generator the docs test against.
+
+**The three directions** (dialog tabs):
+
+1. **Download (HTTP)** — direct `/download` links, `.tar.gz` for directories on
+   `local`/`ssh` roots, and a `curl` block that authenticates with a **minted
+   short-lived token** (below). No tool required anywhere; this is the shortest
+   path for a handful of files on any root kind, including `s3` (bytes stream
+   through RackMap's own bucket credentials — the bucket key never crosses the
+   wire).
+2. **Upload (HTTP)** — one file at a time through the existing VFS write path
+   (same caps as everything else: the root's jail, `readOnly`, and the text/mut
+   limits of the edit wave). Read-only roots never offer it.
+3. **Commands** — a **peer** on the other end: a RackMap-managed server row, a
+   literal absolute path on *the machine you will run the command on*, or
+   RackMap's object store. The generated set moves trees *from/to the root*
+   against that peer, with your filters compiled in.
+
+**Command truth comes from RackMap rows, never from your request.** The request
+body has no host/port/user/bucket/endpoint/credential field (`.strict()` refuses
+one loudly); an `ssh` leg is a `serverId`, an `s3` leg is the tenant's own
+`ObjectStoreConfig`. A caller can therefore never steer a generated command —
+or an audit row — toward a machine or credential it is not entitled to.
+
+**Placeholders: why they are never filled in.** Commands carry `${…tokens}` only:
+
+| Token | Means | Where the value comes from |
+|---|---|---|
+| `${RACKMAP_SSH_KEY}` | identity file for the server's stored key | the file on the machine you run on (`$HOME/.ssh/id_ed25519`); RackMap stores the *basename* it expects, and if the key is a passphrase-protected password credential the command uses `-i` + asks for it interactively — a password **never** appears in any command, response or audit row |
+| `${RACKMAP_SSH_PASSWORD}` | (never generated) | password auth over scp exists as `-o PreferredAuthentications=password` guidance, because no tool takes a password argument securely |
+| `${RACKMAP_TOKEN}` | the pull token for the `curl` block | this dialog's mint button; shown once |
+| `${AWS_ACCESS_KEY_ID}` / `${AWS_SECRET_ACCESS_KEY}` | aws-cli credentials | your own `aws configure`/profile — RackMap's bucket keys are never serialised into a command, and S3 commands address a **named profile or rclone remote** instead |
+| `${RACKMAP_RCLONE_REMOTE}` / `${RACKMAP_AWS_PROFILE}` | named endpoint on your side | your `rclone.conf` / `~/.aws/config`; the endpoint/bucket that the *name* must stand for is printed above the command, resolved from RackMap's config |
+
+**`--delete` policy.** The delete switch never emits a bare `--delete`: the plan
+ships a dry-run twin first (`-n` / `rclone -i`) with `--max-delete=200` on the
+executable twin, an amber warning band spells the rule out, and the switch is
+*only* available with a selective filter or explicit paths (the
+`hasSelectiveInclude` rule of the engine) — an unfiltered "mirror this root"
+delete is refused by design.
+
+**Filters are the same engine.** Chips/JSON applied in the file view are sent
+verbatim to `parseFilterSpec()`, so the command's behaviour and the listing's
+behaviour are the *same compiled predicate* — size/date filters on `rsync` even
+travel as `--files-from` built with `find` in the preamble when the native flags
+cannot express them. `scp` refuses filters instead of silently faking them; the
+refusal is shown verbatim, not hidden.
+
+**Requires and honesty.** Every command names the tools it needs on the machine
+that runs it, and when RackMap's own container lacks one (`rsync` is not in
+node:24-alpine) the plan says so in a callout: *"run this on your own machine,
+on the RackMap host, or on the peer."* Commands whose tool set is fully absent
+are never presented as if RackMap could execute them.
+
+**The pull token.** `POST /api/v1/files/roots/:ident/transfer-token` mints a
+`sk_…` credential through the existing API-keys seam: sha256-hashed at rest,
+role-capped at `viewer`, scoped no further than your own `file.download`,
+`FILES_TRANSFER_TOKEN_TTL_MIN` (default 15) minutes to live, at most 10 live
+per user. It is **short-lived and revocable, NOT single-use** — revoke early at
+Profile → API tokens (that is literally `DELETE /api/v1/api-keys/:id`). The raw
+value appears in exactly one response body; audit stores only its 10-char
+public prefix.
+
+### 14.1 HTTP surface of this wave
+
+| Route | Permission | Notes |
+|---|---|---|
+| `POST /api/v1/files/roots/:ident/transfer-commands` | file.command (+ file.download for downloads, file.write for uploads) | the plan: commands in run order, `refusals[]` verbatim, `requires[]`, preamble, placeholders, `deleteGuard`, `httpPull` |
+| `POST /api/v1/files/roots/:ident/transfer-token` | file.command + file.download | shown-once `sk_…` token; audited as `file.transfer_token` with prefix+expiry only |
+
+`file.command` audits the **redacted display text** of every command through
+the same sanitizer the response passed through — "what the operator saw" and
+"what the audit holds" are the same string (and neither can contain a secret
+from a stored credential; `${…}` placeholders survive because they are the
+command itself). Env vars for this wave are in
+[CONFIGURATION.md](CONFIGURATION.md): `FILES_TRANSFER_ENABLED`
+(tri-state over `FILES_ENABLED`), `FILES_TRANSFER_TOKEN_TTL_MIN`,
+`FILES_TRANSFER_MAX_PATHS`.

@@ -1,4 +1,5 @@
-import { apiFetch, ApiError } from "./api";
+import type { ErrorResponse } from "@inv/shared";
+import { ApiError, apiFetch } from "./api";
 import { getStoredTenant } from "./tenant-store";
 
 /**
@@ -486,4 +487,143 @@ export async function opsUpload(ident: string, dir: string, files: File[]): Prom
 /** Directory archive download URL (server streams compress on the fly). */
 export function browseDownloadArchivedUrl(ident: string, path: string, as: string): string {
   return `${R(ident, "/download")}?path=${encodeURIComponent(path)}&as=${encodeURIComponent(as)}`;
+
+/* ── T5-FM-TRANSFER: generated commands + pull token client ─────────────────
+ * Shapes mirror apps/api/src/services/file-transfer.service.ts by hand, like
+ * every other block in this file. Two rules that mirror API-side invariants:
+ *  - nothing endpoint-shaped (host/user/port/bucket/endpoint) is ever sent:
+ *    the API resolves legs from RackMap rows, and a stray key 400s;
+ *  - commands arrive in RUN ORDER (dry-run twins immediately before their
+ *    executable twin). `variant` labels them; never re-sort this array.
+ */
+
+export type TransferTool = "rsync" | "scp" | "tar-ssh" | "rclone" | "aws-s3";
+export type TransferDirection = "download" | "upload";
+
+/** The three peer shapes the route's discriminated union accepts — mirrors peerZ. */
+export type TransferPeerRequest =
+  | { kind: "ssh"; serverId: number; path: string }
+  | { kind: "local"; path: string }
+  | { kind: "s3"; prefix?: string };
+
+export interface TransferRequestBody {
+  direction: TransferDirection;
+  path?: string;
+  paths?: string[];
+  peer: TransferPeerRequest;
+  sourceMode?: "contents" | "directory";
+  tool?: "auto" | TransferTool;
+  /** Raw filter spec (same engine the file view uses — RESEARCH §8). */
+  filters?: unknown;
+  deleteExtra?: boolean;
+  maxDelete?: number;
+  checksum?: boolean;
+  compressWire?: boolean;
+  /** kB/s — rsync --bwlimit units; convert Mbps at the UI edge. */
+  bandwidthKbps?: number;
+  perms?: boolean;
+  times?: boolean;
+  owner?: boolean;
+  delayUpdates?: boolean;
+  ignoreExisting?: boolean;
+  hardLinks?: boolean;
+  filterStyle?: "auto" | "args" | "file" | "files-from";
+  dryRun?: boolean;
+}
+
+export interface TransferPlaceholder {
+  token: string;
+  why: string;
+  howToGet: string;
+}
+
+export interface TransferCommand {
+  tool: TransferTool;
+  command: string;
+  display: string;
+  argv: string[];
+  whereToRun: string;
+  notes: string[];
+  caveats: string[];
+  placeholders: TransferPlaceholder[];
+  requires: string[];
+  preamble: string[];
+  sourceMode?: "contents" | "directory";
+  destinationPreview: string;
+  /** Kept for completeness; the service FLATTENS twins into `commands[]`. */
+  checkFirst?: unknown;
+  ok: true;
+  relPath: string;
+  variant: "dry-run" | "execute";
+}
+
+export interface TransferPlan {
+  root: { id: number; slug: string; name: string; kind: RootKind; readOnly: boolean };
+  direction: TransferDirection;
+  sourceMode: "contents" | "directory";
+  resolved: { root: ResolvedEndpointInfo; peer: ResolvedEndpointInfo };
+  commands: TransferCommand[];
+  refusals: { relPath: string; tool: TransferTool; refusal: string }[];
+  requires: string[];
+  /** Machine-readable "RackMap cannot run this itself" — drives the callout. */
+  containerMissingTools: string[];
+  preamble: string[];
+  placeholders: TransferPlaceholder[];
+  caveats: string[];
+  destinationPreviews: string[];
+  deleteGuard: { requested: boolean; maxDelete: number | null; dryRunFirst: boolean } | null;
+  httpPull: { url: string; curl: string; expiresInSeconds: number } | null;
+  token: { ttlMinutes: number; scopeRole: "viewer"; shownOnce: true } | null;
+  limits: { maxPaths: number; tokenTtlMinutes: number; tokenMintCap: number };
+}
+
+export interface ResolvedEndpointInfo {
+  kind: "ssh" | "local" | "s3";
+  host?: string;
+  port?: number;
+  user?: string;
+  path: string;
+  bucket?: string;
+  region?: string | null;
+  endpoint?: string;
+  label: string;
+  keyBasename?: string | null;
+  passwordStored?: boolean;
+}
+
+export interface TransferTokenResponse {
+  rootSlug: string;
+  token: string;
+  tokenId: string;
+  start: string;
+  scopeRole: string;
+  expiresAt: string;
+  ttlMinutes: number;
+  /** "DELETE /api/v1/api-keys/<id>" — revoke early like any API token. */
+  revoke: string;
+}
+
+export function fetchTransferCommands(ident: string, body: TransferRequestBody): Promise<TransferPlan> {
+  return apiFetch<TransferPlan>(`/api/v1/files/roots/${encodeURIComponent(ident)}/transfer-commands`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function mintTransferToken(ident: string): Promise<TransferTokenResponse> {
+  return apiFetch<TransferTokenResponse>(`/api/v1/files/roots/${encodeURIComponent(ident)}/transfer-token`, { method: "POST" });
+}
+
+/**
+ * Upload through fm-ops's write endpoint (`POST /r/:ident/upload` with the raw
+ * multipart body — content-type must stay unset, hence raw fetch). The route
+ * is fm-ops's: until it merges, a 404 is translated into an honest, retryable
+ * message instead of a raw fetch error. Session cookies ride `credentials`.
+ */
+
+/** fm-ops archive download (browse ignores unknown params today, so the menu
+ * item is GATED on `dirArchive` until fm-ops merges — see transfer-dialog-core). */
+export function browseArchiveUrl(ident: string, dir: string): string {
+  const q = new URLSearchParams({ path: dir, as: "dir.tar.gz" });
+  return `/api/v1/files/r/${encodeURIComponent(ident)}/download?${q}`;
 }

@@ -136,7 +136,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     history; NFC path keys; ssh CAS cannot see an out-of-band edit between read
     and write (content re-verified at commit time still dedups it); S3 roots
     keep their own versioning, restore-refused. Version store contract:
-    [docs/files.md §10](docs/files.md).
+    [docs/files.md §12](docs/files.md).
 
 - **T5-FILES (3 of 6): previews that cannot script your origin, gallery view,
   and a read-only look at what a server has mounted.** (Slices are numbered by
@@ -370,6 +370,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     [docs/file-transfer-commands.md](docs/file-transfer-commands.md) states the
     limits honestly. The transfer UI (wave 5/6) is the thin consumer of these
     exports.
+
+- **T5 transfer UI over the wave-5 command engine: the Files dialog that hands
+  you the command instead of pretending it copied the bytes.** RackMap generates
+  the exact `rsync` / `scp` / tar-over-ssh / `rclone` / `aws s3` line for a
+  selection and **never runs it**, because proxying tens of gigabytes through the
+  API process would make RackMap both a bandwidth sink and a credential sink.
+  **No migration is required — this slice adds no tables.**
+  - **`POST /api/v1/files/roots/:ident/transfer-commands`** answers a
+    `TransferPlan`: commands in **run order** (every dry-run twin immediately
+    before its executable twin), `refusals[]` verbatim, `requires[]`, a copyable
+    preamble, `placeholders[]`, `deleteGuard`, `httpPull`. It is a thin consumer
+    of `lib/file-transfer-cmd.ts` — no command string is composed anywhere else,
+    and this slice added **no cases to the generator** (a `scp` + filters request
+    is refused by the engine and the refusal is rendered as-is).
+  - **Command truth is RackMap rows.** The request body has no host, port, user,
+    bucket, endpoint or credential field, and every object is `.strict()`; an
+    `ssh` leg is a `serverId`, an `s3` leg is the tenant's own
+    `ObjectStoreConfig`. A caller can steer neither a generated command nor an
+    audit row toward a machine or credential it is not entitled to. `${…}`
+    placeholders only — a password appears in no command, response or audit row.
+  - **One sanitizer for the audit trail**: `file.command` stores the *same*
+    redacted display text the operator saw. `${RACKMAP_TOKEN}` and friends are
+    placeholders **by contract**, so they survive redaction while anything
+    genuinely secret-shaped in a stored credential does not — an operator
+    copying a command out of the UI never gets `[redacted:…]` where the token
+    belongs, and never gets a real key either.
+  - **`--delete` cannot be careless**: dry-run twin first (`-n` / `rclone -i`),
+    `--max-delete=200` on the executable twin, an amber warning band, and the
+    switch only exists with a selective filter or explicit paths.
+  - **A pull credential for downloads, no new seam**: `POST …/transfer-token`
+    mints a shown-once `sk_…` key through the existing API-keys machinery —
+    sha256 at rest, role-capped at `viewer`, `FILES_TRANSFER_TOKEN_TTL_MIN`
+    (15 min), ≤10 live per user, revoked at Profile → API tokens. Honest wording
+    in UI and docs: **short-lived and revocable, NOT single-use.**
+  - The dialog mounts where operators already are: selection bar, breadcrumb
+    toolbar, lightbox fallback, and the editor's 413 screen (a generated command
+    dodges `FILES_TEXT_MAX_BYTES`). `file.command` gates the affordances the API
+    gates again. Uploads go through the existing VFS write path, caps included.
+  - 21 API + 15 web tests around the wire contract and the dialog's pure
+    decisions; writing the web tests caught a real bug — the DRY RUN badge's
+    detector only recognised rclone's `-i` when it was the **last** argv
+    element, so a real `rclone copy -i` would have shown as an executable
+    command. Off by default with `FILES_ENABLED`.
+    [docs/files.md §13](docs/files.md), [api.md](docs/api.md),
+    [file-transfer-commands.md §9](docs/file-transfer-commands.md).
 
 ## [1.4.0] — 2026-12-18
 

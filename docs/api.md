@@ -498,6 +498,27 @@ GET             /api/v1/files/r/:ident/download?path=&as=dir.tar.gz             
 # reasons. Archive caps: ARCHIVE_LIMIT (413) always carries `details.cap` ∈ archiveBytes|rawBytes|extractedBytes|ratio|
 # entries|dirs|depth|memberNameBytes|deadline.
 
+# Transfer UI (T5 wave 4, thin consumer of the command engine; FILES_TRANSFER_ENABLED, defaults to
+# FILES_ENABLED; 404 when off). RackMap GENERATES commands and never runs them. The body has NO
+# host/port/user/bucket/endpoint/credential field — every object .strict() — command truth is rows.
+POST            /api/v1/files/roots/:ident/transfer-commands
+                file.command (+ file.download for a download, + file.write for an upload). Body:
+                { direction, path | paths[≤FILES_TRANSFER_MAX_PATHS],
+                  peer:{kind:"ssh",serverId,path}|{kind:"local",path}|{kind:"s3",prefix},
+                  sourceMode?,tool?(auto|rsync|scp|tar-ssh|rclone|aws-s3),filters?,deleteExtra?,
+                  maxDelete?,checksum?,compressWire?,bandwidthKbps?,perms?,times?,owner?,
+                  delayUpdates?,ignoreExisting?,hardLinks?,filterStyle?(auto|args|file|files-from),
+                  dryRun? } → a TransferPlan: commands[] in RUN ORDER (every dry-run twin immediately
+                before its executable twin), refusals[] verbatim (command/argv stay empty), requires[],
+                containerMissingTools[], preamble[], placeholders[], deleteGuard{maxDelete,dryRunFirst},
+                httpPull{url,curl ${RACKMAP_TOKEN}}, token{ttlMinutes,scopeRole:"viewer"}. readOnly
+                root + upload → 400; disabled root → 403; invalid filters are a REFUSAL in the plan,
+                not a 400. Audited (file.command) with the REDACTED display text only.
+POST            /api/v1/files/roots/:ident/transfer-token   file.command + file.download. Shown-once sk_… token via the existing API-keys seam:
+                viewer-scoped, TTL FILES_TRANSFER_TOKEN_TTL_MIN, ≤10 live per user, revoke = existing
+                DELETE /api/v1/api-keys/:id. Audited (file.transfer_token) as public 10-char prefix +
+                expiry — the raw key exists in exactly one response body, never in an audit row.
+
 # License & checkout
 GET    /api/v1/license
 POST   /api/v1/license/{activate,deactivate}     (admin)
