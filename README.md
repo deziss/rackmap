@@ -124,17 +124,14 @@ Nothing is installed on the machines you manage. That makes it a good fit for:
 | **Self-hosted, AGPL-3.0** | Your inventory stays on your infrastructure. One `make up`, PostgreSQL 18 included. |
 ---
 
-## 🆕 Since 1.3.0
+## 🆕 Since 1.4.0
 
-RackMap 1.3.0 shipped GPU / AI-inference fleet mode, maintenance windows with escalation,
-public status pages, the OpenSSH user certificate authority, terminal session recording and
-a command deny-list. On `main`, awaiting the next release:
-
-- **Bulk / fleet actions** — multi-select hosts, run one existing operation over the selection, get one honest row back per host
-- **Compliance policies** — desired state over a closed check set, a fleet score that publishes its own coverage, evidence CSV
-- **Out-of-band management** — IPMI / Redfish: chassis power, sensors and the System Event Log on hosts whose OS is down
-- **Scheduled reports** — inventory, patch, SSL-expiry and access-review reports rendered to PDF/CSV on a cron and emailed
-- **DCIM-lite racks**, **webhooks in both directions**, **container inventory**, and **disk-full forecasts**
+RackMap 1.4.0 is the biggest release to date: bulk/fleet actions, compliance policies
+with evidence packs, IPMI/Redfish out-of-band management, scheduled PDF/CSV reports,
+DCIM-lite racks, webhooks in both directions, container inventory, disk-full forecasts,
+publish-to-NetBox, S3-compatible backup storage, subnet discovery + cloud inventory sync,
+OpenTelemetry trace export for runbooks, an MCP server for AI agents (`/api/v1/mcp`), and
+declarative inventory via `rackmap.yaml` (plan → apply → prune, secrets never in the file).
 
 Details in the [Changelog](CHANGELOG.md).
 
