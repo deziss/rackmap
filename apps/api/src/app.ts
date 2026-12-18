@@ -71,6 +71,9 @@ import { netboxRoutes } from "./modules/netbox/netbox.routes.js";
 import { objectStoreRoutes, objectStoreBackupRoutes } from "./modules/object-store/object-store.routes.js";
 
 import { otelRoutes } from "./modules/otel/otel.routes.js";
+// T4-MCP: the MCP endpoint, its admin book, and the public llms.txt pair.
+import { mcpRoutes, llmsRoutes } from "./modules/mcp/mcp.routes.js";
+import { mcpAdminRoutes } from "./modules/mcp/mcp-admin.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -158,6 +161,14 @@ export function createApp() {
   // Health (no auth)
   app.route("/health", healthRoutes);
 
+  // T4-MCP: /llms.txt and /llms-full.txt at the SITE ROOT, because that is the
+  // only path an LLM crawler asks for. Unauthenticated by design — the content
+  // is product documentation rendered from constants and the tool registry, and
+  // it deliberately says nothing about THIS deployment (no version, no host, no
+  // feature-flag state). Also mounted here rather than shipped as a static file
+  // in apps/web/public so the tool list cannot drift from the tools that exist.
+  app.route("/", llmsRoutes);
+
   // Unauthenticated: what the login screen needs before a session exists.
   app.route("/api/v1/public", publicRoutes);
   // Public status pages (T1-4): UNAUTHENTICATED, before apiKeyAuth, and their own
@@ -169,6 +180,13 @@ export function createApp() {
   // token in the path is the credential. Mounted before apiKeyAuth so a stray
   // Authorization header on a ping can never turn it into a 401.
   app.route("/api/v1/ping", heartbeatPingRoutes);
+  // T4-MCP: the Model Context Protocol endpoint. Mounted BEFORE `apiKeyAuth` on
+  // purpose — it authenticates itself against the MCP token book, and a request
+  // carrying an `sk_` API key must be refused by the MCP layer rather than
+  // silently authenticated as a browser-grade session by the general key
+  // middleware. It speaks JSON-RPC, not REST, and answers 404 when disabled.
+  app.route("/api/v1/mcp", mcpRoutes);
+
   // Inbound webhooks (T2-6): the third unauthenticated surface. Same rule as the
   // two above — mounted BEFORE apiKeyAuth, because the path token is the whole
   // credential and a sender that also sends its own `Authorization` header (very
@@ -271,6 +289,9 @@ export function createApp() {
 
   // T3-OTEL: exporter stats + (opt-in) dev-only span tail. Session + runbook:read.
   app.route("/api/v1/otel", otelRoutes);
+  // T4-MCP: admin book for MCP tokens + the settings view. Session + `mcp:read`
+  // /`mcp:manage` per route; the machine-facing half is mounted above.
+  app.route("/api/v1/mcp-admin", mcpAdminRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

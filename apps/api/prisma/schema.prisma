@@ -65,6 +65,8 @@ model User {
   // ── T2-4 compliance ──
   compliancePoliciesCreated CompliancePolicy[] @relation("CompliancePolicyCreator")
   compliancePoliciesUpdated CompliancePolicy[] @relation("CompliancePolicyUpdater")
+  // ── T4-MCP ──
+  mcpTokens              McpToken[]            @relation("McpTokenOwner")
 
   @@map("user")
 }
@@ -3002,4 +3004,46 @@ model CloudSyncResult {
   @@unique([runId, instanceId])
   @@index([runId, outcome])
   @@map("cloud_sync_result")
+}
+
+// ─── T4-MCP: Model Context Protocol server ──────────────────────────────────
+/// Bearer token an AI agent (or any MCP client) presents at
+/// `Authorization: Bearer mcp_...` on /api/v1/mcp.
+///
+/// Only the sha256 hash is stored — the raw token is returned exactly once, at
+/// creation, and cannot be recovered afterwards (same contract as `ApiKey`).
+/// A token is not an identity: it resolves to `userId`, so every tool call runs
+/// with that user's RBAC and lands in the audit log as them. The `scopes` list
+/// is a SUBSET filter on the tools that identity may see; it can never widen
+/// what the user's role already allows.
+model McpToken {
+  id        String    @id
+  name      String
+  /// sha256(raw token), hex. `@unique` makes authentication an indexed point lookup.
+  tokenHash String    @unique
+  /// Leading characters of the raw token, for display only ("mcp_a1b2").
+  start     String
+  userId    String
+  user      User      @relation("McpTokenOwner", fields: [userId], references: [id], onDelete: Cascade)
+  /// Which tool sets this token may use: "mcp:read" | "mcp:operate" | "mcp:runbook".
+  scopes    String[]
+  /// Role ceiling for this token. The effective role is the LOWER of this and
+  /// the owner's current role, so demoting a user demotes their tokens at once.
+  /// Null means "inherit the owner's role".
+  scopeRole String?
+  enabled   Boolean   @default(true)
+  expiresAt DateTime?
+  lastUsedAt DateTime?
+  /// Lifetime tool-call count. Bookkeeping for the admin, not a budget — the
+  /// per-window budget lives in the in-process limiter (middleware/rate-limit).
+  callCount  Int      @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  /// Revocation, not deletion: the row stays so audit rows keep pointing at a
+  /// token that can be named ("revoked on 3 June, `mcp_a1b2`").
+  revokedAt DateTime?
+
+  @@index([userId])
+  @@index([revokedAt])
+  @@map("mcp_token")
 }

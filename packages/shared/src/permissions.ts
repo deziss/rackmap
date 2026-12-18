@@ -272,6 +272,19 @@ export const statement = {
    *    that it CREATES servers, so it is still not a viewer/editor action.
    */
   cloudSync: ["read", "manage", "run"],
+  /**
+   * T4-MCP: the admin surface for the Model Context Protocol server — the MCP
+   * token book and the settings view at /api/v1/mcp. Admin-only: an MCP token
+   * is a machine credential that acts AS its owner, and managing who holds one
+   * is the same class of power as managing users' roles.
+   *
+   * NOTE what this family does NOT gate: executing tools. Once a token exists,
+   * every tool call is authorised by the OWNER's existing role permissions
+   * (server.read, runbook.execute, …) intersected with the token's own scopes.
+   * The MCP layer adds zero new authority, so no role needs an `mcp` statement
+   * to USE a token — only to create, list or revoke them.
+   */
+  mcp: ["read", "manage"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -431,6 +444,10 @@ export const admin = ac.newRole({
   // blocks in `statement`. Not granted to editor or viewer at all.
   discovery: ["read", "scan", "promote", "ignore"],
   cloudSync: ["read", "manage", "run"],
+  // T4-MCP: who may mint and revoke MCP tokens. Admin-only (see `statement.mcp`);
+  // editors/viewers need nothing here because tool execution rides on their
+  // NORMAL role permissions, not on an `mcp` statement.
+  mcp: ["read", "manage"],
 });
 
 export const roles = { admin, editor, viewer };
