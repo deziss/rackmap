@@ -1756,6 +1756,25 @@ FILES_PRUNE_CRON="15 4 * * *"
 # window is dropped before hashing. 0 = off, the default; a manual editor save
 # is never debounced. 0..86400 seconds
 FILES_VERSION_MIN_INTERVAL_SEC=0
+
+# --- Transfer UI (T5 wave 4). Generates rsync/scp/tar/rclone/aws commands and
+# the short pull token; RackMap never runs the commands itself. ---
+
+# Tri-state sub-switch like the editor: unset/"auto" follows FILES_ENABLED.
+# Off = the transfer routes 404 and the dialog stays closed; browsing is
+# unaffected.
+FILES_TRANSFER_ENABLED=auto
+
+# Lifetime of a minted pull token (the curl + ${RACKMAP_TOKEN} flow). It rides
+# the API-keys seam: hashed at rest, viewer-scoped, revocable at Profile →
+# API tokens. 1..1440 minutes — a transfer credential that outlives the
+# transfer is how standing secrets are born, hence the 24 h ceiling.
+FILES_TRANSFER_TOKEN_TTL_MIN=15
+
+# Paths per generated request (1..200). A 10 000-argument rsync line is not a
+# copy-pasteable command, it is an ARG_MAX incident; the dialog renders one
+# block per path, so this bounds the response too.
+FILES_TRANSFER_MAX_PATHS=200
 ```
 
 No variable here grants anything. Who browses (`file.read`), who fetches

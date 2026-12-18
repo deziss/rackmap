@@ -589,3 +589,30 @@ receiving side cannot re-apply…" honesty lives.
   mode is documented as an advanced escape hatch instead of being generated.
 * No progress reporting for tar, and no `--verify` flag for rsync (there isn't
   one): see §§6.2 and 5.6.
+
+## 9. Who consumes this (wave-4 status)
+
+`apps/api/src/services/file-transfer.service.ts` is the first and only consumer:
+it resolves an endpoint from RackMap rows (Server + credential metadata,
+ObjectStoreConfig — never from client input), builds `TransferCommandInput`,
+calls the exports above, and hands the result to
+`POST /api/v1/files/roots/:ident/transfer-commands` plus the Files dialog. The
+UI adds nothing to the grammar; if a case is missing, it is added HERE, with
+tests HERE, and the dialog renders whatever comes back (`refusals[]` included,
+verbatim).
+
+Two notes the UI depends on and cannot change:
+
+- **Audit redaction lives one level up.** The service exposes `auditSafeText()`,
+  which keeps this module's `${RACKMAP_*}` placeholders (they *are* the command)
+  and redacts everything else that is secret-shaped. One sanitizer, one source
+  of truth; audits and responses pass through the same function.
+- **HTTP pull is the seam for "download without a tool".** The dialog's curl
+  block uses `GET /r/:ident/download` with a minted `sk_…` token
+  (`POST /roots/:ident/transfer-token`, audited `file.transfer_token`,
+  viewer-scoped, short TTL, revocable via `DELETE /api/v1/api-keys/:id` —
+  explicitly short-lived + revocable, NOT one-use). It exists for every root
+  kind, s3 included: bytes stream through RackMap's own bucket credentials,
+  which never appear in a generated command by the rule above.
+
+See [files.md §12](files.md) for the operator-facing story.
