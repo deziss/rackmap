@@ -323,9 +323,15 @@ export async function updateServer(id: number, input: ServerUpdateInput, ctx: Au
       }
     }
 
+    // A human edited this row, so cloud sync no longer owns it: from now on the
+    // sync reports the instance as "skipped (manually edited)" instead of
+    // overwriting the hostname, IP or tags someone chose by hand. Cleared here
+    // and only here — the sync updates rows through its own path.
+    const handOffSync = existing.cloudSyncManaged ? { cloudSyncManaged: false } : {};
+
     const s = await tx.server.update({
       where: { id },
-      data: { ...data, ...(passwordEncWrite !== undefined ? { passwordEnc: passwordEncWrite } : {}), updatedByEmail: ctx.actorEmail ?? null },
+      data: { ...data, ...handOffSync, ...(passwordEncWrite !== undefined ? { passwordEnc: passwordEncWrite } : {}), updatedByEmail: ctx.actorEmail ?? null },
       select: serverSelect,
     });
 

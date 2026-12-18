@@ -30,6 +30,11 @@ by the API; the UI hides what you cannot do.
 | Reports (`report.read`): list, view run history, download artifacts | ✓ | ✓ | ✓ |
 | Reports: generate now (`report.run`) | ✓ | ✓ | — |
 | Reports: create/edit/delete recipients & schedules | ✓ | — | — |
+| Discovery (`discovery.read`): scan history, triage rows, ignore set | ✓ | — | — |
+| Discovery (`discovery.scan` / `.promote` / `.ignore`): start a scan, write inventory from it, suppress a host | ✓ | — | — |
+| Cloud sync (`cloudSync.read`): configs, runs, per-instance outcomes — `hasCredential` only, never the token | ✓ | — | — |
+| Cloud sync (`cloudSync.run`): test a connection, sync now | ✓ | — | — |
+| Cloud sync (`cloudSync.manage`): create/edit/delete a config and its provider credential | ✓ | — | — |
 | Out-of-band (`bmc.read`): chassis status, sensors, SEL | ✓ | ✓ | ✓ |
 | Out-of-band (`bmc.control`): power on, and off/cycle/reset **with another admin's approval** | ✓ | ✓ | — |
 | Out-of-band (`bmc.manage`): attach/detach BMC, credential book | ✓ | — | — |
@@ -92,3 +97,12 @@ gid 0 makes root-equivalent on that host).
 
 Viewers and editors submit access requests for the SSH terminal and password reveal; admins approve or reject with an
 expiry window. Several features also need a Pro license — see [Licensing tiers](./licensing.md#-licensing-tiers-licencia).
+
+**Two T3 families are admin-only end to end, and deliberately not split further.** Subnet discovery
+(`discovery.*`) sends real packets at the customer's network and promotes rows into shared inventory; cloud sync
+(`cloudSync.*`) holds a live read credential for somebody's cloud account. "Editor can scan but not promote" sounds
+sensible and ends with an editor generating firewall alerts and half-owned inventory nobody claims, so the module does
+not offer that narrower shape — an install that wants it should add it deliberately. Neither family is licence-gated:
+the `hardware_discovery` licence flag gates the SSH hardware probe (a host you already hold credentials for), and
+paywalling "find my 400 hosts" would be the adoption wall these features exist to remove. The guardrails that matter —
+allowlist, size ceiling, metadata refusal, rate limits — apply on every tier.

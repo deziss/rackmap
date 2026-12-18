@@ -88,6 +88,61 @@ demands is the [API overview](./api.md); the honest limitations are in
 
 ---
 
+## 🛰️ Fleet onboarding — discovery and cloud sync (T3)
+
+Getting 400 hosts into inventory one text box at a time is the reason a console like
+this never gets adopted, so there are two ways in. Both produce **metadata only**: an
+open TCP port and a listed cloud instance are not evidence that a login works, so
+**nothing here ever creates a server with a credential attached.**
+
+**Active subnet discovery** (`/discovery`) does a TCP connect scan of one CIDR range
+with a plain Node `net` socket — no nmap, no setuid helper, no new dependency. What
+it will not do is configurable at all, on purpose:
+
+- Cloud metadata and link-local addresses (`169.254.169.254`, `fd00:ec2::254`,
+  embedded-IPv4 forms, `fe80::/10`, multicast, 240/4) are refused **even when an
+  allowlist names them**, and a range that merely *overlaps* refused space is refused
+  whole. Reachable addresses are re-checked per probe, not once at admission.
+- Defaults are the conservative end: disabled until switched on, private ranges only
+  until an allowlist says otherwise, ≤1024 addresses, 100 probes/s, 2 s connect
+  timeout, one live scan per range, 6 starts/min/user.
+- Results are triaged, not auto-imported. A row that matches an inventory address is
+  shown as *already known* at decision time; promotion creates a server with no
+  password; ignoring is a durable per-`(address, port)` suppression applied when the
+  result row is **written**, so it holds against every future scan too.
+
+This is an **active** scan: a firewall, IDS or security group on the path will see it
+and may alarm. That sentence is on the page, above the button. See
+[CONFIGURATION.md](CONFIGURATION.md#fleet-onboarding--subnet-discovery-and-cloud-sync-t3).
+
+**Cloud inventory sync** (`/cloud-sync`) reads an instance list from Hetzner,
+DigitalOcean, OVH (labelled *full*: exercised end-to-end in CI against a stand-in
+speaking their wire format) and AWS + GCP (labelled *beta*: signing verified against
+published canonical-request vectors, no live-account round-trip in CI). All five go
+through the same policy-checked outbound transport as everything else — https only
+with no env opt-out, vendor-host allowlist, and provider APIs that cannot be steered
+into the LAN or the metadata service even by `endpointOverride`.
+
+- Identity is the **provider's own instance id**, never IP or hostname: a stopped
+  instance returns with a new address and operators rename hosts. Running twice is
+  therefore correct, which is the difference between a sync and a duplication engine.
+- Sync never wins an argument with a human. The first hand edit through the normal
+  server route clears `cloudSyncManaged`, and that instance is reported
+  `skipped_manually_edited` on that run and every later one.
+- A disappeared instance is counted `absent` and **left alone**. An outage, a revoked
+  read scope, a wrong region list and a terminated instance all look the same from
+  here; only one of the four would justify deleting inventory, and RackMap cannot
+  tell them apart — so it never guesses.
+- The provider token is sealed like every other secret, returned by no endpoint
+  (`hasCredential` only) and written to no audit row; audits record `keyCount`.
+
+`cloudSync.manage` (holds a token) and `cloudSync.run` (refresh inventory) are
+separate permissions, admin-only, both halves. Periodic sync is not wired into the
+scheduler in this build — trigger it from the UI, or from cron via
+`POST /api/v1/cloud-sync/configs/:id/sync`.
+
+---
+
 ## 📡 Agentless Metrics
 
 Nothing is installed on monitored servers. Each poll:

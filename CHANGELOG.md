@@ -45,6 +45,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     audited and rate-limited) for editors too, `manage` (target CRUD, sealed
     tokens) admin-only, `sync` (start/cancel runs) admin-only and separately
     delegable. Viewers get nothing: a target list names internal CMDB hosts.
+
+- **T3: Fleet onboarding at scale — active subnet discovery and cloud inventory sync.**
+  Two ways to get hundreds of hosts into inventory, and one rule shared by both: they produce
+  **metadata only**, so nothing here ever creates a server with a credential attached — an open
+  TCP port and a listed instance are not evidence a login works.
+  - **`DiscoveryScan` / `DiscoveryResult` / `DiscoveryIgnored` + `CloudSyncConfig` / `CloudSyncRun`
+    / `CloudSyncResult`**, and two nullable columns on `Server` (`cloudProviderKey`, the
+    provider's own instance id, and `cloudSyncManaged`); migration
+    `20261218000000_t3_discovery_and_cloud_sync`. The key lives in its OWN column rather than the
+    remark because a machine-written identity must never share a column a human edits.
+  - **Discovery** (`/api/v1/discovery`, `/discovery`): a TCP connect scan with plain Node `net`
+    — no nmap, no setuid helper, no new dependency. `lib/cidr.ts` parses v4/v6 prefixes,
+    normalises host bits and enumerates addresses (skipping network/broadcast and the v6
+    subnet-router); `probeAddress` never rejects, keeps a banner only if it starts `SSH-`, and
+    stops reading on a non-SSH first byte. Three brakes before a packet leaves: an allowlist
+    posture (empty ⇒ private-only; non-empty ⇒ ONLY the listed ranges), a size ceiling with an
+    error naming the largest range that fits, and per-address refusals that cannot be configured
+    away.
+  - **What discovery cannot be talked into.** Cloud metadata and link-local space
+    (`169.254.169.254`, `fd00:ec2::254`, `::ffff:169.254.169.254`, `0.0.0.0/8`, `fe80::/10`,
+    multicast, 240/4) is refused **even when explicitly allowlisted**, a range that merely
+    OVERLAPS refused space is refused whole, and every reachable address is re-checked at probe
+    time — so a mid-scan DNS or route change cannot widen it. Defaults are the conservative end
+    and are loud about it: disabled until switched on, ≤1024 addresses, 100 probes/s, one live
+    scan per range, 6 starts/min/user. Reachable-only responses, reverse DNS off by default.
+    The UI says in front of the button that this is an ACTIVE scan a firewall or IDS will see.
+  - **Triage, not auto-import.** Results carry `knownServerId`/`knownServerHostname` so a host
+    somebody added months ago is visible at decision time instead of surfacing later as a
+    duplicate. Promotion creates a server (username `root`, `passwordEnc: null`, audited
+    `hasPassword: false`) and links rather than duplicating; a per-result `created`/`skipped`
+    answer means one stale row never fails a batch of 40. `ignored` is keyed per
+    (`address`, `port`) and applied when a result row is WRITTEN, which is what makes it survive
+    into future scans instead of being a filter on one page.
+  - **Cloud sync** (`/api/v1/cloud-sync`, `/cloud-sync`): five adapters behind a two-method
+    interface (`testConnection`, `listInstances`), each responsible for its own paging with a
+    hard page cap. All HTTP goes through `lib/outbound-http.ts` under a new `cloud` rule — https
+    with no env opt-out, vendor-host allowlist plus `CLOUD_SYNC_ALLOWLIST`, capped body, no
+    redirects, DNS answer pinned. Provider SDKs were rejected deliberately: they would open
+    their own sockets and skip the module that refuses the metadata address a stolen-then-useless
+    cloud credential is after, so SigV4, OVH's `$1$` SHA1 and GCP's RS256 JWT-bearer are
+    hand-rolled in `services/cloud/signing.ts` (~280 lines) against published vectors.
+  - **Honest maturity labels**, because an un-exercised adapter that looks identical to a tested
+    one is how an operator wastes an afternoon: `hetzner` / `digitalocean` / `ovh` are **full**
+    (paging, token auth and error mapping driven end-to-end in CI over real TLS through the
+    production `cloud` rule against a loopback stand-in speaking their wire format); `aws` / `gcp`
+    are **beta** (canonical request and string-to-sign verified byte-for-byte against the AWS
+    walkthrough, key chain re-derived independently, JWT verified against its own public key — but
+    no live-account round-trip in CI).
+  - **Sync never wins an argument with a human, and never deletes.** Identity is the provider's
+    own instance id, never IP or hostname (a stopped instance returns with a new address, and
+    operators rename hosts), so running twice is correct. Any human PATCH through `updateServer`
+    clears `cloudSyncManaged` — one line — and from then on the instance is reported
+    `skipped_manually_edited` on that run and every later one. An instance the provider stopped
+    listing increments `absent` and its row is left completely alone: an outage, a revoked read
+    scope, a wrong region list and a terminated instance are indistinguishable from here, and only
+    one of those four justifies deleting inventory.
+  - **Secrets.** Provider credentials seal with `encryptSecret` (the webhook/alert-channel
+    convention), are returned by no endpoint — `toConfigDto` maps the blob to `hasCredential`, so
+    a route cannot forget to redact — and appear in no audit row; audits record `keyCount` plus
+    only key names that don't suggest a secret. A test scans the whole audit table for a submitted
+    token after every route has been exercised with it live.
+  - **`/api/v1/discovery` (discovery:read/scan/promote/ignore) and `/api/v1/cloud-sync`
+    (cloudSync:read/manage/run)**. Both families are admin-only and deliberately not split
+    further; neither is licence-gated (the `hardware_discovery` flag gates the SSH hardware probe,
+    which asks a host you already hold credentials for what it is). `cloudSync.manage` (the half
+    that holds a token) is separate from `cloudSync.run` so a duty role can refresh inventory
+    without the power to retarget a credential.
+  - **Env**: `DISCOVERY_ENABLED` (false), `DISCOVERY_ALLOWED_CIDRS`, `DISCOVERY_MAX_SCAN_ADDRESSES`
+    (1024), `DISCOVERY_PROBE_TIMEOUT_MS` (2000), `DISCOVERY_MAX_CONCURRENCY` (64),
+    `DISCOVERY_MAX_PROBES_PER_SECOND` (100), `DISCOVERY_SCAN_TIMEOUT_MS` (900000),
+    `DISCOVERY_BANNER_MAX_BYTES` (4096), `DISCOVERY_REVERSE_DNS` (false);
+    `CLOUD_SYNC_TIMEOUT_MS` (10000), `CLOUD_SYNC_MAX_RESPONSE_BYTES` (8 MiB),
+    `CLOUD_SYNC_ALLOWLIST`. Documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+  - **Real bugs the new tests found, each fixed with the test that caught it**: `words.map(i =>
+    words[i].toString(16))` rendered EVERY normalised IPv6 address as `0::0` (a v6 scan would have
+    collapsed all targets onto one address); `uriEncode`'s `encodeSlash` was inverted, so `/` was
+    never encoded in SigV4 query values while the canonical URI needs per-segment encoding;
+    `x-amz-content-sha256` was attached to requests but left out of `SignedHeaders`, so an
+    on-path attacker could rewrite it; EC2 XML walked `<item>` non-greedily and silently dropped every field AWS puts after
+    `tagSet`; a scan whose ports excluded 22 was impossible because the derived banner-port default
+    failed its own validation; and a size-ceiling error advised `/32` instead of the largest range
+    that fits.
+  - **Deliberately not included**: no scheduler wiring for periodic cloud sync (trigger from the
+    UI or from cron; `trigger: "scheduled"` exists in the service), no XML dependency for EC2 (a
+    scoped element walk instead — a mis-parse there can only ever mean a bigger `absent` count,
+    never an overwrite), no ARP/ICMP or service fingerprinting, and AWS SigV4 is not shared with
+    object storage (`TODO(orchestrator)`: lift one copy into `lib/` if a second consumer appears).
 - **T2-5: Scheduled reports.** Inventory, patch-compliance, SSL-expiry and access-review
   reports rendered to PDF/CSV on a cron and emailed — from data the install already has, with
   the same queries the UI screens use, so a report and the screen cannot disagree.

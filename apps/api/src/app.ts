@@ -59,6 +59,8 @@ import { publicStatusRoutes } from "./modules/public/public-status.routes.js";
 import { rackRoutes } from "./modules/racks/rack.routes.js";
 import { webhookIngestRoutes } from "./modules/webhooks/ingest.routes.js";
 import { webhookRoutes } from "./modules/webhooks/webhook.routes.js";
+import { discoveryRoutes } from "./modules/discovery/discovery.routes.js";
+import { cloudSyncRoutes } from "./modules/cloud-sync/cloud-sync.routes.js";
 import { forecastRoutes } from "./modules/forecasts/forecast.routes.js";
 import { reportRoutes } from "./modules/reports/report.routes.js";
 import { bulkRoutes } from "./modules/bulk/bulk.routes.js";
@@ -258,6 +260,12 @@ export function createApp() {
   app.route("/api/v1/netbox", netboxRoutes);
   // T2-4 compliance policies: desired state, fleet score, evidence pack.
   app.route("/api/v1/compliance", complianceRoutes);
+  // T3-C subnet discovery: active range scans and the promote/ignore triage on
+  // top of them. Admin-only family; see the module header for why.
+  app.route("/api/v1/discovery", discoveryRoutes);
+  // T3-C cloud inventory sync: provider configs, connection test, sync runs.
+  // `manage` (holds a token) is deliberately separate from `run`.
+  app.route("/api/v1/cloud-sync", cloudSyncRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

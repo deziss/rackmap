@@ -50,6 +50,23 @@ import { env } from "../env.js";
  */
 export type OutboundMethod = "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH";
 
+/**
+ * `cloud` is the T3-C cloud inventory sync rule: HTTPS GETs against the public
+ * management APIs of Hetzner / DigitalOcean / OVH / AWS / GCP. It is allowlist
+ * based like `bmc` (the hosts are a fixed, known set, not "anything public"),
+ * but the list ships pre-populated with the vendors' real API hosts — the
+ * feature would be useless if every operator had to re-derive them. Private
+ * space and metadata space are refused with no switch, because a cloud API
+ * token that can be redirected into the LAN is how a read-only sync becomes a
+ * lateral-movement tool. `CLOUD_SYNC_ALLOWLIST` adds hosts (operator-run
+ * endpoints, tests); it never removes from the default set except by making a
+ * host unnecessary.
+ *
+ * `discovery` is NOT in this union: active scanning is raw TCP, not HTTP, so it
+      * cannot ride `requestChecked`. It shares this file's address classification and
+ * gets `checkDiscoveryAddressAllowed()` instead, which is the same policy
+ * decision in the shape a socket probe can consume.
+ */
 export type OutboundRule =
   | "slack"
   | "teams"
@@ -60,8 +77,10 @@ export type OutboundRule =
   | "metrics"
   | "bmc"
   | "netbox"
-  | "objectstore";
-port interface ResolvedAddress {
+  | "objectstore"
+  | "cloud";
+
+export interface ResolvedAddress {
   address: string;
   family: 4 | 6;
 }
@@ -317,12 +336,59 @@ function getObjectStorePolicy(): OutboundPolicy {
       .filter(Boolean),
   };
   return objectStorePolicy;
+}
+
+/**
+ * The hosts the `cloud` rule talks to without further configuration: the real
+ * public management APIs of the five providers the sync feature knows about.
+ * `*.googleapis.com` and `*.amazonaws.com` are broad by necessity — GCP compute
+ * and EC2 endpoints are per-region hostnames — but both refuse to resolve into
+ * private space and TLS still verifies the certificate for the name. OVH's API
+ * is served from several regional hosts (eu.api.ovh.com, ca.api.ovh.com,
+ * us.api.ovh.com, and the legacy api.ovh.com), hence the two suffixes.
+ */
+const CLOUD_PROVIDER_HOSTS = [
+  "api.hetzner.cloud",
+  "api.digitalocean.com",
+  "*.ovh.com",
+  "*.ovh.net",
+  "*.amazonaws.com",
+  "*.googleapis.com",
+  "accounts.google.com", // service-account OAuth2 token endpoint (GCP)
+];
+
+let cloudPolicy: OutboundPolicy | null = null;
+
+/**
+ * The cloud-sync policy: the vendor hosts above plus anything the operator adds
+ * via CLOUD_SYNC_ALLOWLIST; https only; private space refused with no env
+ * switch. A cloud token is a long-lived read credential to somebody's billing
+ * account — the last thing it should be able to do is be steered (by DNS, by a
+ * rogue allowlist entry, by a hostile mirror) into the LAN. Tests inject a
+ * policy with a fake `lookup` and `allowPrivate: true` to reach a loopback
+ * stand-in, same seam as the BMC tests.
+ */
+function getCloudPolicy(): OutboundPolicy {
+  cloudPolicy ??= {
+    allowPrivate: false,
+    allowHttp: false,
+    allowlist: [...CLOUD_PROVIDER_HOSTS, ...env.CLOUD_SYNC_ALLOWLIST.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean)],
+  };
+  return cloudPolicy;
+}
+
+/** Test-only: forget the memoised cloud policy so an env change takes effect. */
+export function resetCloudPolicyCacheForTests(): void {
+  cloudPolicy = null;
+}
+
 export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolicy {
   if (policyOverride) return policyOverride;
   if (rule === "bmc") return getBmcPolicy();
   if (rule === "netbox") return getNetBoxPolicy();
-  if (rule === "objectstore") return getObjectStorePolicy();f (rule === "metrics") {
-    metricsPolicy ??= {
+  if (rule === "objectstore") return getObjectStorePolicy();
+  if (rule === "cloud") return getCloudPolicy();
+  if (rule === "metrics") {    metricsPolicy ??= {
       allowPrivate: env.INFERENCE_OUTBOUND_ALLOW_PRIVATE,
       allowHttp: env.INFERENCE_OUTBOUND_ALLOW_HTTP,
       allowlist: env.INFERENCE_OUTBOUND_ALLOWLIST.split(",")
@@ -349,9 +415,14 @@ export function resetBmcPolicyCacheForTests(): void {
 /** Test-only: forget the memoised NetBox policy so an env change takes effect. */
 export function resetNetBoxPolicyCacheForTests(): void {
   netboxPolicy = null;
+}
+
 /** Test-only: forget the memoised object-store policy so an env change takes effect. */
 export function resetObjectStorePolicyCacheForTests(): void {
-  objectStorePolicy = null;/** Test-only: replace the process-wide policy (null restores the env policy). */
+  objectStorePolicy = null;
+}
+
+/** Test-only: replace the process-wide policy (null restores the env policy). */
 export function setOutboundPolicyForTests(policy: OutboundPolicy | null): void {
   policyOverride = policy;
 }
@@ -397,9 +468,12 @@ function envPrefixFor(rule: OutboundRule): string {
   // so the netbox lane throws its own message in checkOutboundUrl before this is
   // ever reached for a non-allowlisted address.
   if (rule === "netbox") return "NETBOX";
+  if (rule === "objectstore") return "OBJECTSTORE";
+  if (rule === "cloud") return "CLOUD_SYNC";
   return "ALERT";
-  return rule === "metrics" ? "INFERENCE" : rule === "bmc" ? "BMC" : rule === "objectstore" ? "OBJECTSTORE" : "ALERT";function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {
-  const cls = classifyAddress(address);
+}
+
+function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {  const cls = classifyAddress(address);
   if (cls === "blocked") {
     throw new OutboundBlockedError("Destination address is link-local, metadata, multicast or reserved and is always refused");
   }
@@ -514,6 +588,29 @@ export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: Out
       }
       if (!https && !policy.allowHttp) {
         throw new OutboundBlockedError("NetBox URLs must use https; the API token would travel in plaintext. Set NETBOX_ALLOW_HTTP=true only for an isolated lab instance.");
+      }
+      break;
+    }
+
+    case "cloud": {
+      // Provider APIs are https, and the hosts are a known set (built-in
+      // vendor hosts + CLOUD_SYNC_ALLOWLIST). An IP literal is only accepted
+      // when explicitly allowlisted (tests, operator endpoints): a cloud API
+      // is a DNS name, and being handed an IP is itself the anomaly worth
+      // refusing. Private/metadata addresses are refused by the address check
+      // below with no override — policy.allowPrivate is false and cannot be
+      // raised, so the `hostIsAllowlisted` exemption in assertAddressAllowed
+      // is the ONLY way a loopback answer passes, and that is the test seam.
+      if (!https) {
+        throw new OutboundBlockedError("Cloud provider APIs must use https; a provider token must never travel in plaintext");
+      }
+      {
+        const covered = allowlisted || (net.isIP(host) && addressAllowlisted(host, policy));
+        if (!covered) {
+          throw new OutboundBlockedError(
+            "This host is not a known cloud provider API endpoint (add it to CLOUD_SYNC_ALLOWLIST if it is an operator-run endpoint)",
+          );
+        }
       }
       break;
     }
@@ -693,14 +790,19 @@ async function requestChecked(
   const asBuffer = opts.responseMode === "buffer";
   const strict = asBuffer && opts.strictMaxBytes === true;
 
-  // TLS verification. Verified unless the policy explicitly turns it off, and
-  // only ever for the `bmc` and `netbox` rules: no other purpose can opt out
-  // even with an injected policy, so relaxing their TLS cannot leak into alert
-  // delivery — and it categorically cannot leak into object storage, whose
-  // SigV4 Authorization header is worth more than a Redfish login.
-  const insecureAllowed = (opts.rule === "bmc" || opts.rule === "netbox") && policy.tlsVerify === false;
-f (insecureAllowed) {
-    // Loud, and once per process: this is a real downgrade, not a tuning knob.
+  // TLS verification. Verified unless the policy explicitly turns it off.
+  //
+  // `bmc` may turn it off from the env (BMC_TLS_INSECURE_DEFAULT), and
+  // `netbox` from NETBOX_TLS_INSECURE — both ship throwaway certificates and
+  // an operator opts in explicitly. `cloud` may be unverified ONLY from a
+  // policy object the caller hands in (today: tests standing in for a
+  // unified-control-plane endpoint behind an internal CA); getCloudPolicy()
+  // never sets tlsVerify, so no env var can cause it. Object storage may never
+  // relax it at all: its SigV4 Authorization header is worth more than a
+  // Redfish login.
+  const insecureAllowed =
+    (opts.rule === "bmc" || opts.rule === "netbox" || opts.rule === "cloud") && policy.tlsVerify === false;
+  if (insecureAllowed) {    // Loud, and once per process: this is a real downgrade, not a tuning knob.
     warnInsecureTlsOnce();
   }
 
@@ -873,4 +975,285 @@ export async function objectRequest(
     rawHeaders: true,
     ...(opts.binary ? { responseMode: "buffer" as const, strictMaxBytes: true } : {}),
   });
+}
+
+// ─── T3-C: active subnet discovery (TCP, not HTTP) ───────────────────────────
+
+/**
+ * Active scanning is the one feature in RackMap that sends unsolicited packets
+ * to addresses nobody typed into a server row, so it gets its own decision
+ * function — and it deliberately lives HERE, next to the classification tables
+ * it depends on, rather than in the scan engine, because the worst bug
+ * available to this product is a scan pointed at a cloud metadata address or
+ * somebody else's internet range. `checkBmcAddressAllowed` is the precedent for
+ * this shape: same policy, function callable from a non-HTTP lane.
+ *
+ * ── The rules, in order ──────────────────────────────────────────────────────
+ *  1. `classifyAddress()` FIRST, unchanged: link-local / metadata
+ *     (169.254.169.254, fd00:ec2::254), "this network", multicast and reserved
+ *     space are refused even when explicitly entered in DISCOVERY_ALLOWED_CIDRS.
+ *     There is no `allowBlocked` flag and no way to add one — a scan range that
+ *     covers metadata space must fail, not warn. That is why an operator who
+ *     types 169.254.0.0/16 gets a refusal naming the range class, and why the
+ *     whole /16 cannot be smuggled in as 169.254.169.0/24 either: the address
+ *     of every probe is individually classified.
+ *  2. Then the operator allowlist, `DISCOVERY_ALLOWED_CIDRS`:
+ *       - empty (default)  -> private RFC1918 / loopback-ish / CGNAT / ULA only.
+ *                            "public" addresses (i.e. somebody else's network)
+ *                            are refused. That asymmetry is the point: with no
+ *                            configuration RackMap can map the network IT IS
+ *                            PLUGGED INTO, and nothing on the internet.
+ *       - non-empty        -> the address must fall inside one of the listed
+ *                            CIDRs (which may include public space the operator
+ *                            has explicitly declared theirs).
+ *     Malformed allowlist entries allow nothing, as everywhere else in this file.
+ *
+ * A refusal is `OutboundBlockedError`, whose message names the env var that
+ * would change the answer; the scan engine turns it into a per-scan error, not
+ * a crash, and the `discovery.target_blocked` audit row keeps the range.
+ */
+export interface DiscoveryPolicy {
+  /** Parsed DISCOVERY_ALLOWED_CIDRS. Empty array = "private space only". */
+  allowRanges: CidrAllowRange[];
+}
+
+export interface CidrAllowRange {
+  raw: string;
+  /** Parsed CIDR; null = malformed entry, which allows nothing. */
+  cidr: { network: string; prefix: number; family: 4 | 6 } | null;
+}
+
+let discoveryPolicy: DiscoveryPolicy | null = null;
+
+/** Parse DISCOVERY_ALLOWED_CIDRS once. Malformed entries are kept and never match. */
+export function getDiscoveryPolicy(): DiscoveryPolicy {
+  discoveryPolicy ??= {
+    allowRanges: env.DISCOVERY_ALLOWED_CIDRS.split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((raw) => ({ raw, cidr: parseCidrEntry(raw) })),
+  };
+  return discoveryPolicy;
+}
+
+/** Test-only: forget the memoised discovery policy so an env change takes effect. */
+export function resetDiscoveryPolicyCacheForTests(): void {
+  discoveryPolicy = null;
+}
+
+/**
+ * Minimal CIDR parse for allowlist entries (`10.0.0.0/24`, `fd00::/64`).
+ * Deliberately not shared with lib/cidr.ts: the allowlist must stay permissive
+ * about host bits (an operator writing 10.0.5.7/24 means the /24) and must not
+ * throw, because a bad entry is a misconfiguration to be diagnosed, not a crash
+ * at boot. lib/cidr.ts is the scanner's parser and is strict.
+ */
+function parseCidrEntry(raw: string): CidrAllowRange["cidr"] {
+  const slash = raw.lastIndexOf("/");
+  if (slash <= 0) return null;
+  const host = raw.slice(0, slash);
+  const prefixText = raw.slice(slash + 1);
+  if (!/^\d{1,3}$/.test(prefixText)) return null;
+  const prefix = Number(prefixText);
+  const family = net.isIPv4(host) ? 4 : net.isIPv6(host) && !host.includes("%") && !host.includes(".") ? 6 : 0;
+  if (!family) return null;
+  const bits = family === 4 ? 32 : 128 as number;
+  if (prefix > bits) return null;
+  // Normalise so containment maths works: mask off host bits.
+  const bytes = family === 4 ? ipv4Bytes(host) : ipv6Bytes(host);
+  if (!bytes) return null;
+  const totalBits = family === 4 ? 32 : 128;
+  for (let i = prefix; i < totalBits; i += 1) setBit(bytes, i, 0);
+  return { network: family === 4 ? bytesToIpv4(bytes) : bytesToIpv6(bytes), prefix, family: family as 4 | 6 };
+}
+
+/** Read a bit (0-based, MSB-first across the whole array). */
+function getBit(bytes: number[], index: number): number {
+  return ((bytes[Math.floor(index / 8)] ?? 0) >> (7 - (index % 8))) & 1;
+}
+
+function setBit(bytes: number[], index: number, value: number): void {
+  const i = Math.floor(index / 8);
+  const mask = 1 << (7 - (index % 8));
+  const current = bytes[i] ?? 0;
+  bytes[i] = value ? current | mask : current & ~mask;
+}
+
+function ipv4Bytes(address: string): number[] | null {
+  const parts = address.split(".");
+  if (parts.length !== 4) return null;
+  const bytes: number[] = [];
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return null;
+    const n = Number(p);
+    if (n > 255) return null;
+    bytes.push(n);
+  }
+  return bytes;
+}
+
+function bytesToIpv4(bytes: number[]): string {
+  return bytes.join(".");
+}
+
+function bytesToIpv6(bytes: number[]): string {
+  const words: number[] = [];
+  for (let i = 0; i < 8; i += 1) words.push(((bytes[i * 2] ?? 0) << 8) | (bytes[i * 2 + 1] ?? 0));
+  // Fold the longest zero run, so `fd00::/64` and `fd00:0:0:0:0:0:0:0/64` agree.
+  let bestStart = -1;
+  let bestLen = 0;
+  let runStart = -1;
+  for (let i = 0; i <= 8; i += 1) {
+    if (i < 8 && words[i] === 0) {
+      if (runStart < 0) runStart = i;
+      continue;
+    }
+    const len = i - runStart;
+    if (runStart >= 0 && len >= 2 && len > bestLen) {
+      bestStart = runStart;
+      bestLen = len;
+    }
+    runStart = -1;
+  }
+  // `map` passes the ELEMENT, not the index — formatting `words[i]` here with the
+  // element as `i` renders every address as "0::0".
+  const text = (word: number) => word.toString(16);
+  if (bestStart < 0) return words.map(text).join(":");
+  return `${words.slice(0, bestStart).map(text).join(":")}::${words.slice(bestStart + bestLen).map(text).join(":")}`;
+}
+
+function addressBytes(address: string, family: 4 | 6): number[] | null {
+  return family === 4 ? ipv4Bytes(address) : ipv6Bytes(address);
+}
+
+export interface DiscoveryAddressDecision {
+  address: string;
+  allowed: boolean;
+  /** Why a refusal happened, safe to store/show. Null when allowed. */
+  reason: string | null;
+}
+
+/**
+ * Decide whether ONE address may be actively probed. `port` is only used to
+ * phrase the refusal. Never throws for a policy answer — the scan engine calls
+ * this per address and needs a value, not a try/catch.
+ */
+export function checkDiscoveryAddressAllowed(
+  address: string,
+  policy: DiscoveryPolicy = getDiscoveryPolicy(),
+): DiscoveryAddressDecision {
+  const host = normalizeHost(address);
+  const family: 4 | 6 | 0 = net.isIPv4(host) ? 4 : net.isIPv6(host) ? 6 : 0;
+  if (!family) {
+    return { address: host, allowed: false, reason: "not an IP address; a scan target must be a literal address inside a scan range" };
+  }
+  // Rule 1 — no configuration, and no allowlist entry, can open metadata space.
+  if (classifyAddress(host) === "blocked") {
+    return { address: host, allowed: false, reason: "link-local, cloud metadata, multicast or reserved space is never scanned" };
+  }
+  const cls = classifyAddress(host);
+
+  // Rule 2 — the operator allowlist, if any.
+  if (policy.allowRanges.length > 0) {
+    const bytes = addressBytes(host, family as 4 | 6);
+    if (!bytes) return { address: host, allowed: false, reason: "address could not be parsed" };
+    for (const range of policy.allowRanges) {
+      if (!range.cidr || range.cidr.family !== family) continue;
+      if (containsCidr(range.cidr, bytes)) {
+        return { address: host, allowed: true, reason: null };
+      }
+    }
+    const listed = policy.allowRanges.map((r) => r.raw).join(", ");
+    return {
+      address: host,
+      allowed: false,
+      reason: `not inside DISCOVERY_ALLOWED_CIDRS (${listed})`,
+    };
+  }
+
+  // No allowlist configured: private space only, never public space.
+  if (cls === "public") {
+    return { address: host, allowed: false, reason: "public address space is not scanned unless DISCOVERY_ALLOWED_CIDRS names the range" };
+  }
+  return { address: host, allowed: true, reason: null };
+}
+
+/** Does `range` contain the address `bytes` (same family, already normalised)? */
+function containsCidr(range: { network: string; prefix: number }, bytes: number[]): boolean {
+  const base = addressBytes(range.network, range.network.includes(":") ? 6 : 4);
+  if (!base) return false;
+  for (let i = 0; i < range.prefix; i += 1) {
+    if (getBit(base, i) !== getBit(bytes, i)) return false;
+  }
+  return true;
+}
+
+/**
+ * Range-level gate for the API, called BEFORE a scan is created: the whole CIDR
+ * must be scannable. Refuses a range that merely OVERLAPS metadata space, so
+ * 169.254.0.0/16 is rejected as a range rather than silently producing 65k
+ * individually-refused addresses and a scan that looks like it worked.
+ *
+ * Returns the normalised CIDR text on success. Throws OutboundBlockedError.
+ */
+export function assertDiscoveryRangeAllowed(
+  cidr: { network: string; prefix: number; family: 4 | 6 },
+  policy: DiscoveryPolicy = getDiscoveryPolicy(),
+): string {
+  const canonical = `${cidr.network}/${cidr.prefix}`;
+  const bytes = addressBytes(cidr.network, cidr.family);
+  if (!bytes) throw new OutboundBlockedError("Scan range could not be parsed");
+
+  // Any overlap with always-refused space kills the whole range.
+  for (const blocked of ALWAYS_BLOCKED_RANGES) {
+    if (blocked.family !== cidr.family) continue;
+    if (rangesOverlap(blocked, cidr, bytes)) {
+      throw new OutboundBlockedError(
+        `Scan range ${canonical} includes ${blocked.raw}, which is link-local / cloud metadata / reserved space and is never scanned`,
+      );
+    }
+  }
+  if (policy.allowRanges.length > 0) {
+    const covered = policy.allowRanges.some((r) => r.cidr && r.cidr.family === cidr.family && containsCidr(r.cidr, bytes));
+    if (!covered) {
+      const listed = policy.allowRanges.map((r) => r.raw).join(", ");
+      throw new OutboundBlockedError(`Scan range ${canonical} is not inside DISCOVERY_ALLOWED_CIDRS (${listed})`);
+    }
+    return canonical;
+  }
+  if (classifyAddress(cidr.network) === "public") {
+    throw new OutboundBlockedError(`Scan range ${canonical} is public address space; set DISCOVERY_ALLOWED_CIDRS to declare it yours`);
+  }
+  return canonical;
+}
+
+/**
+ * The always-refused ranges, in the form the range gate can test overlap
+ * against. Mirrors ALWAYS_BLOCKED above — kept here as data so the overlap test
+ * has explicit bounds to name in the refusal message.
+ */
+const ALWAYS_BLOCKED_RANGES: { raw: string; network: string; prefix: number; family: 4 | 6 }[] = [
+  { raw: "0.0.0.0/8", network: "0.0.0.0", prefix: 8, family: 4 },
+  { raw: "169.254.0.0/16 (cloud metadata / link-local)", network: "169.254.0.0", prefix: 16, family: 4 },
+  { raw: "224.0.0.0/4 (multicast)", network: "224.0.0.0", prefix: 4, family: 4 },
+  { raw: "240.0.0.0/4 (reserved)", network: "240.0.0.0", prefix: 4, family: 4 },
+  { raw: "::/128", network: "::", prefix: 128, family: 6 },
+  { raw: "fe80::/10 (link-local)", network: "fe80::", prefix: 10, family: 6 },
+  { raw: "ff00::/8 (multicast)", network: "ff00::", prefix: 8, family: 6 },
+  { raw: "fd00:ec2::/64 (EC2 IPv6 metadata)", network: "fd00:ec2::", prefix: 64, family: 6 },
+];
+
+/** Pure range overlap; both sides are normalised and same-family. */
+function rangesOverlap(
+  a: { network: string; prefix: number },
+  b: { network: string; prefix: number },
+  bBytes: number[],
+): boolean {
+  const aBytes = addressBytes(a.network, a.network.includes(":") ? 6 : 4);
+  if (!aBytes) return false;
+  const shallow = Math.min(a.prefix, b.prefix);
+  for (let i = 0; i < shallow; i += 1) {
+    if (getBit(aBytes, i) !== getBit(bBytes, i)) return false;
+  }
+  return true;
 }
