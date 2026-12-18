@@ -380,6 +380,7 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **Alert channels** — Slack, Microsoft Teams, Discord, PagerDuty, Telegram, email, and signed webhooks, each subscribing to the events it cares about, with retries, a delivery log, and a test button. PagerDuty incidents open and resolve automatically
 - **systemd services** — a Services tab per server lists units with their state and boot setting, shows details and the journal, and can start/stop/restart/reload/enable/disable them. Protected units (SSH, networking, D-Bus, Docker, systemd-*, targets, mounts) need an admin
 - **Patch management** — a nightly fleet scan (apt, dnf, yum, zypper) of pending and security updates, reboot-required hosts, and running vs installed kernel, with "scan now" and admin-only apply (security-only or all; never reboots)
+- **Container / workload inventory** — a read-only SSH probe asks each host's own runtime (`docker ps`/`inspect`, `podman ps`, or `crictl` where present) what it is running: name, image, state, health, restarts, ports, mounts, and the compose project from labels. A Containers tab per server and a fleet view answer "what runs on this box" and "which box runs this image". Zero rows come with the probe's own reason ("docker not found", "permission denied — is the SSH user in the docker group?"), never a plausible-looking zero. It stores current state plus a bounded change log (added/removed/restarted) — no time series; periodic sweeps are opt-in (`CONTAINER_SCAN_ENABLED`, default off). Kubernetes orchestration is explicitly out of scope; a K8s node is inventoried as its CRI runtime reports it.
 - **Drift detection** — nightly snapshots of accounts, privileged group members, sudoers rules, crontabs, listening ports, enabled units, and authorized SSH keys, compared with an accepted baseline; a new root key, sudoers rule, uid-0 account or privileged member is flagged critical
 - **Time-boxed access** — temporary OS accounts and SSH keys that RackMap locks, deletes, or removes at expiry, with the expiry also enforced on the host (`chage`, and `expiry-time` on OpenSSH 8.2+)
 - **Automated system updates** — check, enable, disable, or remove `unattended-upgrades` per server
@@ -614,6 +615,9 @@ Alert channels (Slack, Teams, Discord, PagerDuty, Telegram, email, webhooks) are
 | `RUNBOOK_APPROVAL_TTL_HOURS` | `24` | Pending approvals expire after this many hours |
 | `PATCH_SCAN_CRON` | `0 3 * * *` | Nightly fleet patch scan |
 | `PATCH_SCAN_CONCURRENCY` | `5` | Hosts scanned at a time (1–50) |
+| `CONTAINER_SCAN_ENABLED` | `false` | Optional periodic container inventory sweep (manual "discover now" always works) |
+| `CONTAINER_SCAN_INTERVAL_MS` | `21600000` | Sweep interval when enabled (min 5 min) |
+| `CONTAINER_SCAN_CONCURRENCY` | `5` | Hosts probed at a time (1–50) |
 | `DRIFT_SCAN_CRON` | `30 3 * * *` | Nightly configuration snapshot for drift detection |
 | `DRIFT_SNAPSHOT_KEEP` | `30` | Snapshots kept per server (minimum 2) |
 | `ACCESS_EXPIRY_SWEEP_INTERVAL_MS` | `60000` | How often expired access grants are revoked on their hosts |
@@ -800,6 +804,8 @@ by the API; the UI hides what you cannot do.
 | systemd services | ✓ | ✓ ³ | — |
 | Patch report | ✓ | ✓ | ✓ |
 | Patch scan | ✓ | ✓ | — |
+| Container inventory (`container.read`): per-server and fleet views, change log | ✓ | ✓ | ✓ |
+| Container discovery (`container.manage`): "discover now" per server, fleet sweep | ✓ | ✓ | — |
 | Apply patches | ✓ | — | — |
 | GPU fleet: report, idle list, CSV, endpoints, prices (view) | ✓ | ✓ | ✓ |
 | GPU fleet: collect now, probe endpoint, manage endpoints & prices | ✓ | ✓ | — |
@@ -1003,6 +1009,12 @@ POST   /api/v1/patches/scan                          Queue scans (editor+, Pro)
 GET    /api/v1/servers/:id/patches
 POST   /api/v1/servers/:id/patches/scan              (editor+, Pro)
 POST   /api/v1/servers/:id/patches/apply             {mode: security|all} (admin, Pro)
+
+# Containers (container:read to view; container:manage to discover; read-only probe, ungated by license)
+GET    /api/v1/containers[/summary|/changes]         Fleet inventory, tiles, change log
+POST   /api/v1/containers/scan                       Queue sweeps (editor+)
+GET    /api/v1/servers/:id/containers[/changes]
+POST   /api/v1/servers/:id/containers/scan           Discover now (editor+, audited)
 
 # Drift (editor+; scans are Pro; accepting a baseline needs admin)
 GET    /api/v1/drift/events | /api/v1/drift/summary
@@ -1455,6 +1467,7 @@ functional without it — the Free Community Edition is the default when no lice
 | Runbooks & fleet execution | `runbooks` | — | ✓ | ✓ |
 | systemd actions (start/stop/restart/…) | `service_manager` | — | ✓ | ✓ |
 | Patch scan now & apply | `patch_management` | — | ✓ | ✓ |
+| Container/workload inventory (T2-13) | — | ✓ | ✓ | ✓ |
 | Drift detection | `drift_detection` | — | ✓ | ✓ |
 | Time-boxed access grants | `access_expiry` | — | ✓ | ✓ |
 | **GPU fleet mode** (`/api/v1/gpu/*`) | — | ✓ | ✓ | ✓ |
