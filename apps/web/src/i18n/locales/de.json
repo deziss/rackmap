@@ -84,7 +84,7 @@
   "common.state_loading": "Wird geladen…",
   "common.state_no_results": "Keine Ergebnisse gefunden",
   "common.state_saved": "Gespeichert",
-  "dash.add_one": "Hinzufügen →",
+  "dash.add_link": "Hinzufügen →",
   "dash.all_online": "Alle überwachten Server online",
   "dash.chart_cloud": "Cloud-Anbieter",
   "dash.chart_env": "Umgebungsverteilung",

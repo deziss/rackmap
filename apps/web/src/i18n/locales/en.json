@@ -84,7 +84,7 @@
   "common.state_loading": "Loading…",
   "common.state_no_results": "No results found",
   "common.state_saved": "Saved",
-  "dash.add_one": "Add one →",
+  "dash.add_link": "Add one →",
   "dash.all_online": "All monitored servers online",
   "dash.chart_cloud": "Cloud Providers",
   "dash.chart_env": "Environment Split",

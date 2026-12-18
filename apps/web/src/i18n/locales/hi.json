@@ -84,7 +84,7 @@
   "common.state_loading": "लोड हो रहा है…",
   "common.state_no_results": "कोई परिणाम नहीं मिला",
   "common.state_saved": "सहेजा गया",
-  "dash.add_one": "एक जोड़ें →",
+  "dash.add_link": "एक जोड़ें →",
   "dash.all_online": "सभी मॉनिटर किए सर्वर ऑनलाइन हैं",
   "dash.chart_cloud": "क्लाउड प्रदाता",
   "dash.chart_env": "एनवायरनमेंट विभाजन",

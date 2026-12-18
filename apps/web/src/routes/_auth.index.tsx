@@ -319,7 +319,7 @@ function DashboardPage() {
           {displayServers.length === 0 ? (
             <p className="text-sm text-muted-foreground py-6 text-center">
               {t("dash.no_servers")}{" "}
-              <Link to="/servers" className="text-primary hover:underline">{t("dash.add_one")}</Link>
+              <Link to="/servers" className="text-primary hover:underline">{t("dash.add_link")}</Link>
             </p>
           ) : (
             <>

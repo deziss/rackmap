@@ -84,7 +84,7 @@
   "common.state_loading": "Chargement…",
   "common.state_no_results": "Aucun résultat",
   "common.state_saved": "Enregistré",
-  "dash.add_one": "Ajouter →",
+  "dash.add_link": "Ajouter →",
   "dash.all_online": "Tous les serveurs surveillés sont en ligne",
   "dash.chart_cloud": "Fournisseurs cloud",
   "dash.chart_env": "Répartition par environnement",
