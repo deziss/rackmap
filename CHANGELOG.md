@@ -8,6 +8,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **T2-5: Scheduled reports.** Inventory, patch-compliance, SSL-expiry and access-review
+  reports rendered to PDF/CSV on a cron and emailed — from data the install already has, with
+  the same queries the UI screens use, so a report and the screen cannot disagree.
+  - **`ReportDefinition` / `ReportRun` / `ReportArtifact`** (migration
+    `20261218130000_t2_scheduled_reports`). Definitions carry kind, recipients, formats, a
+    5-field cron + IANA timezone, active flag and an optional `{tagIds, environment, locationId}`
+    scope. Runs snapshot the definition's name, kind and RECIPIENTS at fire time — deleting a
+    definition never rewrites the evidence of what was sent.
+  - **Four kinds**: `asset_inventory` reuses the exact `serverExportWhere` filter behind the
+    servers "Export" button; `patch_status` reproduces the Patches page's fleet totals
+    row-level; `ssl_expiry` lists what `/ssl` lists (wildcard-covered subdomains deliberately
+    NOT collapsed — the artifact says so); `access_review` is the compliance answer: every
+    live grant (holder via the grant's approval row, approver, expiry, key fingerprint) plus
+    pending/still-valid/recently-resolved requests, and lapsed grants within 30 days as
+    evidence expiry is enforced. It deliberately excludes host account names, IPs and all
+    credential material — asserted in tests against fixture data that contains them.
+  - **Formats**: CSV via a shared `lib/csv.ts` (RFC 4180 + CSV-injection guard) and PDF via a
+    dependency-free table writer (`lib/pdf-table.ts`) — jspdf exists only in the browser app.
+  - **Delivery** rides the existing nodemailer mail service (`email.service.ts` gained
+    attachments; a new email never puts rows in the BODY, only attachments). No SMTP
+    configured = the run records `deliveryStatus=failed` with the reason, it never silently
+    drops; no recipients = `skipped`. Stored SMTP errors are sanitised (nodemailer echoes the
+    configured host/user in its messages).
+  - **Scheduler**: `startReportScheduler`/`stopReportScheduler` + reconcile loop; per-definition
+    croner in the definition's timezone; per-fire shared JobLock (`report:<id>`, the
+    `ssl:daily` lease pattern) so N replicas send once. DST (croner 11): a fixed time inside a
+    spring-forward gap fires at the first valid instant, the fall-back night fires once —
+    tested. An hourly `reports:retention` pass prunes artifact bytes older than
+    `REPORT_RETENTION_DAYS` (rows stay), audited when it removes anything.
+  - **Artifacts land outside the checkout** (`REPORT_DIR` → `$BACKUP_DIR/rackmap-reports` →
+    OS temp; refused inside cwd — the safe-storage-dir rule), 0600 files, 0700 per-run dirs.
+  - **API** `/api/v1/reports`: definition CRUD, catalog, run history, `POST /run` (ad hoc,
+    cannot carry recipients), and per-artifact download. New permission family **`report`**
+    (`read`/`create`/`update`/`delete`/`run`): viewer `read`, editor `read`+`run` (running
+    changes nothing about recipients), admin all. Every mutation, every run and every
+    DOWNLOAD is audited — a report is fleet data in a file, and who pulled it is part of the
+    product. **Not license-gated**: a report reads rows the install already displays; gating
+    the access review would gate the compliance answer.
+  - **Email = egress.** A report contains infrastructure inventory (asset/patch reports carry
+    hostnames and IPs; the access review carries people, hosts and public key fingerprints).
+    With recipients set, that data leaves the box over whatever SMTP relay is configured,
+    unencrypted unless SMTP is. `docs/CONFIGURATION.md` spells this out; credentials and
+    vault material are never in any report (asserted).
+  - **Web UI**: `/scheduled-reports` — definitions with next-run times, run history with
+    delivery outcome and downloads, generate-now, create/edit dialog that states the egress
+    in the form itself. Sidebar entry gated on `report.read`.
 - **DCIM-lite: rack U-positions and elevation view (T2-12).** Answers "where is it mounted" and nothing more —
   power, weight, cabling and IPAM stay out on purpose (roadmap §7: no NetBox competition).
   - **`Rack` model** under `Location`: name (unique per location), optional short code, height in U (default 42,

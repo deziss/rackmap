@@ -368,6 +368,7 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **ATOP historical replay** — browse historical activity dates and interval snapshots, and extract top CPU / memory / disk processes per interval
 - **Forecasts — disk-full prediction from history you already store** — a per-mount days-until-full projection (least-squares slope over the retained samples, MAD-based outlier rejection, and a confidence band) plus a 14-day per-core load baseline with abnormal-load flags. No ML and no new dependencies: slope, MAD, and honest uncertainty. Outcomes `insufficient_data`, `flat`, `not_filling` and `uncertain` are shown as themselves, never as "no risk"; a projection built on 7 days of samples says so instead of looking like a 90-day forecast. Risky projections flow into the normal alert pipeline as `forecast_risk` (fires once, deduped, suppressed by a maintenance window, auto-resolved)
 - **SSL certificate monitoring** — auto-discovered and manual domains, wildcard support, expiry badges, and a daily scan that alerts 30, 14, 7, and 1 days before expiry
+- **Scheduled reports** — asset-inventory, patch-compliance, SSL-expiry and access-review reports rendered to PDF/CSV on a cron (wall-clock in each report's own timezone) and emailed through your SMTP relay, reusing the exact queries the UI screens run. The access review answers the recurring audit question — who still has SSH access, who approved it, when does it expire — and deliberately carries no host account names, IPs, or credential material. Every run, send and download is audited; artifacts live outside the checkout with a retention window
 - **Prometheus** — a fleet exporter at `/api/v1/metrics`, `http_sd_configs` service discovery at `/api/v1/prometheus/sd`, and a ready-made scrape config and Grafana dashboard
 
 </details>
@@ -886,6 +887,9 @@ by the API; the UI hides what you cannot do.
 | GPU fleet: delete endpoint or price | ✓ | — | — |
 | Forecasts: view projections and load baseline | ✓ | ✓ | ✓ |
 | Forecasts: sample and recompute a host now | ✓ | ✓ | — |
+| Reports (`report.read`): list, view run history, download artifacts | ✓ | ✓ | ✓ |
+| Reports: generate now (`report.run`) | ✓ | ✓ | — |
+| Reports: create/edit/delete recipients & schedules | ✓ | — | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |
 | Drift: accept a new baseline | ✓ | — | — |
 | Access grants: create; extend or revoke your own | ✓ | ✓ ¹ | — |
@@ -1114,6 +1118,16 @@ POST   /api/v1/status-history/prune                  {olderThanDays?, keepNewest
 GET    /api/v1/forecasts                 Latest projection per server+mount, by urgency, + what this install's retention can support
 GET    /api/v1/forecasts/:serverId       One host's per-mount projections and load baseline
 POST   /api/v1/forecasts/:serverId/recalculate   Sample over SSH and recompute now (audited; 503 if metrics disabled)
+
+# Scheduled reports (T2-5). Reads report:read; run report:run; manage admin. Mutations, runs and DOWNLOADS audited
+GET    /api/v1/reports[/:id]             Definitions (+ /catalog for the kind list)
+POST   /api/v1/reports                    Create (admin; recipients are audited)
+PATCH  /api/v1/reports/:id                 Update (audited before+after)
+DELETE /api/v1/reports/:id                 Delete (run history survives)
+GET    /api/v1/reports/runs[?definitionId=]  Run history: status, rows, delivery, recipients snapshot
+POST   /api/v1/reports/:id/run             Generate now (never reconfigures recipients)
+POST   /api/v1/reports/run                 Ad hoc run from a kind (cannot carry recipients)
+GET    /api/v1/reports/runs/:runId/artifacts/:artifactId   Download (audited per fetch)
 
 # GPU / AI-inference fleet (gpu:read / gpu:manage / gpu:delete)
 GET    /api/v1/gpu/report                Inventory x history x price table, incl. right-sizing
@@ -1586,6 +1600,7 @@ functional without it — the Free Community Edition is the default when no lice
 | Time-boxed access grants | `access_expiry` | — | ✓ | ✓ |
 | **GPU fleet mode** (`/api/v1/gpu/*`) | — | ✓ | ✓ | ✓ |
 | **Forecasts** (`/api/v1/forecasts/*`) | — | ✓ | ✓ | ✓ |
+| **Scheduled reports** (`/api/v1/reports/*`) | — | ✓ | ✓ | ✓ |
 
 ¹ Free allows one channel of type Slack, Discord, Telegram, email, or webhook, without filters or custom templates,
 plus the legacy `NOTIFY_*` channels and per-user email preferences. Pro adds unlimited channels, Microsoft Teams,

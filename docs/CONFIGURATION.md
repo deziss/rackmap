@@ -546,6 +546,53 @@ Endpoints: `GET /api/v1/forecasts` (`forecast.read`),
 `forecast.recalculate` — it performs an on-demand SSH round-trip, so it is not a
 read permission).
 
+### Scheduled reports (T2-5)
+
+Four report kinds (asset inventory, patch/compliance status, SSL expiry, access
+review) rendered to CSV and/or PDF on a cron and emailed through the **same SMTP
+settings as the alert e-mail channel**: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+`SMTP_PASS`, `SMTP_FROM` (see Notifications above). If `SMTP_HOST` is unset,
+report *building* still works and artifacts stay downloadable — but any
+definition WITH recipients records its runs as `deliveryStatus: failed` with
+that reason. Sends are never silently dropped.
+
+**A report is an egress of infrastructure data.** What a report contains:
+
+- **Asset inventory / patch status**: hostnames, IP addresses, environment,
+  location, tags, OS/CPU/RAM, patch counts.
+- **SSL expiry**: domains, expiry dates, linked server/service, team.
+- **Access review**: which person holds access to which host, the reason, the
+  expiry, the approver, and public SSH key fingerprints. It deliberately does
+  **not** contain host account names, IP addresses, or anything from the vault.
+
+No report ever contains credentials, passwords, vault material or private keys.
+
+With recipients configured, that content leaves the box over whatever SMTP relay
+you pointed at — over TLS/STARTTLS only if your relay uses it; a plaintext SMTP
+relay carries the attachment in plaintext. Treat recipient lists as data-sharing
+decisions: editing them is admin-only, audited with the before/after addresses,
+and every artifact download is audited too.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `REPORT_ENABLED` | `true` | Master switch. `false` disarms every schedule and the retention pass without deleting definitions — a way to halt e-mailing without re-approving recipients. |
+| `REPORT_DIR` | unset | Where artifacts are written. Unset or inside the app directory falls back to `$BACKUP_DIR/rackmap-reports`, then `<os tmpdir>/rackmap-reports` (an artifact must never live in a git checkout). Directories are `0700`, files `0600`. |
+| `REPORT_RETENTION_DAYS` | `90` | How long generated files stay on disk. Run history (rows, recipients, statuses) is kept permanently; only the bytes expire. 0 days is rejected; minimum 1. |
+| `REPORT_MAX_ROWS` | `20000` | Row cap per run. When hit, the artifact states “truncated at 20000 rows” — honestly incomplete beats OOM or a rejected 40 MB attachment. |
+| `REPORT_RECONCILE_INTERVAL_MS` | `60000` | How often the scheduler re-reads definitions and re-arms croners. A schedule edit takes effect within one interval (plus the fixed 5s boot delay). |
+
+Scheduling semantics: schedules are 5-field crontab in the definition's IANA
+timezone. Croner 11 DST behaviour (tested): a fixed time that falls inside a
+spring-forward gap fires at the first valid instant; the repeated hour on
+fall-back fires once. Missed fires (box was off) are not back-filled — use
+"Generate now".
+
+Permissions: `report.read` (list/view/download — readers can already see the
+data in the UI), `report.run` (generate now; editor and admin),
+`report.create/update/delete` (admin only, because recipients are an egress
+decision). Every change, run and download is audited
+(`report.create/update/delete/run/download/retention`).
+
 ### Alert channels
 
 Deliveries go through a database outbox and are retried with backoff. Outbound
