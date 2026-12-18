@@ -784,7 +784,8 @@ async function requestChecked(
         ? env.NETBOX_TIMEOUT_MS
         : opts.rule === "objectstore"
           ? env.OBJECTSTORE_TIMEOUT_MS
-          : env.ALERT_OUTBOUND_TIMEOUT_MS);onst maxBytes = opts.maxResponseBytes ?? 4096;
+          : env.ALERT_OUTBOUND_TIMEOUT_MS);
+  const maxBytes = opts.maxResponseBytes ?? 4096;
   const isHttps = url.protocol === "https:";
   const transport = isHttps ? https : http;
   const asBuffer = opts.responseMode === "buffer";
