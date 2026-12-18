@@ -88,6 +88,7 @@ demands is the [API overview](./api.md); the honest limitations are in
 - **Customer portal** — a public dark-mode product showcase at `/portal` with an interactive mock console and pricing comparison
 - **Single-command deploy** — `make up` for production, with PostgreSQL 18 and nightly `pg_dump` backups included
 - **Off-volume backup copies** — each nightly dump is copied to any S3-compatible bucket (AWS S3, MinIO, R2, Wasabi, B2, Ceph RGW) and counted as a copy only once the store confirms its byte size; verified/failed counters, a live bucket listing, a download path and prefix-guarded retention live in Settings → Object Storage
+- **Files (T5)** — one browser for the places files actually live: an allow-listed directory on the RackMap host, a prefix of an S3-compatible bucket, or a path on a server RackMap already manages (over SFTP — nothing is installed on the remote, and a host without the SFTP subsystem is refused rather than probed with `exec`). Admins register **FileRoots**; anyone with `file.read` lists, stats, tree-walks and downloads inside them. `FILES_ROOT_ALLOW_DIRS` defaults to empty, so exposing a host directory is always a deliberate act, and a symlink is listed as metadata but never followed. Disabled by default: with `FILES_ENABLED=false`, `/api/v1/files*` 404s and the nav item is gone. Editing, previews, versioning and backup jobs build on this in later waves. See [files.md](files.md)
 
 </details>
 
