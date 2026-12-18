@@ -258,7 +258,7 @@ function identityAudit(c: Context, identity: McpIdentity): AuditCtx {
  * single-process fixed-window caveat as every other limiter in
  * middleware/rate-limit.ts (one API instance; counters are lost on restart).
  */
-const mcpCallBudget = fixedWindowCounter({ windowMs: 60_000, max: env.MCP_MAX_CALLS_PER_MINUTE });
+export const mcpCallBudget = fixedWindowCounter({ windowMs: 60_000, max: () => env.MCP_MAX_CALLS_PER_MINUTE });
 
 // --- the router -----------------------------------------------------------------
 
@@ -303,9 +303,10 @@ async function dispatchRpc(body: unknown, c: Context): Promise<RpcResponse> {
       if (!hit.allowed) {
         // One audit row per window, not per rejection - a token hammering the
         // limit must not be able to flood the audit table (same rule as
-        // middleware/rate-limit.ts).
+        // middleware/rate-limit.ts). Awaited (not fire-and-forget) so the
+        // rejection response never races its own audit row.
         if (hit.firstRejection) {
-          void writeAuditDirect({
+          await writeAuditDirect({
             ctx: getAuditCtx(c),
             category: "security",
             action: "mcp.rate_limited",
@@ -384,7 +385,10 @@ export const mcpRoutes = new Hono()
     try {
       parsed = JSON.parse(body);
     } catch {
-      return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: body is not valid JSON" } });
+      // Streamable-HTTP: a body that is not well-formed JSON gets 400 with a
+      // -32700 JSON-RPC error. 400, not 200, because a proxy SHOULD be able to
+      // tell a broken client from a healthy exchange by status alone.
+      return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: body is not valid JSON" } }, 400);
     }
 
     // JSON-RPC batch: not something MCP clients send, but honouring it costs

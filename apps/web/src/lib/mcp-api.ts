@@ -34,6 +34,6 @@ export function createMcpToken(input: McpTokenCreateInput): Promise<McpTokenCrea
 }
 
 /** Soft revoke: audit rows keep naming the credential that produced them. */
-export function revokeMcpToken(id: string): Promise<McpTokenDto> {
-  return apiFetch<McpTokenDto>(`/api/v1/mcp-admin/tokens/${id}`, { method: "DELETE" });
+export function revokeMcpToken(id: string): Promise<{ ok: true }> {
+  return apiFetch<{ ok: true }>(`/api/v1/mcp-admin/tokens/${id}`, { method: "DELETE" });
 }
