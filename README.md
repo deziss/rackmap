@@ -378,6 +378,7 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **Cron job editor** — view and edit every crontab on a host (user crontabs, `/etc/crontab`, `/etc/cron.d`) from the server page, with a schedule builder, plain-English descriptions, next run times in the host's time zone, a raw editor, diff preview before saving, and "run now". Saves are refused if the file changed on the host since you loaded it, and the previous version is backed up on the host. systemd timers are listed read-only
 - **Cron heartbeat monitoring** — one switch wraps a cron job so it checks in with RackMap after every run; a missed, late, or failing run raises an alert. Heartbeats also work for anything that can call a URL (systemd `OnFailure=`, Kubernetes CronJobs, scripts)
 - **Runbooks** — saved, parameterised scripts run across a set of servers chosen by tag, environment, location, or name, with a target preview, dry run, per-host live output, cancel/rerun, schedules, and a two-person approval step for root or sensitive runs
+- **Bulk / fleet actions** — multi-select hosts in the servers table and run one existing operation over the whole selection: add/remove tags, check health now, mute or resume monitoring (every heartbeat on each host), book one maintenance window over the fleet, or run a patch scan. The API also accepts a selection by tag, environment, location or rack (the runbook-target semantics operators already know), with individual hosts excludable. Each action is the same service the single-host button calls, so bulk behaviour cannot drift from single-host behaviour, and the API demands exactly the permission the single-host equivalent demands before any host is touched. Every run answers with one row per host — succeeded / failed (with the host's own error) / skipped (with the machine reason: already muted, no heartbeats, no tag change) — so "checked 200 servers" never hides the three that were unreachable. Selections larger than `BULK_MAX_TARGETS` are refused with the count named, never quietly truncated. Bulk credential rotation is deliberately absent: safely changing a login password on N hosts is its own feature, not a fan-out (see roadmap T2-3).
 - **Alert channels** — Slack, Microsoft Teams, Discord, PagerDuty, Telegram, email, and signed webhooks, each subscribing to the events it cares about, with retries, a delivery log, and a test button. PagerDuty incidents open and resolve automatically
 - **Webhooks, both directions** — a generic outbound event bus that POSTs every alert event to your own receivers with HMAC signing, retries and a delivery log, and inbound ingest that lets a monitoring system or partner annotate the inventory or trigger an explicitly-marked runbook. See [Webhooks (both directions)](#-webhooks-both-directions)
 - **systemd services** — a Services tab per server lists units with their state and boot setting, shows details and the journal, and can start/stop/restart/reload/enable/disable them. Protected units (SSH, networking, D-Bus, Docker, systemd-*, targets, mounts) need an admin
@@ -689,6 +690,8 @@ Alert channels (Slack, Teams, Discord, PagerDuty, Telegram, email, webhooks) are
 | `RUNBOOK_APPROVAL_TTL_HOURS` | `24` | Pending approvals expire after this many hours |
 | `PATCH_SCAN_CRON` | `0 3 * * *` | Nightly fleet patch scan |
 | `PATCH_SCAN_CONCURRENCY` | `5` | Hosts scanned at a time (1–50) |
+| `BULK_MAX_TARGETS` | `200` | Largest host set one bulk/fleet action may touch (refusal naming the count, never truncation) |
+| `BULK_CONCURRENCY` | `5` | Hosts a bulk SSH-bound action fans out at a time (1–50) |
 | `CONTAINER_SCAN_ENABLED` | `false` | Optional periodic container inventory sweep (manual "discover now" always works) |
 | `CONTAINER_SCAN_INTERVAL_MS` | `21600000` | Sweep interval when enabled (min 5 min) |
 | `CONTAINER_SCAN_CONCURRENCY` | `5` | Hosts probed at a time (1–50) |
@@ -911,6 +914,8 @@ by the API; the UI hides what you cannot do.
 | Maintenance windows, escalation policies, status pages: view | ✓ | ✓ | ✓ |
 | Acknowledge an alert or stop an escalation chain | ✓ | ✓ | — |
 | Maintenance windows & escalation policies: create, edit, delete | ✓ | — | — |
+| Bulk / fleet actions: tags, health check, monitoring mute/unmute, patch scan (each needs the single-host permission) | ✓ | ✓ | — |
+| Bulk maintenance window (booking fleet suppression = `maintenanceWindow:create`) | ✓ | — | — |
 | Status pages: create, edit, delete, reveal / rotate token | ✓ | — | — |
 | Users, license, checkout, audit log | ✓ | — | — |
 | Approve access requests | ✓ | — | — |
@@ -1144,6 +1149,19 @@ DELETE /api/v1/escalation-policies/:id               Delete (delete; audited)
 GET    /api/v1/escalation-runs[/:id]                 Open and past runs with steps
 POST   /api/v1/escalation-runs/:id/ack               Acknowledge — stops the chain (audited)
 POST   /api/v1/escalation-runs/:id/cancel            Cancel (audited)
+
+# Bulk / fleet actions (T2-3). One operation over a selection of hosts; every
+# operation demands exactly the permission its single-host equivalent demands,
+# checked once before any host is touched. Selections are never empty (an empty
+# selection must not mean "every server") and are capped by BULK_MAX_TARGETS.
+GET    /api/v1/bulk/actions                  Action menu: labels + whether this role+licence may run each
+POST   /api/v1/bulk/preview                  Resolve a selection to hostnames; reports overCap (server:read)
+POST   /api/v1/bulk/execute                  Run one operation; returns one result row per host (audited)
+#   operations: tag_add · tag_remove (server:update) · check (server:check)
+#   monitoring_mute · monitoring_unmute (heartbeat:update) — pause/resume the
+#   host's heartbeats · maintenance_window (maintenanceWindow:create) — ONE
+#   window over the whole selection, 409 on overlap unless ?force=true ·
+#   patch_scan (server:patch + patch_management licence)
 
 # Webhooks (T2-6). Reads webhook:read; writes webhook:manage; rotate/reveal webhook:rotateToken;
 # deletes webhook:delete. All admin-tier above editor-read; every mutating call is audited.
