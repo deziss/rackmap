@@ -20,6 +20,11 @@ const KNOWN_COLUMNS = [
   { key: "allocatedTo", label: "Allocated To", required: false },
   { key: "location", label: "Location", required: false },
   { key: "serverType", label: "Server Type", required: false },
+  // Labels match the export headers so export → edit → re-import auto-maps.
+  { key: "rack", label: "RACK", required: false },
+  { key: "rackUnitStart", label: "RACK_UNIT_START", required: false },
+  { key: "rackSize", label: "RACK_SIZE_U", required: false },
+  { key: "rackFace", label: "RACK_FACE", required: false },
   { key: "cpu", label: "CPU", required: false },
   { key: "ram", label: "RAM", required: false },
   { key: "remark", label: "Remark", required: false },

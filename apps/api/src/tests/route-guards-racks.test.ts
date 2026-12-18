@@ -94,7 +94,7 @@ describe("rack route guards", () => {
   });
 
   it("admin passes the delete guard (404/409, never 403)", async () => {
-    const res = await request(DELETE[0], admin);
+    const res = await request(DELETE[0]!, admin);
     expect([404, 409]).toContain(res.status);
   });
 });
