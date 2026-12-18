@@ -901,7 +901,8 @@ not guess which one you meant.
   2. Scan the QR code in Google Authenticator, Authy, or 1Password.
   3. Enter the 6-digit code to activate two-factor authentication.
 - **API Keys**: Create scoped tokens for automation. A key never exceeds your own role, can expire, and is shown only
-  once (*Copy this key — shown only once*). See the [README](README.md#-automation--api-keys).
+  once (*Copy this key — shown only once*).
+  See [Automation & API keys](docs/integrations.md#-automation--api-keys).
 
 ---
 
@@ -987,7 +988,7 @@ message saying it requires an active Pro or Enterprise subscription.
 
 **Request** = submit an access request; access granted after admin approval with an expiry time. Several actions also
 need a Pro license — see [Licensing](#licensing-subscriptions--quotas). The complete matrix is in the
-[README](README.md#-rbac).
+[roles and permissions matrix](docs/rbac.md#-rbac).
 
 ---
 

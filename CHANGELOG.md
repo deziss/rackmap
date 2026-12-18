@@ -289,6 +289,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 15 new `WEBHOOK_*` environment variables, all documented with bounds in
     `docs/CONFIGURATION.md`.
 
+### Changed
+- **Documentation restructured.** `README.md` was 1737 lines and led with prose; it is now
+  ~280 lines and leads with **Quick Start**. Everything moved out verbatim (nothing retyped)
+  into `docs/why-rackmap.md`, `docs/features.md`, `docs/api.md`, `docs/deployment.md`,
+  `docs/rbac.md`, `docs/encryption.md`, `docs/webhooks.md`, `docs/architecture.md`,
+  `docs/integrations.md` and `docs/licensing.md`, indexed from a new Documentation table.
+  Dropped rather than moved: the release-note narratives (they live in this file) and the
+  README copy of the environment-variable tables — `docs/CONFIGURATION.md` is now the single
+  reference, and the README keeps only the five a first run needs. Two prose blocks that
+  existed nowhere else (SSH dual-mode authentication, and the host-key
+  `sharedWithOtherEndpoints` note) were ported into `docs/CONFIGURATION.md` before their
+  originals were removed. Inbound anchors in `USER_GUIDE.md`, `docs/SECURITY.md` and
+  `docs/open-core.md`, plus the stale "update the README tables" instructions in
+  `CONTRIBUTING.md`, were retargeted; every relative link and `#anchor` in all 21 markdown
+  files is machine-verified.
+- **Stale capability claims corrected.** `docs/why-rackmap.md` still said there were no rack
+  U positions, no elevations, no container inventory, no public status pages, no maintenance
+  windows, no session recording and no command filtering, and no way to reach a dead host —
+  all of which shipped since that text was written. `docs/SECURITY.md` likewise listed
+  recording, filtering and suppression windows as open work items. What genuinely remains
+  absent is still stated plainly, and the short-lived-credential objection is now described as
+  partly answered rather than unanswered.
+
 ### Fixed
 - **The inbound ingest route could never match any request.** `new Hono().post("/{regex}")`
   is not a parameter — Hono substitutes a regex only for a *named* param — so the route

@@ -1,9 +1,9 @@
 # RackMap — Configuration Reference
 
 Every RackMap setting is an environment variable. This document is the exhaustive
-list. The README's [Configuration](../README.md#%EF%B8%8F-configuration) section is
-the same information as quick-reference tables; this one carries the long-form
-notes, the migration paths, and the reasoning.
+list — the README keeps only the handful a first run needs. This is the file you
+come back to: the defaults, the long-form notes, the migration paths, and the
+reasoning.
 
 If you just want RackMap running, you do not need this file: `make up` generates a
 `.env` with working values.
@@ -844,6 +844,16 @@ SSH_REAUTH_INTERVAL_MS=60000
 SSH_PRIVATE_KEY_PATH=
 ```
 
+**Dual-mode authentication.** The auth chain is key first, then password, then PAM
+`keyboard-interactive`, so a fleet that mixes key-only and password-enforcing hosts
+needs no per-server switch. If every method is rejected during discovery, ATOP, or
+metrics, the UI asks for the password once and retries. Root actions use the stored
+password only for `sudo`; when `sudo` rejects it or none is stored, one app-wide
+prompt appears and the answer is retried on the `X-Sudo-Password` header — never
+logged, never placed on the remote command line, and optionally saved as the
+server's password so unattended jobs work too. The operator-facing details are in
+the [User Guide](../USER_GUIDE.md).
+
 ### SSH host-key verification
 
 `SSH_HOST_POLICY` is the host-key verification policy for **every** outbound SSH
@@ -884,10 +894,13 @@ answers.
    will TOFU-pin on its first connection after the switch. Reach it first if you can.
 4. Set `SSH_HOST_POLICY=tofu` and restart.
 
-Review and manage pins through the API rather than the database:
+Review and manage pins through the API rather than the database. Each entry carries
+`sharedWithOtherEndpoints` — expected for a cluster built from one image, worth
+investigating otherwise, because it means one key is answering for several
+addresses. Narrow the list with `?serverId=` or `?fingerprint=`:
 
 ```
-GET    /api/v1/ssh-host-keys       (editor+)
+GET    /api/v1/ssh-host-keys       (editor+) — ?serverId= / ?fingerprint= / sharedWithOtherEndpoints
 DELETE /api/v1/ssh-host-keys/:id   (admin, audited) — after a legitimate reimage
 ```
 

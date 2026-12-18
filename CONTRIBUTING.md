@@ -162,7 +162,8 @@ Common scopes: `api`, `web`, `shared`, `db`, `ssh`, `ssl`, `servers`, `services`
 - [ ] New or changed behaviour is covered by a test where practical
 - [ ] Database changes include a migration generated with `prisma migrate diff --output`, and the drift check passes
 - [ ] New permissions go in `packages/shared/src/permissions.ts`, and new license features in
-      `packages/shared/src/schemas/license.ts`, with the README RBAC / licensing tables updated
+      `packages/shared/src/schemas/license.ts`, with the RBAC table in `docs/rbac.md` and the
+      licensing table in `docs/licensing.md` updated
 - [ ] New environment variables are added to `apps/api/src/env.ts`, `docs/CONFIGURATION.md`, the README configuration
       table, and, if Docker users need them, the api service's `environment` list in `docker-compose.yml` (as a bare
       key, not `${VAR:-}`). The two `.env.example` files stay minimal — add to them only a setting a first run needs

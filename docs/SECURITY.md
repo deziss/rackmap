@@ -8,7 +8,7 @@ file that implements it, so you can check rather than trust.
   **[SECURITY.md](../SECURITY.md)** (repo root — GitHub only renders a root `SECURITY.md`
   in its "Report a vulnerability" UI, so that is where the reporting form lives).
 - How the credential vault's envelope encryption works:
-  [README — Encryption & Credential Vault](../README.md#-encryption--credential-vault).
+  [Encryption & Credential Vault](./encryption.md#-encryption--credential-vault).
 - Every environment variable: [docs/CONFIGURATION.md](CONFIGURATION.md).
 
 ---
@@ -318,15 +318,20 @@ one box that would hurt most to lose, which you should firewall hardest".
 `.env`, the backup volume, and every admin account. There is no SSO/SAML/OIDC, no SCIM, no
 passkeys and no multi-tenancy today — a single flat instance is the assumption, which is
 fine for one team and a design limit for service providers, called out in
-[README — What RackMap is not](../README.md#-what-rackmap-is-not).
+[What RackMap is not](./why-rackmap.md#-what-rackmap-is-not).
 
 **Known architectural objection, answered honestly:** RackMap stores *reusable* credentials
 and reveals them under approval. Teleport, JumpServer and Warpgate mint short-lived
 certificates instead, which is strictly stronger, because after the fact nothing remains to
-leak. RackMap's planned answer is an OpenSSH signing CA (post-approval principals- and
-validity-limited certificates, hosts opting in via `TrustedUserCAKeys`), plus session
-recording and command filtering — still agentless, and it *removes* reusable credentials
-from the fleet. Until that ships, this page is not going to pretend the objection is wrong.
+leak. RackMap's answer is an OpenSSH signing CA (post-approval principals- and
+validity-limited certificates, hosts opting in via `TrustedUserCAKeys`), plus server-side
+session recording and a command deny-list — still agentless, and it *can remove* reusable
+credentials from the fleet once every operator has migrated to certificates. That answer
+ships today (see "SSH certificate authority", "Session recording" and "Command filtering" in
+[docs/CONFIGURATION.md](CONFIGURATION.md)), but it is opt-in: until a host has
+`TrustedUserCAKeys` set and its operators' keys are gone from `authorized_keys`, both paths
+exist and the weaker one still governs. This page is not going to pretend the objection was
+wrong, only that it is now partly answered.
 
 ## 6. Open security work items (honest, and deliberately unclosed)
 
@@ -335,15 +340,20 @@ Not a disclosure — an admission of what is missing, so nobody has to discover 
 1. **No SBOM, no published pen test, no OpenSSF Scorecard badge yet.** Nothing to point at;
    each is a documentation-grade trust artefact we intend to produce.
 2. **No OpenAPI spec**, so the "machine-readable contract" answer to "how do I audit your
-   auth surface?" is currently a README table.
+   auth surface?" is currently the prose table in [docs/api.md](api.md).
 3. **Install binding for offline licences and dropping `deviceName`** (§3.5, §4) — the two
    changes that would make the licence ping match the promise in §3 verbatim. Code changes,
    intentionally not made in a docs slice.
 4. **`LICENCIA_URL` defaulting to `host.docker.internal:3003`** in Compose (§2 box).
-5. **No SSH session recording or command filtering**, and no credential rotation. For a
-   tool that holds reusable fleet credentials these are table stakes for regulated buyers.
-6. **No maintenance windows / alert suppression.** An operator with an alert-fatigued team
-   will get paged through planned work, which is how teams stop trusting alerts.
+5. **The recording and filtering that shipped are aids, not boundaries.** Sessions are
+   recorded (asciicast) and a command deny-list refuses and records obvious damage, but neither
+   can see history-recalled or interpreter-generated commands, and neither contains a willing
+   operator. Credential *rotation* on the target hosts is still a manual act — the vault
+   reveals, it does not roll. For regulated buyers the remaining gap is the last one.
+6. **Maintenance windows suppress delivery, not the probe.** Planned work is labelled
+   maintenance in status history and escalation stops on acknowledgement, but a window only
+   mutes outbound notification; inbound webhook ingest is deliberately never suppressed, so a
+   monitoring system paging RackMap directly bypasses the window.
 7. **No MFA enforcement policy** (TOTP exists but cannot be mandated per role), no SSO, and
    no IP allowlists at the application layer.
 8. **Host-key policy defaults to `accept-any`** for a first-run-friendly experience. That is

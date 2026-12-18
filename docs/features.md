@@ -1,0 +1,150 @@
+# ✨ Features
+
+Using each screen day-to-day is the [User Guide](../USER_GUIDE.md); what each endpoint
+demands is the [API overview](./api.md); the honest limitations are in
+[Why RackMap](./why-rackmap.md#-what-rackmap-is-not).
+
+<details open>
+<summary><b>Inventory & topology</b></summary>
+
+- **Server CRUD & specifications** — hostname, IP, SSH port (standard and non-standard, e.g. 7722), credentials (AES-256-GCM encrypted at rest), tags, and metadata with dedicated columns for CPU, RAM, storage, OS, and hardware accelerators (H100, H200, RTX PRO 6000, RTX 4090)
+- **Service-first multi-hosting model** — track microservices and applications by runtime environment: `server` (host-native systemd services such as Mattermost, Jenkins, GitLab, Zabbix), `docker` (containerized workloads), and `k8s` (Kubernetes deployments with NodePort tracking)
+- **AI model & inference topology** — first-class tracking for vLLM, Ollama, and llama.cpp deployments with designated ports, host bindings, and AES-256-GCM encrypted API bearer tokens
+- **Backup policy tracking** — backup script paths, destination storage (NVMe, central NFS), cron schedules, retention windows, and data categories
+- **Lookup tables** — Cloud Provider, GPU Type, Allocated To, Location, Server Type, and Network Type dropdowns, all admin-managed
+- **DCIM-lite racks** — mount servers into a rack at a U position, size and face (front/back/both) with overlap and fit validation; a rack list with capacity bars and a read-only front/back elevation view answering "where is it" — deliberately not a NetBox replacement
+- **Hardware auto-discovery** — detect and persist CPU, RAM, storage, and OS over SSH in one click
+- **Import / export** — Excel import with column mapping and dry run; Excel and JSON export that respects the active search filter; PDF and JSON reports
+
+</details>
+
+<details open>
+<summary><b>Monitoring & observability</b></summary>
+
+- **Live status monitoring** — TCP probe on a configurable interval, with alerts to every configured channel. History is sampled (a row per status change, otherwise one per 15 minutes) and capped, and admins can review and clean it under **Settings → Maintenance**
+- **Maintenance windows & escalation** — one-off or recurring (cron-expressed, per-window timezone) windows scoped to a server, a tag or the whole fleet. A window mutes **alert delivery only**: probes keep running and downtime keeps being stored, labelled *maintenance* rather than an outage. Dependent suppression silences a down host's services, person→person→channel escalation chains stop the moment somebody acknowledges, and each channel can have its own quiet hours. Nothing on the target host changes
+- **Public status pages** — branded uptime page per selection of services: uptime percentage, per-service daily history, SSL expiry and maintenance banners, built purely from data already collected. Public or token-protected (a token page answers 404 to anyone without the token) and it never exposes a hostname, IP or anything about an unlisted component, so `https://your-instance/status/slug` is safe to hand to customers
+- **Agentless live metrics** — CPU load, memory, disk, network I/O, and per-process tables, collected via a single SSH exec
+- **Multi-vendor GPU metrics** — NVIDIA (`nvidia-smi`, plus `dcgmi` when a host engine already runs), AMD ROCm (`rocm-smi`, `amd-smi`) and sysfs (`amdgpu`), and Intel (`intel_gpu_top`, `xpu-smi`) — including XID errors, ECC counts and NVLink state
+- **Forensic logs & storage footprint** — query `journalctl`, syslog, `auth.log`, and kernel `dmesg` with live `/var/log` size and journal disk usage badges, evidence search, auto-refresh (5s / 10s / 30s / 60s / manual), and `.log` export
+- **ATOP historical replay** — browse historical activity dates and interval snapshots, and extract top CPU / memory / disk processes per interval
+- **Forecasts — disk-full prediction from history you already store** — a per-mount days-until-full projection (least-squares slope over the retained samples, MAD-based outlier rejection, and a confidence band) plus a 14-day per-core load baseline with abnormal-load flags. No ML and no new dependencies: slope, MAD, and honest uncertainty. Outcomes `insufficient_data`, `flat`, `not_filling` and `uncertain` are shown as themselves, never as "no risk"; a projection built on 7 days of samples says so instead of looking like a 90-day forecast. Risky projections flow into the normal alert pipeline as `forecast_risk` (fires once, deduped, suppressed by a maintenance window, auto-resolved)
+- **Out-of-band management (IPMI / Redfish)** — the one thing SSH cannot do: reach a machine whose operating system is down. A per-server BMC address plus an encrypted BMC login gives you chassis power state, power-supply and thermal sanity, and the System Event Log (the chassis-side journal: power losses, PSU and fan faults, threshold trips) — plus `power on` / `off` / `cycle` / `reset`, where the three destructive actions need a second admin's single-use approval before a packet is sent. IPMI (`lanplus`, UDP 623) runs through `ipmitool` with an argv array and no shell; Redfish is HTTPS with no new dependency. Nothing is reachable until you list the networks in `BMC_OUTBOUND_ALLOWLIST` (empty by default), an unresponsive BMC is reported as *"no answer"*, never as *"powered off"*, and there is no way to read a stored BMC password back out
+- **SSL certificate monitoring** — auto-discovered and manual domains, wildcard support, expiry badges, and a daily scan that alerts 30, 14, 7, and 1 days before expiry
+- **Scheduled reports** — asset-inventory, patch-compliance, SSL-expiry and access-review reports rendered to PDF/CSV on a cron (wall-clock in each report's own timezone) and emailed through your SMTP relay, reusing the exact queries the UI screens run. The access review answers the recurring audit question — who still has SSH access, who approved it, when does it expire — and deliberately carries no host account names, IPs, or credential material. Every run, send and download is audited; artifacts live outside the checkout with a retention window
+- **Prometheus** — a fleet exporter at `/api/v1/metrics`, `http_sd_configs` service discovery at `/api/v1/prometheus/sd`, and a ready-made scrape config and Grafana dashboard
+
+</details>
+
+<details open>
+<summary><b>Automation</b></summary>
+
+- **Cron job editor** — view and edit every crontab on a host (user crontabs, `/etc/crontab`, `/etc/cron.d`) from the server page, with a schedule builder, plain-English descriptions, next run times in the host's time zone, a raw editor, diff preview before saving, and "run now". Saves are refused if the file changed on the host since you loaded it, and the previous version is backed up on the host. systemd timers are listed read-only
+- **Cron heartbeat monitoring** — one switch wraps a cron job so it checks in with RackMap after every run; a missed, late, or failing run raises an alert. Heartbeats also work for anything that can call a URL (systemd `OnFailure=`, Kubernetes CronJobs, scripts)
+- **Runbooks** — saved, parameterised scripts run across a set of servers chosen by tag, environment, location, or name, with a target preview, dry run, per-host live output, cancel/rerun, schedules, and a two-person approval step for root or sensitive runs
+- **Bulk / fleet actions** — multi-select hosts in the servers table and run one existing operation over the whole selection: add/remove tags, check health now, mute or resume monitoring (every heartbeat on each host), book one maintenance window over the fleet, or run a patch scan. The API also accepts a selection by tag, environment, location or rack (the runbook-target semantics operators already know), with individual hosts excludable. Each action is the same service the single-host button calls, so bulk behaviour cannot drift from single-host behaviour, and the API demands exactly the permission the single-host equivalent demands before any host is touched. Every run answers with one row per host — succeeded / failed (with the host's own error) / skipped (with the machine reason: already muted, no heartbeats, no tag change) — so "checked 200 servers" never hides the three that were unreachable. Selections larger than `BULK_MAX_TARGETS` are refused with the count named, never quietly truncated. Bulk credential rotation is deliberately absent: safely changing a login password on N hosts is its own feature, not a fan-out (see roadmap T2-3).
+- **Alert channels** — Slack, Microsoft Teams, Discord, PagerDuty, Telegram, email, and signed webhooks, each subscribing to the events it cares about, with retries, a delivery log, and a test button. PagerDuty incidents open and resolve automatically
+- **Webhooks, both directions** — a generic outbound event bus that POSTs every alert event to your own receivers with HMAC signing, retries and a delivery log, and inbound ingest that lets a monitoring system or partner annotate the inventory or trigger an explicitly-marked runbook. See [Webhooks (both directions)](./webhooks.md#-webhooks-both-directions)
+- **systemd services** — a Services tab per server lists units with their state and boot setting, shows details and the journal, and can start/stop/restart/reload/enable/disable them. Protected units (SSH, networking, D-Bus, Docker, systemd-*, targets, mounts) need an admin
+- **Patch management** — a nightly fleet scan (apt, dnf, yum, zypper) of pending and security updates, reboot-required hosts, and running vs installed kernel, with "scan now" and admin-only apply (security-only or all; never reboots)
+- **Container / workload inventory** — a read-only SSH probe asks each host's own runtime (`docker ps`/`inspect`, `podman ps`, or `crictl` where present) what it is running: name, image, state, health, restarts, ports, mounts, and the compose project from labels. A Containers tab per server and a fleet view answer "what runs on this box" and "which box runs this image". Zero rows come with the probe's own reason ("docker not found", "permission denied — is the SSH user in the docker group?"), never a plausible-looking zero. It stores current state plus a bounded change log (added/removed/restarted) — no time series; periodic sweeps are opt-in (`CONTAINER_SCAN_ENABLED`, default off). Kubernetes orchestration is explicitly out of scope; a K8s node is inventoried as its CRI runtime reports it.
+- **Drift detection** — nightly snapshots of accounts, privileged group members, sudoers rules, crontabs, listening ports, enabled units, and authorized SSH keys, compared with an accepted baseline; a new root key, sudoers rule, uid-0 account or privileged member is flagged critical
+- **Compliance policies (desired state)** — where drift answers *"what changed on this host?"*, compliance answers *"what must be true on every applicable host, and who is violating it right now?"*. A policy asserts exactly one thing from a **closed** set — `sshd PermitRootLogin`/`PasswordAuthentication`/`PermitEmptyPasswords`/`X11Forwarding` = a specific value, NTP synchronised, or the host timezone equals an IANA zone — applied to every server, or those matching a tag, environment or location. You choose what must hold; you can never type a command, because each kind maps to a fixed read-only probe (`sshd -T`, falling back to `/etc/ssh/sshd_config`; `timedatectl`, `chronyc`, `ntpq`, `readlink /etc/localtime`). One SSH exec per host evaluates every applicable policy, one verdict is stored per (policy, host), and a transition into `fail` opens exactly one violation that only a genuinely passing scan closes.
+- **The part that makes the score trustworthy** — a verdict is `pass`, `fail`, `unsupported` or `unknown`, and the fleet score is `pass / (pass + fail)`: a host the probe cannot read (`no sshd -T` and no readable `sshd_config`, no time daemon, a value the engine refuses to interpret) is **never** counted as passing, and a host that did not answer is not counted as failing either. Both instead lower **coverage**, which is shown next to the score everywhere — 92 % at 40 % coverage is not a result, and the UI refuses to present it as one. A score with nothing judgeable is `—`, never 0 % or 100 %
+- **Evidence pack** — `GET /api/v1/compliance/evidence.csv` exports every stored verdict with its policy, host, the exact fixed command, whether the raw capture was truncated, and the engine's one-line reading of it. `unsupported` and `unknown` are their own rows, never blank-or-pass rows. The export is audited like any other data export, so "who handed which version of the report to the auditor, when" is in the log
+- **Time-boxed access** — temporary OS accounts and SSH keys that RackMap locks, deletes, or removes at expiry, with the expiry also enforced on the host (`chage`, and `expiry-time` on OpenSSH 8.2+)
+- **Automated system updates** — check, enable, disable, or remove `unattended-upgrades` per server
+
+</details>
+
+<details open>
+<summary><b>Access & security</b></summary>
+
+- **RBAC** — admin / editor / viewer roles via Better Auth, with two-factor authentication (TOTP) and scoped API keys
+- **Access requests** — viewers and editors request SSH access or password reveal; admins approve with an expiry window
+- **Credential vault** — envelope encryption (PBKDF2, 100k iterations, SHA-512) where the master passphrase is never stored in the database. Unlocking sends the passphrase to the server, which performs the key derivation, so run RackMap behind TLS. Opting in to auto-unlock writes the passphrase to `.env` on the host
+- **SSH dual-mode auth** — public key first, with automatic fallback to password and PAM keyboard-interactive; host keys are pinned per endpoint (`SSH_HOST_POLICY`)
+- **Browser SSH terminal** — full xterm.js terminal over WebSocket, admin-only, off by default behind `SSH_ENABLED`
+- **SSH certificate authority** — OpenSSH user CA with short-lived certificates (`SSH_CA_DEFAULT_TTL_MINUTES`, default 8 h) instead of long-lived keys in `authorized_keys`. Operators register their own public key and prove possession by signing a challenge; the certificate is capped by the expiry of the access request it belongs to. On the host the only change is one `TrustedUserCAKeys` line — **no agent, no package, nothing installed**. `ssh-keygen` does all the crypto
+- **Session recording** — every browser terminal session is recorded server-side as asciicast v1.1 (`asciinema play` reads it; so can `grep`). Replayable in-app, searchable transcripts, download as `.cast`, an hourly retention sweep (`SSH_RECORDING_RETENTION_DAYS`, default 90 days), a per-file byte cap, and every read and search is itself audited
+- **Command filtering** — an optional deny-list evaluated on the command text in the terminal before it reaches the host, with every refusal recorded and the matching rule named. It is a policy signal that stops the obvious catastrophic typo, and the product says so in its own banner: it cannot see history recall or an interpreter, so it is **not** a sandbox
+- **OS user & sudoers management** — create, update, lock/unlock, and delete Linux accounts with full options (`-m`, `-r`, custom shells, secondary groups, custom UID/GID, sudoers rules). Root work runs as an uploaded script with sudo probed first, so the password never appears on the remote command line. Editors cannot grant sudo or privileged groups or touch root-equivalent accounts. If sudo rejects the stored password, the dialog asks for it once, and the password is never stored
+- **Sign-in protection** — per-IP and per-account sign-in rate limits
+- **Audit log** — every data mutation, root action, and auth event with actor, IP, and a before/after JSON diff viewer
+
+</details>
+
+<details open>
+<summary><b>Workflow & UX</b></summary>
+
+- **Universal pagination** — rows-per-page selector (10 / 25 / 50 / 100), range display, and numbered pages across every table
+- **Saved views** — save and reuse server-list filters
+- **Customer portal** — a public dark-mode product showcase at `/portal` with an interactive mock console and pricing comparison
+- **Single-command deploy** — `make up` for production, with PostgreSQL 18 and nightly `pg_dump` backups included
+
+</details>
+
+---
+
+## 📡 Agentless Metrics
+
+Nothing is installed on monitored servers. Each poll:
+
+1. SSHs into the target using the stored (encrypted) credentials
+2. Runs a single read-only compound shell command reading from `/proc`, `ps`, `df`, and whatever GPU tools that host already has
+3. Parses the output server-side and returns typed JSON
+4. The browser polls every 5 seconds while the detail view is open
+
+### GPU vendor support
+
+Detection is per host and per vendor: the probe script checks what exists and runs
+only that. A host with no GPU, a tool that is missing, or a tool that errors
+produces **no rows and a reason** — never a 0%-utilisation row invented from
+nothing.
+
+| Priority | Vendor | Detection | Tools used |
+|:--------:|--------|-----------|------------|
+| 1 | NVIDIA | `nvidia-smi -L` | `nvidia-smi` (CSV + `-q -d ECC` + `nvlink -s`), `dcgmi` when a host engine already runs |
+| 2 | AMD (ROCm) | `rocm-smi` on `PATH` | `rocm-smi --showcsv`, `amd-smi` |
+| 3 | AMD (sysfs) | `/sys/class/drm/card*/device/gpu_busy_percent` | kernel `amdgpu` driver — no extra tools |
+| 4 | Intel | `intel_gpu_top` / `xpu-smi` on `PATH`, or `/sys/class/drm` | `intel_gpu_top -c 1 -J`, `xpu-smi dump` |
+| — | Identity only | `/sys/bus/pci/devices` vendor+device ids | none — a present card you cannot read is still counted, with the reason recorded |
+
+Every vendor normalizes to **utilization %, VRAM used/total (MiB), temperature and
+junction temperature, power draw and power limit, P-state and clocks, ECC
+correctable/uncorrectable (NVIDIA volatile *and* aggregate, plus row-remap state),
+XID codes read from the host kernel log, per-link NVLink state, and the compute
+processes on each card** — with `null` rather than 0 wherever the vendor could not
+answer. The `source` label on the Prometheus export records which tool produced a
+number, which is how you tell "idle" from "this is all that host would report".
+
+Everything is read-only and nothing is installed: the probe excludes every
+`nvidia-smi` flag that changes host state (`-am`, `-pm`, `-rac`, `-lgc`, `-pl`,
+`-c`, `--reset*`, `--clear-*`), every `dcgmi health/action/diag` subcommand and all
+`DCGM_FI_PROF_*` fields (profiling mode has to be enabled on the host), all
+`rocm-smi --set*` / `amd-smi set`, and the streaming mode of `intel_gpu_top`. A
+capability that needs a host change is left out rather than silently enabled.
+
+### GPU fleet economics and inference endpoints
+
+`GET /api/v1/gpu/report` (and the **GPU fleet** page) joins the inventory you
+already keep — `Server.gpuCount`, `Server.gpuType`, `Allocated To` — with sample
+history:
+
+- **idle GPUs** — at or below `GPU_IDLE_UTIL_PCT` (5%) for `GPU_IDLE_SUSTAINED_HOURS`
+  (6 h) continuously, with an alert on the same rule; a gap in the data reads as
+  "unknown", never "idle", so an unmonitored card is never silently reclaimed
+- **$/GPU-hour and $/month** from prices **you** enter — RackMap ships no price
+  index and never fetches one, so an unpriced type contributes utilisation but no
+  dollars, and costs are never understated as $0
+- **$/token** from the endpoint's measured throughput
+- **right-size this fleet** — how many GPUs carry today's load at
+  `GPU_RIGHTSIZING_TARGET_UTIL_PCT`, and what that saves per month
+
+Inference endpoints are polled agentlessly over HTTP: **vLLM** `/metrics`, **Ollama**
+`/_/metrics`, **llama.cpp** `/metrics` + `/v1/models`, giving queue depth, KV-cache
+utilisation, tokens/sec and time-to-first-token. Probes go through the same SSRF /
+timeout / size-cap discipline as alert webhooks, under separate `INFERENCE_OUTBOUND_*`
+switches, so monitoring a LAN inference server never widens what a webhook may reach.
+Prometheus series and the Grafana panels are documented in
+[contrib/README.md](../contrib/README.md).

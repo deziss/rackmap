@@ -10,8 +10,8 @@
 >
 > This document describes (1) the current state, verified from code, and (2) a recommended
 > destination with reasoning. The two are clearly separated. If you are here to find out
-> what you get for free, read the README's
-> [Licensing Tiers](../README.md#-licensing-tiers-licencia) table — **that** is reality.
+> what you get for free, read the
+> [Licensing Tiers](./licensing.md#-licensing-tiers-licencia) table — **that** is reality.
 
 ---
 
