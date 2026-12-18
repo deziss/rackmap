@@ -65,6 +65,7 @@ import { bulkRoutes } from "./modules/bulk/bulk.routes.js";
 import { complianceRoutes } from "./modules/compliance/compliance.routes.js";
 import { serverComplianceRoutes } from "./modules/compliance/server-compliance.routes.js";
 import { serverBmcRoutes, bmcCredentialRoutes } from "./modules/bmc/bmc.routes.js";
+import { netboxRoutes } from "./modules/netbox/netbox.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -244,6 +245,9 @@ export function createApp() {
   // T2-3 bulk / fleet actions: one operation over a selection. Permission-gated
   // per operation in the module; the guards run before the fan-out, not inside it.
   app.route("/api/v1/bulk", bulkRoutes);
+  // T3-A publish-to-NetBox: target book (sealed tokens), dry-run preview,
+  // background sync runs. Authenticated, per-route permission-guarded.
+  app.route("/api/v1/netbox", netboxRoutes);
   // T2-4 compliance policies: desired state, fleet score, evidence pack.
   app.route("/api/v1/compliance", complianceRoutes);
   // "under maintenance" badges, off the resource's own path.
