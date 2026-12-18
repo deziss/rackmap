@@ -213,6 +213,48 @@ export const EnvSchema = z.object({
     .transform((v) => v === "true"),
   INFERENCE_OUTBOUND_ALLOWLIST: z.string().default(""),
 
+  // ── T2-2 out-of-band management (IPMI / Redfish / iLO) ──────────────────────
+  // Deliberately its own allowlist-only rule, with NO `..._ALLOW_PRIVATE`
+  // sibling: see lib/outbound-http.ts `getBmcPolicy`. In short — a blanket
+  // "private is fine" switch would let anyone with bmc.control walk the internal
+  // network, so reaching a BMC requires the permission AND an address an
+  // operator listed here. Empty default = RackMap contacts no BMC at all.
+  // Comma-separated hostnames, `*.suffix`, IPs and CIDRs, e.g.
+  //   BMC_OUTBOUND_ALLOWLIST="10.20.0.0/24,idrac-01.dc.example.com"
+  BMC_OUTBOUND_ALLOWLIST: z.string().default(""),
+  /** Redfish request/response budget, and the cap on the DNS step's caller. */
+  BMC_REDFISH_TIMEOUT_MS: z.coerce.number().int().min(500).default(8_000),
+  /** Redfish service root + System document are small; SELs and sensor lists less so. */
+  BMC_REDFISH_MAX_RESPONSE_BYTES: z.coerce.number().int().min(4_096).default(524_288),
+  /**
+   * Fleet-wide opt-in to SKIP TLS certificate verification for Redfish.
+   *
+   * `false` (default) is the correct posture: BMCs ship self-signed
+   * certificates, but every current firmware supports installing a CA the
+   * operator controls, and an uncertified TLS channel to a management
+   * controller leaks the chassis password to anyone on-path. Prefer (in order)
+   * a proper CA on the BMC, then per-credential `tlsMode: "insecure"` for the
+   * handful of boxes that cannot do certificates, then this.
+   *
+   * Setting it true affects ONLY the `bmc` outbound rule (enforced in
+   * sendRequest) and logs once on first use.
+   */
+  BMC_TLS_INSECURE_DEFAULT: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  /** How many SEL entries a listing fetch asks the BMC for at most. */
+  BMC_SEL_MAX_ENTRIES: z.coerce.number().int().min(1).max(2_000).default(300),
+  /** Wall-clock cap on an `ipmitool` invocation. BMCs hang; a hung probe must not. */
+  BMC_IPMITOOL_TIMEOUT_MS: z.coerce.number().int().min(1_000).default(20_000),
+  /**
+   * Path to the `ipmitool` binary. It is NOT installed in the RackMap image
+   * (see the Dockerfile note in the feature docs): leaving this unset makes
+   * IPMI a clean "ipmitool is not installed" result rather than a crash, and
+   * operators who want IPMI install the package themselves and point this at it.
+   */
+  BMC_IPMITOOL_PATH: z.string().default("ipmitool"),
+
   // M13 — gates ONLY the browser SSH terminal websocket (ws/ssh.ws.ts), off by default.
   // This is not a general remote-execution kill-switch: /os-users, /logs, /atop/*,
   // /auto-discover and /auto-update still run remote commands over SSH when it is false.
