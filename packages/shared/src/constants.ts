@@ -350,6 +350,15 @@ export const AUDIT_ACTIONS = [
    * /:id and audits api_key.revoke like every other token, so there is no
    * second revoke verb here. */
   "file.transfer_token",
+  // T5-FM-JOBS: scheduled backup jobs. `file.backup_run` covers BOTH a real
+  // execution and a refused (overlap) trigger, because the audit question is
+  // "what happened with this job", and the row's payload carries the status.
+  "file.backup_job_create",
+  "file.backup_job_update",
+  "file.backup_job_delete",
+  "file.backup_job_enable",
+  "file.backup_job_disable",
+  "file.backup_run",
   /** Remote retention run. Emitted once per run (dry-run included) with prefix, age and outcomes. */
   "object_store.retention_prune",
   /** Retention refused to run (missing/unsafe prefix, disabled destination). A near-miss worth keeping. */

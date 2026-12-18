@@ -26,6 +26,7 @@ import { startForecastScheduler, stopForecastScheduler } from "./services/foreca
 import { startReportScheduler, stopReportScheduler } from "./services/reports/scheduler.js";
 import { startComplianceScheduler, stopComplianceScheduler } from "./services/compliance/scheduler.js";
 import { startFilesVersionSweeper, stopFilesVersionSweeper } from "./services/files/prune.js";
+import { startBackupScheduler, stopBackupScheduler } from "./services/files/backup-scheduler.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
 import { initOtel, shutdownOtel } from "./lib/otel.js";
@@ -94,6 +95,7 @@ async function main() {
     // T5-FM-EDIT: version retention + blob GC (S3-lifecycle analogue). Own job
     // lock, own lease; nothing is armed unless FILES_ENABLED && FILES_EDIT_ENABLED.
     startFilesVersionSweeper();
+    startBackupScheduler();
   });
 
   injectWebSocket(server as unknown as Server);
@@ -123,6 +125,7 @@ async function main() {
     stopForecastScheduler();
     stopReportScheduler();
     stopComplianceScheduler();
+    stopBackupScheduler();
     stopFilesVersionSweeper();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
     // Flush the last trace batch AFTER runbook shutdown, so the spans the
