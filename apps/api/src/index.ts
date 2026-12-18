@@ -9,6 +9,7 @@ import { scheduleBackup, stopBackup } from "./services/backup.service.js";
 import { setupWebSocket } from "./ws/ssh.ws.js";
 import { startAlertScheduler, stopAlertScheduler } from "./services/alert.service.js";
 import { startAlertDispatcher, stopAlertDispatcher } from "./services/alerting/dispatcher.js";
+import { startWebhookDispatcher, stopWebhookDispatcher } from "./services/webhooks/dispatcher.js";
 import { syncEnvAlertChannels } from "./services/alert-channel.service.js";
 import { startSslDailyScan, stopSslDailyScan } from "./services/ssl-daily-scan.js";
 import { startHeartbeatScheduler, stopHeartbeatScheduler } from "./services/heartbeat.service.js";
@@ -49,6 +50,10 @@ async function main() {
     startAlertScheduler();
     scheduleBackup();
     startAlertDispatcher();
+    // The T2-6 outbound event bus: same outbox design as the alert dispatcher, its own
+    // loop and its own prune job lock, so a broken webhook receiver cannot stall
+    // alert delivery (or vice versa).
+    startWebhookDispatcher();
     startSslDailyScan();
     startHeartbeatScheduler();
     startRunbookBackground();
@@ -79,6 +84,7 @@ async function main() {
     stopBackup();
     stopAlertScheduler();
     stopAlertDispatcher();
+    stopWebhookDispatcher();
     stopSslDailyScan();
     stopHeartbeatScheduler();
     stopPatchScheduler();

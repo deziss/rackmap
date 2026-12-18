@@ -3,7 +3,9 @@ import type { AlertEventType, AlertSeverity } from "@inv/shared";
 import { hasScopeFilters, matchesFilters, parseFilters, resolveEventScope, type EventScope } from "./filters.js";
 import { getLicensedChannelIds, isLicensed, UNLICENSED_REASON } from "./license.js";
 import { kickDispatcher } from "./dispatcher.js";
-import { decideAlertSuppression, NOT_SUPPRESSED, type SuppressionDecision } from "../maintenance/store.js";
+import { decideEventSuppression, eventIsSuppressible, suppressionReason } from "../webhooks/suppression.js";
+import { queueEventDeliveries } from "../webhooks/bus.js";
+import { kickWebhookDispatcher } from "../webhooks/dispatcher.js";
 // escalation.ts imports emitAlert back, so the cycle is broken with a dynamic
 // import at the call site rather than a static one here.
 const escalation = () => import("../maintenance/escalation.js");
@@ -46,25 +48,14 @@ export interface AlertEventInput {
 }
 
 /**
- * The delivery-log explanation for a window-suppressed alert. Wording matters:
- * this string is the entire answer to "why did Slack not get this?", so it names
- * the window, says when it ends, and (for dependent suppression) names the host
- * whose downtime did the silencing.
+ * The maintenance-window rule itself lives in services/webhooks/suppression.ts,
+ * which T2-6 introduced as the ONE place both delivery systems (alert channels
+ * here, the outbound webhook bus there) decide what a window silences, plus the
+ * `escalation` exemption and the reason string. `eventIsSuppressible` is imported
+ * above as the rule; `suppressionReason` is the delivery-log wording. Both are
+ * re-exported because callers and tests already import them from this module.
  */
-export function suppressionReason(d: SuppressionDecision): string {
-  if (d.suppressedBy === "dependent_host") {
-    return (
-      `Suppressed: host ${d.windowName ? `"${d.windowName}" is under maintenance` : "is down"}, ` +
-      `so alerts for services running on it are silenced until ${d.windowEndsAt?.toISOString() ?? "the host recovers"}`
-    );
-  }
-  return `Suppressed: maintenance window "${d.windowName}" until ${d.windowEndsAt?.toISOString() ?? "unknown"}`;
-}
-
-/** A resolve must never be dropped: it closes the incident the trigger opened. */
-function suppressible(e: AlertEventInput, decision: SuppressionDecision): boolean {
-  return decision.suppressed && (e.action ?? "info") !== "resolve";
-}
+export { suppressionReason, eventIsSuppressible as suppressible };
 
 /** Postgres text columns reject NUL; titles/summaries come from hosts and job output. */
 function clean(s: string, max: number): string {
@@ -103,58 +94,74 @@ export async function emitAlert(e: AlertEventInput): Promise<{ eventId: number; 
   });
 
   let queued = 0;
+  let webhookQueued = 0;
   try {
     const channels = await prisma.alertChannel.findMany({
       where: { enabled: true, events: { has: e.type } },
       select: { id: true, filters: true },
       orderBy: { id: "asc" },
     });
-    if (channels.length === 0) return { eventId: event.id, queued: 0 };
+    // No enabled channel wants this type: skip the channel work, NOT the whole
+    // fan-out. An install whose only subscriber is a webhook endpoint must still
+    // get its deliveries.
+    if (channels.length > 0) {
+      const parsed = channels.map((c) => ({ id: c.id, filters: parseFilters(c.filters) }));
+      // Only look the server up when some channel actually filters on scope.
+      let scope: EventScope = {
+        serverId: e.serverId ?? null,
+        tagIds: e.tagIds ?? [],
+        environment: e.environment ?? null,
+        scoped: !!(e.serverId || e.serviceId || e.tagIds?.length || e.environment),
+      };
+      const needsScope = parsed.some((c) => hasScopeFilters(c.filters));
 
-    const parsed = channels.map((c) => ({ id: c.id, filters: parseFilters(c.filters) }));
-    // Only look the server up when some channel actually filters on scope.
-    let scope: EventScope = {
-      serverId: e.serverId ?? null,
-      tagIds: e.tagIds ?? [],
-      environment: e.environment ?? null,
-      scoped: !!(e.serverId || e.serviceId || e.tagIds?.length || e.environment),
-    };
-    const needsScope = parsed.some((c) => hasScopeFilters(c.filters));
+      // Maintenance windows (T1-3), through the shared rule (services/webhooks/
+      // suppression.ts) so the webhook bus and the channels never disagree — the
+      // `escalation` exemption lives there. Resolved BEFORE the scope lookup so a
+      // covered host skips that query too. The event row above is already written
+      // and stays written: suppression hides the delivery, never the data, which is
+      // what lets the UI and a status page say "this was maintenance" instead of
+      // nothing.
+      const window = await decideEventSuppression({ type: e.type, action: e.action, serverId: e.serverId, serviceId: e.serviceId });
+      const windowed = eventIsSuppressible({ type: e.type, action: e.action }, window);
+      if (windowed || needsScope) scope = await resolveEventScope(e);
 
-    // Maintenance windows (T1-3). Resolved BEFORE the scope lookup so a covered
-    // host skips that query too. The event row above is already written and stays
-    // written: suppression hides the delivery, never the data, which is what lets
-    // the UI and a status page say "this was maintenance" instead of nothing.
-    //
-    // Exception: an "escalation" event is a chain the operator explicitly wrote,
-    // and the policy itself decides whether it respects maintenance
-    // (EscalationPolicy.respectMaintenance). Silencing it here too would overrule
-    // a policy that deliberately says otherwise.
-    const window = e.type === "escalation" ? NOT_SUPPRESSED : await decideAlertSuppression({ serverId: e.serverId, serviceId: e.serviceId });
-    const windowed = suppressible(e, window);
-    if (windowed || needsScope) scope = await resolveEventScope(e);
-
-    const licensed = await getLicensedChannelIds();
-    const action = e.action ?? "info";
-    // One reason string per (channel, suppression) pair is enough; compute once.
-    const reason = windowed ? suppressionReason(window) : null;
-    const rows = parsed
-      .filter((c) => matchesFilters(c.filters, { severity: e.severity, action }, scope))
-      .map((c) =>
-        windowed
-          ? { eventId: event.id, channelId: c.id, status: "suppressed", lastError: reason }
-          : isLicensed(licensed, c.id)
-            ? { eventId: event.id, channelId: c.id, status: "pending" }
-            : { eventId: event.id, channelId: c.id, status: "suppressed", lastError: UNLICENSED_REASON },
-      );
-    if (rows.length > 0) {
-      await prisma.alertDelivery.createMany({ data: rows });
-      queued = rows.filter((r) => r.status === "pending").length;
+      const licensed = await getLicensedChannelIds();
+      const action = e.action ?? "info";
+      // One reason string per (channel, suppression) pair is enough; compute once.
+      const reason = windowed ? suppressionReason(window) : null;
+      const rows = parsed
+        .filter((c) => matchesFilters(c.filters, { severity: e.severity, action }, scope))
+        .map((c) =>
+          windowed
+            ? { eventId: event.id, channelId: c.id, status: "suppressed", lastError: reason }
+            : isLicensed(licensed, c.id)
+              ? { eventId: event.id, channelId: c.id, status: "pending" }
+              : { eventId: event.id, channelId: c.id, status: "suppressed", lastError: UNLICENSED_REASON },
+        );
+      if (rows.length > 0) {
+        await prisma.alertDelivery.createMany({ data: rows });
+        queued = rows.filter((r) => r.status === "pending").length;
+      }
     }
   } catch (err) {
     // The event itself is recorded; a fan-out failure must not break the caller
     // (a status flip, a heartbeat ping). Log without payload — it can be large.
     console.error(`[alerts] fan-out failed for event ${event.id}:`, (err as Error).message);
+  }
+
+  // T2-6 event bus: the SAME event row, fanned out to the webhook endpoints from
+  // this one emission point — there is deliberately no second emitter anywhere
+  // else, because a second one would be a second thing to keep in step with
+  // maintenance windows, severities and filters, and it would drift within a
+  // release. Separate try/catch from the channels above: a broken endpoint must
+  // not cost a Slack delivery, and vice versa. Suppression is decided inside
+  // bus.ts through the same shared rule, so both systems answer a window
+  // identically.
+  try {
+    webhookQueued = (await queueEventDeliveries(event.id, e)).queued;
+  } catch (err) {
+    console.error(`[webhooks] fan-out failed for event ${event.id}:`, (err as Error).message);
   }
 
   // Escalation chains (T1-3) ride the same event: a trigger opens a run for every
@@ -191,5 +198,6 @@ export async function emitAlert(e: AlertEventInput): Promise<{ eventId: number; 
   }
 
   if (queued > 0) kickDispatcher();
+  if (webhookQueued > 0) kickWebhookDispatcher();
   return { eventId: event.id, queued };
 }
