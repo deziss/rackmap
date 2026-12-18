@@ -12,7 +12,7 @@ import { useT } from "@/i18n/LangProvider";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { RackMapLogo } from "@/components/rackmap-logo";
-import { BarChart3, Building2, ChevronLeft, ChevronRight, Clock, CloudSync, Cpu, FileBarChart2, FileClock, FolderTree, GitCompareArrows, Globe, HeartPulse, KeyRound, LayoutDashboard, List, Lock, LogOut, MonitorDot, PackageCheck, PhoneCall, PlayCircle, Radar, Scale, SendToBack, Server, ServerCog, Settings, Shield, ShieldCheck, Sparkles, Terminal, TimerReset, TrendingUp, Users, Webhook, Wrench } from "lucide-react";
+import { BarChart3, Building2, CalendarClock, ChevronLeft, ChevronRight, Clock, CloudSync, Cpu, FileBarChart2, FileClock, FolderTree, GitCompareArrows, Globe, HeartPulse, KeyRound, LayoutDashboard, List, Lock, LogOut, MonitorDot, PackageCheck, PhoneCall, PlayCircle, Radar, Scale, SendToBack, Server, ServerCog, Settings, Shield, ShieldCheck, Sparkles, Terminal, TimerReset, TrendingUp, Users, Webhook, Wrench } from "lucide-react";
 
 interface User {
   id: string;
@@ -60,6 +60,7 @@ type NavPath =
   | "/discovery"
   | "/cloud-sync"
   | "/files"
+  | "/files/jobs"
   | "/authentication"
   | "/tenants";
 
@@ -126,6 +127,10 @@ const navSections: NavSection[] = [
       // feature must not show a dead link. filesEnabled is always present in
       // /me (false when off), so a plain falsy check is the honest test.
       { to: "/files", labelKey: "nav.item_files", icon: FolderTree, permission: "file.read" },
+      // T5-FM-JOBS: same philosophy as /files — the flag hides an install that
+      // has no backups at all; file.read shows the list to viewers (a failed
+      // nightly backup is exactly what an on-call viewer must be able to open).
+      { to: "/files/jobs", labelKey: "nav.item_files_jobs", icon: CalendarClock, permission: "file.read" },
     ],
   },
   {
@@ -240,6 +245,10 @@ export function Sidebar({ user }: SidebarProps) {
               // mspEnabled is absent whenever MSP is off -> entry hidden.
               if (item.to === "/tenants" && me && !me.features.mspEnabled) return false;
               if (item.to === "/files" && me && !me.features.filesEnabled) return false;
+              // backupEnabled (T5-FM-JOBS) is always present on /me and only
+              // true under BOTH FILES_ENABLED and FILES_BACKUP_ENABLED — the
+              // same conjunction the routes off-gate on, so nav and API agree.
+              if (item.to === "/files/jobs" && me && !me.features.backupEnabled) return false;
               if (item.permission && me && !me.can?.[item.permission]) return false;
               return true;
             });

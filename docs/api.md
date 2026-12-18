@@ -519,6 +519,39 @@ POST            /api/v1/files/roots/:ident/transfer-token   file.command + file.
                 DELETE /api/v1/api-keys/:id. Audited (file.transfer_token) as public 10-char prefix +
                 expiry — the raw key exists in exactly one response body, never in an audit row.
 
+# Files — scheduled backup jobs (T5 wave 5). Extra gate: the WHOLE subtree 404s unless
+# FILES_ENABLED *and* FILES_BACKUP_ENABLED (and /me's features.backupEnabled says which).
+# Reads are file.read; every write (create/edit/delete/enable/disable/run) is file.backup.
+GET|POST        /api/v1/files/jobs         List (file.read) / create (file.backup, 201).
+                Body has NO path/host/prefix/credential field — storage is addressed by ROOT IDS
+                only, and the schema .strict()s the attempt away. Schedule below the
+                FILES_BACKUP_MIN_INTERVAL_MIN floor, never-firing day/weekday combos, destPath
+                inside sourcePath (same root) and read-only destinations are 400/409.
+GET|PATCH|DELETE /api/v1/files/jobs/:id    Patches validate against the MERGED job (a schedule-only
+                edit still meets the stored timezone; a path edit still dodges the source subtree).
+                DELETE removes rows only — the job's existing backup FILES stay on the destination.
+POST            /api/v1/files/jobs/:id/enable|disable   (file.backup) arms/disarms the croner job.
+POST            /api/v1/files/jobs/:id/run  Run now (file.backup). 202 = a run happened, whose
+                ok/partial/failed verdict lives in the BODY (never inferred from 2xx); 409 = the
+                per-job lease is held (a run is in progress) — and even that refusal writes a
+                skipped-overlap run row. Audited (file.backup_run): trigger, sha256, status,
+                rotation counts — never an absolute path or a credential.
+GET             /api/v1/files/jobs/:id/runs?before=&limit=  Keyset-paged history (file.read).
+                Bytes are DECIMAL STRINGS (a backup set exceeds 2^53); counts are null until the
+                run got far enough to have them (null != 0: "never looked" vs "looked, found none").
+GET             /api/v1/files/jobs/runs/:runId   One run WITH its bounded per-item detail +
+                detailTruncated + the filter snapshot taken AT RUN CREATION (editing the job
+                afterwards never rewrites history).
+POST            /api/v1/files/jobs/preview  file.read. Runs THE SAME enumerator the job runs
+                (previewMatch over compileFilter — one engine, no second matcher): matched,
+                totalBytes, scanned, 50-path sample, truncated, dirsPruned, stopReason and
+                describe() lines, under FILES_BACKUP_PREVIEW_SCAN_MAX. Accepts a stored jobId or an
+                ad-hoc {sourceRootId, sourcePath, filters} — a form previews what it is about to save.
+GET             /api/v1/files/jobs/validate-schedule?expr=&tz=&count=  Croner's honest next N fires
+                + minGapMinutes + the floor verdict. Even an expression this deployment would refuse
+                to save gets its real nextRuns, plus an error naming FILES_BACKUP_MIN_INTERVAL_MIN —
+                advisory here, strict at save time.
+
 # License & checkout
 GET    /api/v1/license
 POST   /api/v1/license/{activate,deactivate}     (admin)

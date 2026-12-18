@@ -621,3 +621,196 @@ export async function opsUpload(ident: string, dir: string, files: File[]): Prom
 export function browseDownloadArchivedUrl(ident: string, path: string, as: string): string {
   return `${R(ident, "/download")}?path=${encodeURIComponent(path)}&as=${encodeURIComponent(as)}`;
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+ * T5-FM-JOBS: scheduled backups. Mirrors apps/api/src/services/files/
+ * backup-jobs.ts (jobDto/runDto/RunSummary/preview) by hand; bytes fields are
+ * DECIMAL STRINGS — a backup set exceeds 2^53, so the API never sends them as
+ * numbers and these types refuse numbers too.
+ * ═════════════════════════════════════════════════════════════════════════ */
+
+const JOBS = "/api/v1/files/jobs";
+
+export const jobsKeys = {
+  list: () => [...filesKeys.all, "jobs", "list"] as const,
+  job: (id: number) => [...filesKeys.all, "jobs", "job", id] as const,
+  runs: (id: number, before?: number | null) => [...filesKeys.all, "jobs", "runs", id, before ?? ""] as const,
+  run: (runId: number) => [...filesKeys.all, "jobs", "run", runId] as const,
+};
+
+export type BackupMode = "compressed" | "copy";
+export type BackupArchiveFormat = "tar" | "tar.gz" | "tar.zst" | "zip";
+
+export interface BackupJobDto {
+  id: number;
+  tenantId: number;
+  name: string;
+  enabled: boolean;
+  sourceRootId: number;
+  sourceRootName: string | null;
+  sourcePath: string;
+  destRootId: number;
+  destRootName: string | null;
+  destPath: string;
+  mode: BackupMode;
+  format: BackupArchiveFormat;
+  keep: number;
+  /** Output-name prefix chosen server-side from the name (unique per tenant). */
+  stem: string;
+  filters: unknown;
+  schedule: string;
+  timezone: string;
+  options: unknown;
+  lastRunAt: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+  lastOutput: string | null;
+  consecutiveFailures: number;
+  nextRunAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Run row WITHOUT detail (the paged list). bytes* are decimal strings. */
+export interface BackupRunDto {
+  id: number;
+  jobId: number;
+  startedAt: string;
+  finishedAt: string | null;
+  status: string;
+  matched: number | null;
+  copied: number | null;
+  skipped: number | null;
+  bytesIn: string | null;
+  bytesOut: string | null;
+  archiveKey: string | null;
+  error: string | null;
+  stopReason: string | null;
+  filtersSnapshot: unknown;
+}
+
+/** One run WITH its bounded per-item detail (skipped list + truncation flag). */
+export interface BackupRunDetailDto extends BackupRunDto {
+  detail: unknown[];
+  detailTruncated: boolean;
+}
+
+export interface BackupRunsPage {
+  runs: BackupRunDto[];
+  nextBefore: number | null;
+}
+
+/** POST /jobs/preview — the SAME enumerator a run walks (file:read). */
+export interface BackupPreviewResult {
+  jobId?: number;
+  name?: string;
+  matched: number;
+  totalBytes: number;
+  scanned: number;
+  sample: string[];
+  truncated: boolean;
+  dirsPruned: number;
+  stopReason: string | null;
+  /** compileFilter's own explanation lines — the UI quotes the engine verbatim. */
+  describe: string[];
+  rootId: number;
+  rootName: string;
+  sourcePath: string;
+}
+
+/** GET /jobs/validate-schedule — croner's verdict; cronstrue runs client-side. */
+export interface BackupScheduleEcho {
+  ok: boolean;
+  expr?: string;
+  timezone: string;
+  nextRuns: string[];
+  minGapMinutes: number | null;
+  error?: string;
+}
+
+/** 202 body of POST /jobs/:id/run (and the `run` of a 409 skipped-overlap). */
+export interface BackupRunSummary {
+  runId: number;
+  jobId: number;
+  status: string;
+  matched: number | null;
+  copied: number | null;
+  skipped: number | null;
+  bytesIn: string | null;
+  bytesOut: string | null;
+  archiveKey: string | null;
+  stopReason: string | null;
+  error: string | null;
+  notes: string[];
+  durationMs: number | null;
+}
+
+export interface BackupJobInput {
+  name: string;
+  sourceRootId: number;
+  sourcePath: string;
+  destRootId: number;
+  destPath: string;
+  mode?: BackupMode;
+  format?: BackupArchiveFormat;
+  keep?: number;
+  filters: unknown;
+  schedule: string;
+  timezone?: string;
+  options?: Record<string, unknown> | null;
+  enabled?: boolean;
+}
+
+export function fetchBackupJobs(): Promise<{ jobs: BackupJobDto[]; enabled: boolean }> {
+  return apiFetch<{ jobs: BackupJobDto[]; enabled: boolean }>(JOBS);
+}
+
+export function createBackupJob(input: BackupJobInput): Promise<{ job: BackupJobDto }> {
+  return apiFetch<{ job: BackupJobDto }>(JOBS, { method: "POST", body: JSON.stringify(input) });
+}
+
+export function updateBackupJob(id: number, patch: Partial<BackupJobInput>): Promise<{ job: BackupJobDto }> {
+  return apiFetch<{ job: BackupJobDto }>(`${JOBS}/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
+}
+
+export function deleteBackupJob(id: number): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>(`${JOBS}/${id}`, { method: "DELETE" });
+}
+
+export function setBackupJobEnabled(id: number, enabled: boolean): Promise<{ job: BackupJobDto }> {
+  return apiFetch<{ job: BackupJobDto }>(`${JOBS}/${id}/${enabled ? "enable" : "disable"}`, { method: "POST" });
+}
+
+/** Runs synchronously server-side; 202 = it ran (verdict in the body). */
+export function runBackupJobNow(id: number): Promise<{ run: BackupRunSummary }> {
+  return apiFetch<{ run: BackupRunSummary }>(`${JOBS}/${id}/run`, { method: "POST" });
+}
+
+export function fetchBackupRuns(id: number, opts: { before?: number | null; limit?: number } = {}): Promise<BackupRunsPage> {
+  const q = new URLSearchParams();
+  if (opts.before) q.set("before", String(opts.before));
+  if (opts.limit) q.set("limit", String(opts.limit));
+  const qs = q.toString();
+  return apiFetch<BackupRunsPage>(`${JOBS}/${id}/runs${qs ? `?${qs}` : ""}`);
+}
+
+export function fetchBackupRun(runId: number): Promise<{ run: BackupRunDetailDto }> {
+  return apiFetch<{ run: BackupRunDetailDto }>(`${JOBS}/runs/${runId}`);
+}
+
+export function previewBackupJob(body: {
+  jobId?: number;
+  sourceRootId?: number;
+  sourcePath?: string;
+  filters?: unknown;
+  options?: Record<string, unknown> | null;
+}): Promise<BackupPreviewResult> {
+  return apiFetch<BackupPreviewResult>(`${JOBS}/preview`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export function validateBackupSchedule(expr: string, tz?: string, count = 5): Promise<BackupScheduleEcho> {
+  const q = new URLSearchParams({ expr });
+  if (tz) q.set("tz", tz);
+  if (count !== 5) q.set("count", String(count));
+  return apiFetch<BackupScheduleEcho>(`${JOBS}/validate-schedule?${q}`);
+}

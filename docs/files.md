@@ -304,9 +304,12 @@ importing anything else. Rules wave 2 may not break:
   anything binary, larger, or needing multi-file transactions is out of scope
   (download, edit on the host, re-upload).
 - **Not** a transfer/sync tool — wave 3 added per-entry copy/move and pure-JS
-  archives (§13), but there is still no rsync, no resumable/queued transfer and
-  no cross-root move; capabilities and copy/rename separation exist precisely so
-  each backend can be honest about what it did.
+  archives (§13), wave 4 hands you rsync-class commands to run yourself instead
+  of proxying bytes (§14), and wave 5 added **scheduled backup jobs** (§15): a
+  filter-bounded copy from one root to another, on a cron, verified before it
+  claims success. What it still is not: rsync *inside* RackMap, resumable or
+  queued ad-hoc transfers, or cross-root move. Capabilities and copy/rename
+  separation exist precisely so each backend can be honest about what it did.
 - **Not** a block-device browser — `/servers/:id/mounts` answers what exists,
   and `browsable: false` on raw devices is a policy, not a missing feature
   (§8). There is no code path that reads bytes off `/dev/sdX`.
@@ -683,3 +686,140 @@ command itself). Env vars for this wave are in
 [CONFIGURATION.md](CONFIGURATION.md): `FILES_TRANSFER_ENABLED`
 (tri-state over `FILES_ENABLED`), `FILES_TRANSFER_TOKEN_TTL_MIN`,
 `FILES_TRANSFER_MAX_PATHS`.
+
+## 15. Scheduled backups (wave 5 — backup jobs)
+
+A **backup job** copies one file or directory ("source": a `FileRoot` + a
+root-relative path) into another root ("destination"), on a cron schedule,
+through a filter spec — either as a single compressed archive (`tar`,
+`tar.gz`, `tar.zst`, `zip`) or as a direct per-file copy into a per-run
+directory. Jobs are `FileBackupJob` rows with `FileBackupRun` history, admin-
+managed (`file.backup`), readable by anyone with `file.read` — an on-call
+viewer must be able to see "nightly-etc, last run failed", and start nothing.
+The whole subsystem is off until `FILES_BACKUP_ENABLED=true` (under
+`FILES_ENABLED`), and while off its routes answer 404, `/me` reports
+`features.backupEnabled=false`, and the nav entry is gone.
+
+### 15.1 The promise: what the preview showed is what the job copies
+
+`lib/file-filters.ts`'s `compileFilter()` is the ONE filter engine (it is also
+what wave 5's command generator translates). A job run and a UI preview share
+code down to the generator: `backup-core.ts` `enumerateMatches()` is the walk
+(the engine's `testAll` verdicts decide every entry, `prefixLive()` prunes
+directories), `previewMatch()` is the same walk with a sample cap —
+`runBackup()` and `POST /jobs/preview` are its two consumers. There is no
+job-side matcher to drift. Each run additionally **snapshots the filter spec at
+run-row creation**: editing a job later never rewrites what a past run thought
+it was doing (each run row carries its own `filtersSnapshot`, shown in the runs
+drawer).
+
+The preview route is a read (`file.read`): it lists, it does not write, which
+is what `file.read` authorises everywhere else in this module. A live form
+therefore shows the job's own verdict — count, total bytes, sample paths,
+`truncated`, `dirsPruned`, stopReason, and `compileFilter.describe()` verbatim
+(including the secret-material warning when a preset like `config` or `certs`
+pulls in `.env*` or private keys).
+
+### 15.2 Compressed vs direct; how `ok` is earned
+
+- **Compressed** archives stream through `compressArchive()` (§13.1) with
+  `archiveCaps()` — the same `FILES_MAX_ARCHIVE_*` counters that bind browser
+  compresses bind job archives — into the destination root's VFS. With a
+  scratch volume (`FILES_BACKUP_TEMP_DIR`) the archive stages on disk first;
+  without, it streams straight into the destination.
+- **Direct copy** mirrors the source subtree under a per-run directory
+  `<destPath>/<stem>-<yyyymmdd-HHMMSS>/` and writes each file through the
+  destination VFS — bytes only. Modes and mtimes are **not** preserved (that
+  would need a `chmod/utimes` seam the VFS deliberately does not have — the
+  same reason the transfer-command docs say the tool, not RackMap, is the
+  faithful copier); conflict policy is `skip` (default) or `overwrite`. There
+  is **no cross-file atomicity** in copy mode — the run's detail lists exactly
+  which files landed; that is the whole truth.
+
+A run reports `ok` only after **verification**: the written destination is
+re-statted and its size must match the streamed counter and the packer's own
+total (per-file `stat` for copies). A mismatch removes the artifact and the run
+is `failed` (write/verify error) or `partial` (some files skipped/failed or the
+walk was cut short) — never an optimistic `ok`. A job that matched **nothing**
+is `partial` + `stopReason "no-matches"`, not a silent success: a backup that
+quietly stopped matching is the failure mode worth catching. `bytesIn/bytesOut`
+are BigInt columns surfaced as decimal strings; a backup set over 2^53 bytes
+exists and does not round.
+
+### 15.3 Scheduling, overlap, and missed fires
+
+`croner` (`protect:true, catch:true`) per enabled job. The same deliberate
+policy as report schedules: **a missed fire is not back-filled**. Laptop-lid or
+deploy-window gaps will not stampede a volume with five late "nightly" runs;
+the next scheduled instant just happens, and the missed window is visible in
+`lastRunAt`/`nextRunAt`. Schedules are the vixie 5-field set plus `@daily`-style
+nicknames (`@reboot` and friends are refused) with an optional IANA timezone. An
+expression whose first five fires are closer together than
+`FILES_BACKUP_MIN_INTERVAL_MIN` (default 5 minutes) is refused at save time —
+`* * * * *` against a 200 GB tree should be a 400, not an incident.
+
+Each run takes a **per-job lease** (`files:backup:<id>`): a run still going when
+the next fire arrives makes that fire a recorded `skipped-overlap` run row (it
+does not count as a failure), and `POST /jobs/:id/run` answers **409** while the
+lease is held. `ok/partial/failed` runs answer **202** with the verdict in the
+body — a 200 would invite clients to read the status code as the run's outcome.
+Disabled jobs hold no cron; enabling/disabling re-arms through a reconcile loop
+(`FILES_BACKUP_RECONCILE_INTERVAL_MS`, default 60s) that also picks up schedule
+edits and deleted jobs across replicas.
+
+### 15.4 Retention: rotation may only delete its own mess
+
+Outputs are named `<stem>-<yyyymmdd-HHMMSS>.<ext>` where the **stem is unique
+per tenant** (derived from the job name; renames keep it). After a successful
+run, `keep` (= per-job, default 14) trims older outputs — but ONLY entries whose
+leaf begins `<stem>-` inside the job's own `destPath`, never the directory
+itself, and a `destPath` that resolves to a root's base is refused at save time
+(rotating into `/` is a foot-gun). Foreign files, other jobs' stems, and the
+source are untouchable by construction; a copy-mode run directory is emptied
+through the VFS jail (`removeTreeBelow`), and symlinks encountered on the way
+abort that subtree rather than follow it. **Deleting a job deletes rows only —
+its backup files stay.** Run history itself trims to
+`FILES_BACKUP_RUN_KEEP` rows per job (default 200).
+
+### 15.5 Caps, alerting, and where this stops
+
+Resource caps, outermost first: the preview scan budget
+(`FILES_BACKUP_PREVIEW_SCAN_MAX`), per-job hard bounds (`options.maxFiles/
+maxBytes`, which can only LOWER the env ceilings `FILES_BACKUP_MAX_FILES`
+200 000 / `FILES_BACKUP_MAX_BYTES` 64 GiB), the archive packer caps
+(§13.1), the per-run wall clock `FILES_BACKUP_TIMEOUT_MIN` (default 120), and
+`RUN_KEEP`-bounded history. Every one of them surfaces as `partial` + its
+`stopReason` (`maxFiles`, `maxBytes`, `scan-budget`, `deadline`) — a truncated
+backup says it is truncated.
+
+**Alerting:** the `FILES_BACKUP_ALERT_AFTER_FAILURES`-th consecutive `failed`
+run (default 2) raises one incident on the existing alert channels with dedup
+key `rackmap:files:backup:<id>`; a later non-failed run resolves it. One
+transient failure pages nobody; a silently-dead nightly pages everybody
+appropriate. (A `partial` run closes the incident — the page was about
+repeated failure, not about perfection.)
+
+Honest limits, in order of how much they should shape your setup:
+
+- **One writer per job.** The lease serialises runs of the SAME job; two jobs
+  whose destinations overlap can still race each other — that is a naming
+  problem the operator owns, and rotation will not fix it.
+- **A backup is only as good as the volume it lands on.** A job inside one
+  NAS's two roots copies data to the same hardware. For off-volume copies use
+  an S3/`ssh` destination root; for the S3 object-store shipping feature see
+  the object-store docs, not this one.
+- **s3/ssh destinations buffer.** Those adapters materialise a write up to
+  their root's read caps before it lands — a 40 GB archive into an `ssh` root
+  will meet `VfsQuotaError`. Direct-copy mode (many small writes) is the
+  compatible mode for remote roots.
+- **`tar.zst` uses Node's experimental zstd.** It runs and verifies; do not
+  keep a `.tar.zst` as the only copy of anything, exactly as §13.2 says for
+  browser archives.
+- Copy mode has no per-directory transaction and no metadata preservation
+  (§15.2) — bytes arrive, attributes do not. If modes/mtimes matter, ship
+  archives: the tar header carries them (§13.2).
+
+Env vars: [CONFIGURATION.md](CONFIGURATION.md) `FILES_BACKUP_*`. Route list:
+[api.md](api.md) Files section. UI: Files → Backup jobs (nav entry only appears
+when the feature is on); the form's preview, schedule echo and runs drawer all
+render the server's answers, never client-side guesses.

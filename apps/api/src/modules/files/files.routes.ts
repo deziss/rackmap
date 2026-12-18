@@ -22,6 +22,7 @@ import { previewRoutes } from "./preview.routes.js";
 import { editRoutes } from "./edit.routes.js";
 import { mutateRoutes } from "./mutate.routes.js";
 import { transferRoutes } from "./transfer.routes.js";
+import { jobsRoutes } from "./jobs.routes.js";
 
 export const filesRoutes = new Hono()
   .route("/roots", rootsRoutes)
@@ -38,4 +39,7 @@ export const filesRoutes = new Hono()
   .route("/", mutateRoutes)
   // fm-transfer: generated rsync/scp/rclone/aws commands + short-lived pull
   // tokens, assembled from RackMap rows only (docs/files.md "Moving files…").
-  .route("/", transferRoutes);
+  .route("/", transferRoutes)
+  // fm-jobs: scheduled backup jobs (rows in FileBackupJob/FileBackupRun). Mounted
+  // last: its /jobs/* paths share no prefix with the /r/:ident planes (docs/files.md §15).
+  .route("/jobs", jobsRoutes);
