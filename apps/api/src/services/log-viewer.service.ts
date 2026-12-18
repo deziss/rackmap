@@ -51,6 +51,17 @@ function parseLogLine(raw: string, defaultSource: string): LogEntry {
   };
 }
 
+/**
+ * The keyword box is a literal search ("Failed password (" must not become a
+ * broken regex that fails the whole query and shows as "no entries"), so the
+ * filter is escaped per engine before it reaches the host: PCRE for
+ * journalctl --grep, POSIX BRE for grep -i.
+ */
+export function literalizeFilter(filterText: string, engine: "pcre" | "bre"): string {
+  if (engine === "pcre") return filterText.replace(/[\\.*+?^${}()|[\]]/g, "\\$&");
+  return filterText.replace(/[\\.^$*[\]]/g, "\\$&");
+}
+
 export async function queryServerLogs(serverId: number, query: LogQueryInput, overridePassword?: string): Promise<LogResponse> {
   const { client, password } = await connectToServer(serverId, overridePassword);
   const lines = Math.min(Math.max(query.lines || 200, 1), 2000);
@@ -71,22 +82,22 @@ export async function queryServerLogs(serverId: number, query: LogQueryInput, ov
       args.push(`--since ${escapeShellArg(query.since)}`);
     }
     if (query.filterText) {
-      args.push(`-g ${escapeShellArg(query.filterText)}`);
+      args.push(`-g ${escapeShellArg(literalizeFilter(query.filterText, "pcre"))}`);
     }
     const journalCmd = args.join(" ");
     command = `${journalCmd} 2>/dev/null`;
   } else if (query.source === "auth") {
-    const filter = query.filterText ? ` | grep -i ${escapeShellArg(query.filterText)}` : "";
+    const filter = query.filterText ? ` | grep -i ${escapeShellArg(literalizeFilter(query.filterText, "bre"))}` : "";
     const authCmd = `tail -n ${lines} /var/log/auth.log 2>/dev/null ${filter}`;
     const fallbackCmd = `journalctl -u ssh -u sudo --no-pager -n ${lines} --output=short-iso ${filter}`;
     command = `${authCmd} || ${fallbackCmd}`;
   } else if (query.source === "syslog") {
-    const filter = query.filterText ? ` | grep -i ${escapeShellArg(query.filterText)}` : "";
+    const filter = query.filterText ? ` | grep -i ${escapeShellArg(literalizeFilter(query.filterText, "bre"))}` : "";
     const sysCmd = `tail -n ${lines} /var/log/syslog 2>/dev/null ${filter}`;
     const sysFallback = `journalctl --no-pager -n ${lines} --output=short-iso ${filter}`;
     command = `${sysCmd} || ${sysFallback}`;
   } else if (query.source === "dmesg") {
-    const filter = query.filterText ? ` | grep -i ${escapeShellArg(query.filterText)}` : "";
+    const filter = query.filterText ? ` | grep -i ${escapeShellArg(literalizeFilter(query.filterText, "bre"))}` : "";
     command = `dmesg -T 2>/dev/null | tail -n ${lines} ${filter} || dmesg | tail -n ${lines} ${filter}`;
   }
 
