@@ -46,6 +46,13 @@ what is and is not true of it:
   secrets in headers (`Authorization` is where many senders put their HMAC key);
   it never answers 401 — unknown or revoked tokens 404 and are not even recorded, so
   token guessing cannot fill your log or burn your rate limit per token.
+- One header is read for observability, not trust: a W3C `traceparent` on a POST
+  that dispatches a runbook is parsed strictly, canonicalized, and stored on the
+  run (`traceParentUpstream`) so the executor continues the sender's trace
+  (T3-OTEL). Malformed or oversized values are discarded, nothing is stored
+  verbatim, and the header is intentionally NOT kept in the inbound log. It
+  carries random ids only; a hostile sender can influence which trace a run
+  appears in, nothing else.
 
 **Maintenance windows.** Outbound webhook delivery is a delivery, so it obeys the
 alert rules: suppression decided once at emission time, resolves never suppressed,

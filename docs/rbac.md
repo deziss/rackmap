@@ -46,6 +46,8 @@ by the API; the UI hides what you cannot do.
 | Runbooks: view, preview targets, run, cancel, rerun | ✓ | ✓ ⁴ | — |
 | Runbooks: author, edit, delete | ✓ | — | — |
 | Runbooks: approve a run (not your own) | ✓ | — | — |
+| Tracing: exporter stats (`/api/v1/otel/stats`, `runbook.read`) | ✓ | ✓ | — |
+| Tracing: dev span tail (`/api/v1/otel/tail`; admin, and only with `OTEL_TAIL_RING_ENABLED`) | ✓ | — | — |
 | Alert channels: view | ✓ | ✓ | — |
 | Alert channels: manage, test, delivery log; server test alert | ✓ | — | — |
 | Tags: create | ✓ | ✓ | — |

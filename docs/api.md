@@ -227,8 +227,12 @@ GET    /api/v1/public/status/:slug                   Uptime, history, SSL, maint
 GET    /api/v1/public/status/:slug/history           History buckets only
 
 # Prometheus (session or API key; viewer is enough)
-GET    /api/v1/metrics                                Exporter
+GET    /api/v1/metrics                                Exporter (incl. rackmap_otel_* drop counters when tracing runs)
 GET    /api/v1/prometheus/sd                          http_sd_configs targets
+
+# Tracing diagnostics (T3-OTEL; session or API key)
+GET    /api/v1/otel/stats                             Exporter counters + config verdict (runbook read)
+GET    /api/v1/otel/tail                              Last ≤200 spans (ADMIN; dev ring, 404 unless OTEL_TAIL_RING_ENABLED)
 
 # Logs & ATOP forensics (editor+; ATOP history is Pro)
 POST   /api/v1/servers/:id/logs                  Query journalctl/syslog by priority and unit

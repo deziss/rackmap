@@ -17,9 +17,12 @@ import { requireSession } from "../../middleware/session.js";
  *   GET /api/v1/otel/tail   — the last ≤200 serialized spans THIS instance
  *                             enqueued, ONLY while OTEL_TAIL_RING_ENABLED is on
  *
- * Both require a session with `runbook:read` — the same permission that already
- * shows run history, hostnames and run status, i.e. the exact contents of a
- * span. API keys qualify, so `curl -H "Authorization: Bearer …"` works.
+ * `stats` requires a session with `runbook:read` — the same permission that
+ * already shows run history, hostnames and run status, i.e. the same class of
+ * information the counters summarize. API keys qualify, so
+ * `curl -H "Authorization: Bearer …"` works.
+ * `tail` additionally requires the **admin** role: the ring holds live span
+ * content, which deserves one notch more than run-history's contract.
  *
  * `tail` is per-process and disappears on restart by design: a bounded ring in
  * memory cannot be an audit log, and pretending otherwise would be a way to
@@ -44,7 +47,12 @@ export const otelRoutes = new Hono()
   )
 
   // GET /otel/tail?limit=N — dev-only span inspector (see module docstring).
-  .get("/tail", requirePermission({ runbook: ["read"] }), (c) => {
+  // Admin-only on purpose (and documented dev-only): the ring holds live span
+  // content, which is more than runbook:read's normal contract.
+  .get("/tail", requirePermission({ runbook: ["read"] }), (c, next) => {
+    if (c.get("user")?.role !== "admin") return c.json({ error: { code: "FORBIDDEN", message: "Admin only" } }, 403);
+    return next();
+  }, (c) => {
     if (!env.OTEL_TAIL_RING_ENABLED) {
       // 404, not 403: with the ring off there is nothing here, which is the
       // truth and leaks no configuration detail.

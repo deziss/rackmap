@@ -107,6 +107,12 @@ describe("GET /api/v1/otel/stats and /tail", () => {
     expect((await call("tail", cookie)).status).toBe(403);
   });
 
+  it("tail is one notch stricter than stats: admin role required even for a runbook:read editor", async () => {
+    const cookie = await loginAs(app, "editor"); // editors hold runbook:read
+    expect((await call("stats", cookie)).status).toBe(200);
+    expect((await call("tail", cookie)).status).toBe(403);
+  });
+
   it("tail is 404 while OTEL_TAIL_RING_ENABLED is off (the default), 200 with spans when on", async () => {
     const cookie = await loginAs(app, "admin");
     expect((await call("tail", cookie)).status).toBe(404);

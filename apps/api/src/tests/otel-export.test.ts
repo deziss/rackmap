@@ -16,7 +16,7 @@ import {
   startSpan,
   validateEndpoint,
 } from "../lib/otel.js";
-import { checkOutboundUrl, assertAllowedOutboundUrl, getOutboundPolicy, OutboundBlockedError, resetOtelPolicyCacheForTests, setOutboundPolicyForTests, type OutboundPolicy } from "../lib/outbound-http.js";
+import { checkOutboundUrl, assertAllowedOutboundUrl, getOutboundPolicy, OutboundBlockedError, postJson, resetOtelPolicyCacheForTests, setOutboundPolicyForTests, type OutboundPolicy } from "../lib/outbound-http.js";
 
 /**
  * The exporter over real HTTP, against a loopback fake OTLP collector built on
@@ -91,8 +91,10 @@ function validateOtlp(body: string): string[] {
         if (typeof s.spanId !== "string" || !/^[0-9a-f]{16}$/.test(s.spanId as string)) bad.push(`${w}.spanId malformed`);
         if (s.parentSpanId !== undefined && !/^[0-9a-f]{16}$/.test(s.parentSpanId as string)) bad.push(`${w}.parentSpanId malformed`);
         if (typeof s.kind !== "number" || s.kind < 1 || s.kind > 4) bad.push(`${w}.kind must be 1..4`);
-        if (!/^\d+$/.test(String(s.startTimeUnixNano)) || !/^\d+$/.test(String(s.endTimeUnixNano))) bad.push(`${w}.timestamps must be uint64 decimal strings`);
-        if (BigInt(String(s.endTimeUnixNano)) < BigInt(String(s.startTimeUnixNano))) bad.push(`${w}.endTime before startTime`);
+        const startOk = /^\d+$/.test(String(s.startTimeUnixNano));
+        const endOk = /^\d+$/.test(String(s.endTimeUnixNano));
+        if (!startOk || !endOk) bad.push(`${w}.timestamps must be uint64 decimal strings`);
+        else if (BigInt(String(s.endTimeUnixNano)) < BigInt(String(s.startTimeUnixNano))) bad.push(`${w}.endTime before startTime`);
         if (!Array.isArray(s.attributes)) bad.push(`${w}.attributes must be an array (possibly empty)`);
         else (s.attributes as unknown[]).forEach((a, j) => attrOk(a, `${w}.attributes[${j}]`));
         if (s.events !== undefined && !Array.isArray(s.events)) bad.push(`${w}.events must be an array`);
@@ -116,7 +118,7 @@ function attrLikeAnyValue(x: unknown, where: string, bad: string[]): void {
 async function makeCollector(reply?: Parameters<typeof startReceiver>[0]): Promise<Receiver> {
   strictChecks.violations = [];
   return startReceiver((req, n) => {
-    if (req.method === "POST" && req.url?.endsWith("/v1/traces")) {
+    if (req.method === "POST" && req.path.endsWith("/v1/traces")) {
       const v = validateOtlp(req.body);
       if (v.length) {
         strictChecks.violations.push(...v);
@@ -182,6 +184,33 @@ describe("OTLP over HTTP against a strict fake collector", () => {
         expect(host.parentSpanId).toBe(spans.find((s) => s.name === "runbook.run deploy")!.spanId);
         expect(host.status).toEqual({ code: 2, message: "exit 3" });
       });
+    } finally {
+      await collector.close();
+    }
+  });
+
+  it("the strict receiver really rejects a malformed payload (test of the test)", async () => {
+    // PostJson directly at the same fake collector: a payload with a number
+    // int64 and an unknown top-level field must answer 400, and
+    // validateOtlp must name BOTH problems (a validator that always passes
+    // would make every other test here meaningless).
+    const collector = await makeCollector();
+    try {
+      const bad = JSON.stringify({
+        resourceSpans: [
+          {
+            resource: { attributes: [{ key: "service.name", value: { stringValue: "x" } }] },
+            scopeSpans: [{ scope: { name: "rackmap.runbooks" }, spans: [{ traceId: "z".repeat(32), spanId: "a".repeat(16), name: "bad", kind: 1, startTimeUnixNano: "soon", endTimeUnixNano: "later", attributes: [{ key: "n", value: { intValue: 42 } }] }] }],
+          },
+        ],
+        extraTopLevel: true,
+      });
+      const res = await postJson(`${collector.url}/v1/traces`, bad, { rule: "otel", timeoutMs: 2000, maxResponseBytes: 4096 });
+      expect(res.status).toBe(400);
+      expect(strictChecks.violations.join("\n")).toMatch(/intValue must be a uint64 string/);
+      expect(strictChecks.violations.join("\n")).toMatch(/traceId malformed/);
+      expect(strictChecks.violations.join("\n")).toMatch(/timestamps must be uint64 decimal strings/);
+      expect(strictChecks.violations.join("\n")).toMatch(/unexpected top-level keys/);
     } finally {
       await collector.close();
     }
