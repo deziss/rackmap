@@ -7,6 +7,8 @@ import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { Eye, EyeOff, Loader2, Sparkles } from "lucide-react";
 import { RackMapLogo } from "@/components/rackmap-logo";
+import { useT } from "@/i18n/LangProvider";
+import type { Translate } from "@/i18n/t";
 
 /**
  * Better Auth answers a request whose Origin is not trusted with 403 "Invalid origin" — two
@@ -17,13 +19,11 @@ import { RackMapLogo } from "@/components/rackmap-logo";
 function describeAuthError(
   error: { message?: string; code?: string; status?: number },
   fallback: string,
+  t: Translate,
 ): string {
   if (error.code === "INVALID_ORIGIN" || error.status === 403) {
     const origin = typeof window === "undefined" ? "this address" : window.location.origin;
-    return (
-      `The server does not accept sign-in from ${origin}. ` +
-      `Add it to TRUSTED_ORIGINS in .env (or set WEB_ORIGIN to it), then restart.`
-    );
+    return t("auth.msg_invalid_origin", { vars: { origin } });
   }
   return error.message ?? fallback;
 }
@@ -34,6 +34,7 @@ export const Route = createFileRoute("/login")({
 
 function LoginPage() {
   const router = useRouter();
+  const t = useT();
   const [mode, setMode] = useState<"signin" | "register">("signin");
   // Self-registration is opt-in (ALLOW_SELF_SIGNUP). Ask the server before
   // offering a form that would only fail.
@@ -68,12 +69,12 @@ function LoginPage() {
     try {
       const { error } = await authClient.signIn.email({ email, password });
       if (error) {
-        toast.error(describeAuthError(error, "Sign in failed"));
+        toast.error(describeAuthError(error, t("auth.msg_signin_failed"), t));
         return;
       }
       await router.navigate({ to: "/" });
     } catch {
-      toast.error("Sign in failed");
+      toast.error(t("auth.msg_signin_failed"));
     } finally {
       setLoading(false);
     }
@@ -85,13 +86,13 @@ function LoginPage() {
     try {
       const { error } = await authClient.signUp.email({ name, email, password });
       if (error) {
-        toast.error(describeAuthError(error, "Registration failed"));
+        toast.error(describeAuthError(error, t("auth.msg_register_failed"), t));
         return;
       }
-      toast.success("Account created — you have Viewer access. Contact admin to upgrade.");
+      toast.success(t("auth.msg_register_ok"));
       await router.navigate({ to: "/" });
     } catch {
-      toast.error("Registration failed");
+      toast.error(t("auth.msg_register_failed"));
     } finally {
       setLoading(false);
     }
@@ -109,7 +110,7 @@ function LoginPage() {
             className="inline-flex items-center gap-2 rounded-full border border-primary/30 bg-primary/10 px-3.5 py-1 text-xs font-medium text-primary hover:bg-primary/20 transition-all shadow-sm group"
           >
             <Sparkles className="h-3.5 w-3.5 text-primary group-hover:scale-110 transition-transform" />
-            <span>Explore Plans on Product Portal</span>
+            <span>{t("auth.pill_portal")}</span>
             <span className="text-primary/70">&rarr;</span>
           </Link>
         </div>
@@ -120,7 +121,7 @@ function LoginPage() {
           <div className="text-center">
             <h1 className="text-2xl font-bold tracking-tight text-foreground">RackMap</h1>
             <p className="text-sm text-muted-foreground mt-1">
-              {isRegister ? "Create an account to get started" : "Sign in to manage your infrastructure"}
+              {isRegister ? t("auth.sub_register") : t("auth.sub_signin")}
             </p>
           </div>
         </div>
@@ -130,7 +131,7 @@ function LoginPage() {
           <form onSubmit={isRegister ? handleRegister : handleSignIn} className="space-y-5">
             {isRegister && (
               <div className="space-y-1.5">
-                <Label htmlFor="name" className="text-sm font-medium">Full name</Label>
+                <Label htmlFor="name" className="text-sm font-medium">{t("auth.field_name")}</Label>
                 <Input
                   id="name"
                   type="text"
@@ -145,7 +146,7 @@ function LoginPage() {
             )}
 
             <div className="space-y-1.5">
-              <Label htmlFor="email" className="text-sm font-medium">Email address</Label>
+              <Label htmlFor="email" className="text-sm font-medium">{t("auth.field_email")}</Label>
               <Input
                 id="email"
                 type="email"
@@ -159,7 +160,7 @@ function LoginPage() {
             </div>
 
             <div className="space-y-1.5">
-              <Label htmlFor="password" className="text-sm font-medium">Password</Label>
+              <Label htmlFor="password" className="text-sm font-medium">{t("auth.field_password")}</Label>
               <div className="relative">
                 <Input
                   id="password"
@@ -188,10 +189,10 @@ function LoginPage() {
               {loading ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  {isRegister ? "Creating account…" : "Signing in…"}
+                  {isRegister ? t("auth.btn_register_loading") : t("auth.btn_signin_loading")}
                 </>
               ) : (
-                isRegister ? "Create account" : "Sign in"
+                isRegister ? t("auth.btn_register") : t("auth.btn_signin")
               )}
             </Button>
           </form>
@@ -200,28 +201,28 @@ function LoginPage() {
         <p className="mt-4 text-center text-sm text-muted-foreground">
           {isRegister ? (
             <>
-              Already have an account?{" "}
+              {t("auth.link_have_account")}{" "}
               <button
                 type="button"
                 onClick={() => setMode("signin")}
                 className="text-primary hover:underline font-medium"
               >
-                Sign in
+                {t("auth.btn_signin")}
               </button>
             </>
           ) : allowSelfSignup ? (
             <>
-              Don&apos;t have an account?{" "}
+              {t("auth.link_no_account")}{" "}
               <button
                 type="button"
                 onClick={() => setMode("register")}
                 className="text-primary hover:underline font-medium"
               >
-                Register
+                {t("auth.btn_switch_register")}
               </button>
             </>
           ) : (
-            <>Accounts are created by an administrator.</>
+            <>{t("auth.note_admin_created")}</>
           )}
         </p>
 
@@ -230,7 +231,7 @@ function LoginPage() {
             to="/portal"
             className="text-xs text-muted-foreground hover:text-foreground transition-colors inline-flex items-center gap-1"
           >
-            &larr; Back to RackMap Product Portal
+            &larr; {t("auth.link_back_portal")}
           </Link>
         </div>
       </div>
