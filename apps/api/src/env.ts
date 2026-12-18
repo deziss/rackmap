@@ -499,6 +499,11 @@ export const EnvSchema = z.object({
   OTEL_BSP_MAX_RETRY_WAIT_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
   /** How much of the collector's response body is read (errors only; nothing is logged from it). */
   OTEL_MAX_RESPONSE_BYTES: z.coerce.number().int().min(0).max(65_536).default(4096),
+  /** Keep a bounded in-memory ring of the last 200 spans for GET /api/v1/otel/tail (admin-only, dev aid). Costs one extra serialization per span; default off. */
+  OTEL_TAIL_RING_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
   /** Destination policy for the collector — its own set, like INFERENCE_*'s. Self-hosted collectors usually live on private ranges, so private+http default ON (the metrics precedent); link-local/metadata stay refused whatever is set here. */
   OTEL_OUTBOUND_ALLOW_PRIVATE: z
     .string()
