@@ -295,9 +295,11 @@ async function collectProbe(serverId: number, hostname: string, overridePassword
   try {
     conn = overridePassword ? await connectToServer(serverId, overridePassword) : await connectToServer(serverId);
   } catch (err) {
-    // A host that does not exist or has no credentials is an operator-visible 4xx.
+    // Operator-visible, actionable failures throw (the route 409/404s and the
+    // audit explains who tried); everything that merely means "the host did
+    // not answer" becomes an honest `unknown` verdict instead.
     if (err instanceof SshError && (err.kind === "not_found" || err.kind === "no_credentials" || err.kind === "vault_locked" || err.kind === "host_key_changed")) throw err;
-    return { transcript: null, unknownReason: `host unreachable: ${sshErrorToHttp(err).message}`, ranAsRoot: false };
+    return { transcript: null, unknownReason: `host did not answer: ${err instanceof SshError ? sshErrorToHttp(err).message : (err as Error).message}`, ranAsRoot: false };
   }
   try {
     let res: RemoteScriptResult & { ranAsRoot: boolean };
@@ -310,9 +312,16 @@ async function collectProbe(serverId: number, hostname: string, overridePassword
       if (err instanceof RemoteFailureError) throw err;
       return { transcript: null, unknownReason: `probe failed: ${(err as Error).message}`, ranAsRoot: false };
     }
+    // A vault/sudo problem is operator-actionable and throws (same verdict the
+    // other SSH features give); unreachable/timeout are "no answer" → unknown.
     const failure = remoteFailureToHttp(res, { passwordUnavailable: conn.passwordUnavailable });
-    if (failure) throw new RemoteFailureError(failure, `Compliance scan failed: ${failure.message}`);
-    if (res.errorCode) return { transcript: null, unknownReason: `probe failed: ${describeRemoteFailure(res)}`, ranAsRoot: res.ranAsRoot };
+    if (failure && (failure.code === "VAULT_LOCKED" || failure.code === "SUDO_ERROR")) {
+      throw new RemoteFailureError(failure, `Compliance scan failed: ${failure.message}`);
+    }
+    if (failure || res.errorCode) {
+      const why = failure?.message ?? describeRemoteFailure(res);
+      return { transcript: null, unknownReason: `host did not answer: ${why}`, ranAsRoot: res.ranAsRoot };
+    }
     try {
       const t = parseComplianceTranscript(res.stdout, { execTruncated: res.stdoutTruncated });
       return { transcript: t, unknownReason: null, ranAsRoot: t.ranAsRoot };

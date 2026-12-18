@@ -128,6 +128,12 @@ export const AUDIT_ACTIONS = [
   "server.container_scan",
   "drift.acknowledge",
   "drift.baseline",
+  // ── T2-4 compliance ──
+  "compliance.policy_create",
+  "compliance.policy_update",
+  "compliance.policy_delete",
+  "compliance.scan",
+  "compliance.report_export",
   "gpu.endpoint_create",
   "gpu.endpoint_update",
   "gpu.endpoint_delete",

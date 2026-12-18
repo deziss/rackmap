@@ -191,7 +191,7 @@ export type ComplianceResultsQuery = z.infer<typeof ComplianceResultsQuery>;
 
 export const ComplianceResultListResponse = z.object({
   items: z.array(ComplianceResultDto),
-  nextCursor: z.string().nullable(),
+  nextCursor: z.number().int().nullable(),
 });
 export type ComplianceResultListResponse = z.infer<typeof ComplianceResultListResponse>;
 
@@ -317,6 +317,25 @@ export type ComplianceViolationsQuery = z.infer<typeof ComplianceViolationsQuery
 
 export const ComplianceViolationListResponse = z.object({
   items: z.array(ComplianceViolationDto),
-  nextCursor: z.string().nullable(),
+  nextCursor: z.number().int().nullable(),
 });
 export type ComplianceViolationListResponse = z.infer<typeof ComplianceViolationListResponse>;
+
+/** Per-host compliance view (server detail page + the table indicator). */
+export const ServerComplianceResponse = z.object({
+  serverId: z.number().int(),
+  hostname: z.string(),
+  /** pass/(pass+fail); null when the host answered nothing. unsupported never enters it. */
+  score: z.number().nullable(),
+  counts: z.object({
+    pass: z.number().int(),
+    fail: z.number().int(),
+    unsupported: z.number().int(),
+    unknown: z.number().int(),
+    applicable: z.number().int(),
+  }),
+  results: z.array(ComplianceResultDto),
+  violations: z.array(ComplianceViolationDto),
+  lastCheckedAt: z.string().nullable(),
+});
+export type ServerComplianceResponse = z.infer<typeof ServerComplianceResponse>;

@@ -23,6 +23,7 @@ import { startInferenceScheduler, stopInferenceScheduler } from "./services/gpu/
 import { startMaintenanceSweeper, stopMaintenanceSweeper } from "./services/maintenance/windows.service.js";
 import { startRecordingRetention, stopRecordingRetention } from "./services/ssh-session.service.js";
 import { startForecastScheduler, stopForecastScheduler } from "./services/forecast/forecast-scheduler.js";
+import { startComplianceScheduler, stopComplianceScheduler } from "./services/compliance/scheduler.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
 import type { Server } from "node:http";
@@ -75,6 +76,10 @@ async function main() {
     // T2-7 derives forecasts from the disk/load series the metrics sweep records.
     // Its own job lock, its own cadence, and no SSH of its own.
     startForecastScheduler();
+    // T2-4 compliance sweep. OFF unless COMPLIANCE_SCAN_ENABLED=true: a scheduled
+    // fleet SSH sweep is a standing cost, and the score only pays it back if
+    // someone reads it. Own job lock, same lease discipline as drift.
+    startComplianceScheduler();
   });
 
   injectWebSocket(server as unknown as Server);
@@ -102,6 +107,7 @@ async function main() {
     stopMaintenanceSweeper();
     stopRecordingRetention();
     stopForecastScheduler();
+    stopComplianceScheduler();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
     (server as unknown as Server).close();
     await prisma.$disconnect().catch(() => {});

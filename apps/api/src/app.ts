@@ -60,6 +60,8 @@ import { rackRoutes } from "./modules/racks/rack.routes.js";
 import { webhookIngestRoutes } from "./modules/webhooks/ingest.routes.js";
 import { webhookRoutes } from "./modules/webhooks/webhook.routes.js";
 import { forecastRoutes } from "./modules/forecasts/forecast.routes.js";
+import { complianceRoutes } from "./modules/compliance/compliance.routes.js";
+import { serverComplianceRoutes } from "./modules/compliance/server-compliance.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -185,6 +187,7 @@ export function createApp() {
   app.route("/api/v1/servers", serverPatchRoutes);
   app.route("/api/v1/servers", serverContainerRoutes);
   app.route("/api/v1/servers", serverDriftRoutes);
+  app.route("/api/v1/servers", serverComplianceRoutes);
 
   // Same for services
   app.route("/api/v1/services", serviceImportRoutes);
@@ -228,6 +231,8 @@ export function createApp() {
   app.route("/api/v1/webhooks", webhookRoutes);
   // T2-7 forecasting: latest projection per server/mount plus load baselines.
   app.route("/api/v1/forecasts", forecastRoutes);
+  // T2-4 compliance policies: desired state, fleet score, evidence pack.
+  app.route("/api/v1/compliance", complianceRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

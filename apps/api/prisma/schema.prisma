@@ -2376,7 +2376,10 @@ model ComplianceViolation {
   evidence   Json             @default("{}")
   detectedAt DateTime         @default(now())
   resolvedAt DateTime?
-  /// What closed it: "pass" | "unsupported" | "unknown" | "disabled" | "deleted" | "scope".
+  /// What closed it: "pass" | "disabled" | "deleted" | "scope". An open
+  /// violation is NEVER closed by `unsupported`/`unknown` — the host not
+  /// answering, or the check being unevaluable, is absence of evidence of the
+  /// fix, not evidence of the fix.
   resolvedBy String?
 
   @@index([policyId, resolvedAt])

@@ -496,6 +496,16 @@ export const EnvSchema = z.object({
   CONTAINER_SCAN_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
   // Configuration drift snapshots (users, sudoers, crontabs, ports, units, keys).
   DRIFT_SCAN_CRON: z.string().default("30 3 * * *"),
+  // Compliance policy scans (T2-4). DEFAULT OFF, on purpose: unlike the nightly
+  // drift scan, a compliance fleet sweep SSHes every host the moment the cron
+  // fires, and its result (a score) is only actionable when someone is looking
+  // at it. Operators who want the score kept fresh turn this on; an hourly
+  // default would SSH an entire fleet on installs that never open the page.
+  COMPLIANCE_SCAN_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  COMPLIANCE_SCAN_CRON: z.string().default("0 4 * * *"),
   DRIFT_SNAPSHOT_KEEP: z.coerce.number().int().min(2).default(30),
   // How often expired access grants are revoked on their hosts.
   ACCESS_EXPIRY_SWEEP_INTERVAL_MS: z.coerce.number().int().min(10_000).default(60_000),
