@@ -267,6 +267,16 @@ export const ACCESS_REQUEST_TYPES = [
 ] as const;
 export type AccessRequestType = (typeof ACCESS_REQUEST_TYPES)[number];
 
+/**
+ * Narrows a stored / query-string `type` column to the known family. Rows in
+ * `AccessRequest.type` come from a text column (and from a query parameter in
+ * GET /access-requests/check), and the notification labels are indexed by this
+ * union, so the boundary needs a real guard rather than an `as`.
+ */
+export function isAccessRequestType(value: unknown): value is AccessRequestType {
+  return typeof value === "string" && (ACCESS_REQUEST_TYPES as readonly string[]).includes(value);
+}
+
 /** Access-request types that authorise a destructive chassis power action. */
 export const BMC_POWER_REQUEST_TYPES = ["bmc_power_off", "bmc_power_cycle", "bmc_power_reset"] as const;
 export type BmcPowerRequestType = (typeof BMC_POWER_REQUEST_TYPES)[number];

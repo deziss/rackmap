@@ -434,6 +434,47 @@ async function defaultLookup(hostname: string): Promise<ResolvedAddress[]> {
 }
 
 /**
+ * Address-level check for the REDFISH-INDEPENDENT half of T2-2: the IPMI lane
+ * (`ipmitool` over UDP/623) cannot go through `sendRequest`, so it gets the same
+ * policy decision by asking this function instead.
+ *
+ * It reuses the `bmc` rule verbatim — the same `BMC_OUTBOUND_ALLOWLIST`, the same
+ * empty-means-nothing default, and the same always-refused link-local /
+ * metadata / reserved space — because there is no second allowlist to forget to
+ * tighten. It does NOT duplicate any of that logic: it calls the same
+ * `hostAllowlisted` / `addressAllowlisted` / `classifyAddress` the https path
+ * uses, so the two lanes cannot drift.
+ *
+ * What it cannot do is check DNS, because it is given the address the operator
+ * typed, not a resolution of it. A name is therefore only accepted when it (or a
+ * `*.` suffix covering it) is allowlisted, which is the same rule https applies
+ * before resolving; the actual resolution risk is closed for Redfish by the pin
+ * below and, for IPMI, is inherent to the protocol's UDP transport. Documented as
+ * such in CONFIGURATION.md.
+ *
+ * Throws `OutboundBlockedError` with the same "which env var would allow this"
+ * phrasing; callers turn it into a `blocked, reason:` result.
+ */
+export function checkBmcAddressAllowed(address: string, policy: OutboundPolicy = getOutboundPolicy("bmc")): { address: string; allowlisted: boolean } {
+  const host = normalizeHost(address);
+  if (!host) throw new OutboundBlockedError("No BMC address is configured for this server");
+
+  const literal = net.isIP(host);
+  const allowlisted = literal ? addressAllowlisted(host, policy) : hostAllowlisted(host, policy);
+
+  // Refused whatever the allowlist says, exactly as the https lane does. A BMC
+  // address must never be cloud metadata or link-local — a chassis is not a
+  // metadata endpoint, so there is no legitimate reason to want this.
+  if (literal && classifyAddress(host) === "blocked") {
+    throw new OutboundBlockedError("Destination address is link-local, metadata, multicast or reserved and is always refused");
+  }
+  if (!allowlisted) {
+    throw new OutboundBlockedError("This BMC address is not on BMC_OUTBOUND_ALLOWLIST, so RackMap will not contact it");
+  }
+  return { address: host, allowlisted };
+}
+
+/**
  * Full check including DNS: every address the name resolves to must pass (a
  * mixed answer is refused rather than raced). Returns the address to pin to.
  */

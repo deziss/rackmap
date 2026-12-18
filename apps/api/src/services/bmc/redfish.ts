@@ -1,4 +1,4 @@
-import type { BmcPowerAction, BmcPowerState, BmcSensorDto, BmcSelEntryDto } from "@inv/shared";
+import { expectedPowerStateAfter, type BmcPowerAction, type BmcPowerState, type BmcSensorDto, type BmcSelEntryDto } from "@inv/shared";
 import { env } from "../../env.js";
 import { OutboundBlockedError, OutboundNetworkError, getBounded, getOutboundPolicy, postJson, type OutboundPolicy } from "../../lib/outbound-http.js";
 import type { BmcActionResult, BmcCallOpts, BmcProviderAdapter, BmcSelResult, BmcStatusResult, BmcTarget } from "./types.js";
@@ -362,7 +362,7 @@ export const redfishProvider: BmcProviderAdapter = {
     // Read back once. A BMC commonly reports the OLD state for a second after
     // accepting a reset, so a mismatch is reported, not retried into a loop.
     const after = await this.status(target, opts);
-    const expected = action === "on" ? "on" : action === "off" ? "off" : "on";
+    const expected = expectedPowerStateAfter(action);
     const agreed = after.reachable && after.powerState === expected;
     return {
       accepted: true,

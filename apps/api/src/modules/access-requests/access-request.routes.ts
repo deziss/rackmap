@@ -6,11 +6,17 @@ import { forbidden, notFound } from "../../lib/errors.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
 import { prisma } from "../../db.js";
 import { notifyAccessRequest, notifyAccessRequestCreated } from "../../services/notify.service.js";
+import { ACCESS_REQUEST_TYPES, isAccessRequestType } from "@inv/shared";
+import { assertNotSelfApprovalForBmc } from "../../lib/bmc-approval.js";
+import { BmcNotConfiguredError, assertServerHasBmc } from "../../services/bmc/bmc.service.js";
+import { validationError } from "../../lib/errors.js";
 
 const createSchema = z.object({
   serverId: z.number().int().positive().optional(),
   serviceId: z.number().int().positive().optional(),
-  type: z.enum(["ssh", "password_reveal", "service_password_reveal"]),
+  // ACCESS_REQUEST_TYPES carries the T2-2 power types too, so the queue's schema
+  // and the labels/notifications cannot drift from the shared list.
+  type: z.enum(ACCESS_REQUEST_TYPES),
   note: z.string().max(500).optional(),
 }).refine(data => data.serverId || data.serviceId, { message: "Must provide serverId or serviceId" });
 
@@ -71,6 +77,17 @@ export const accessRequestRoutes = new Hono()
       const server = await prisma.server.findFirst({ where: { id: serverId, deletedAt: null } });
       if (!server) throw notFound("Server");
       entityName = server.hostname;
+      // A BMC power approval must be for a box that has a BMC; otherwise the queue
+      // fills with approvals that could never be honoured, and an approver
+      // approves a lie.
+      if (type.startsWith("bmc_power_")) {
+        try {
+          await assertServerHasBmc(serverId);
+        } catch (err) {
+          if (err instanceof BmcNotConfiguredError) throw validationError(err.message);
+          throw err;
+        }
+      }
     } else if (serviceId) {
       const service = await prisma.service.findFirst({ where: { id: serviceId, deletedAt: null } });
       if (!service) throw notFound("Service");
@@ -121,6 +138,17 @@ export const accessRequestRoutes = new Hono()
     if (!existing) throw notFound("Access request");
     if (existing.status !== "pending") throw forbidden("Request already resolved");
 
+    // T2-2: a BMC power approval is only worth having if a SECOND human signs it.
+    // The generic queue never enforced four-eyes (approving your own password
+    // reveal is a far smaller harm); for out-of-band power it is mandatory, and
+    // refusing it here — in the queue, where it is visible — is better than only
+    // refusing at power time.
+    assertNotSelfApprovalForBmc({
+      type: existing.type,
+      requesterId: existing.requesterId,
+      approverId: user?.id ?? "",
+    });
+
     const expiresAt = status === "approved" && expiresInHours
       ? new Date(Date.now() + expiresInHours * 60 * 60 * 1000)
       : status === "approved"
@@ -162,7 +190,9 @@ export const accessRequestRoutes = new Hono()
     void notifyAccessRequest({
       requestId: id,
       status,
-      type: existing.type as "ssh" | "password_reveal" | "service_password_reveal",
+      // Prisma stores `type` as text; the guard is what makes this assignment
+      // honest rather than an unchecked cast.
+      type: isAccessRequestType(existing.type) ? existing.type : "ssh",
       requesterEmail: requester?.email ?? "unknown",
       hostname: entityName,
       adminNote,
@@ -196,7 +226,8 @@ export const accessRequestRoutes = new Hono()
     if (!user?.id) throw forbidden();
     const serverId = Number(c.req.query("serverId"));
     const serviceId = Number(c.req.query("serviceId"));
-    const type = c.req.query("type") as "ssh" | "password_reveal" | "service_password_reveal";
+    const rawType = c.req.query("type");
+    const type = isAccessRequestType(rawType) ? rawType : null;
 
     if ((!serverId && !serviceId) || !type) return c.json({ approved: false });
 
@@ -206,6 +237,9 @@ export const accessRequestRoutes = new Hono()
         serverId: serverId || undefined,
         serviceId: serviceId || undefined,
         type,
+        // BMC power approvals are single-use and are consumed (expiresAt moved to
+        // now) when the power action runs, so the expiry check below is also what
+        // makes a used approval stop answering "approved" here.
         status: "approved",
         OR: [
           { expiresAt: null },

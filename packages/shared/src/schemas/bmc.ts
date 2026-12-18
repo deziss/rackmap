@@ -48,6 +48,18 @@ export function isDestructiveBmcPowerAction(action: BmcPowerAction): boolean {
   return DESTRUCTIVE_BMC_POWER_ACTIONS.includes(action);
 }
 
+/**
+ * What the chassis should say a few seconds after it accepted `action`.
+ *
+ * `cycle` and `reset` both end powered ON (a cycle returns to on; a hardware
+ * reset leaves the machine booting, and every vendor reports `on` throughout).
+ * A follow-up read that disagrees is reported to the operator, never retried —
+ * see the `power()` notes in each provider.
+ */
+export function expectedPowerStateAfter(action: BmcPowerAction): BmcPowerState {
+  return action === "off" ? "off" : "on";
+}
+
 export const BMC_POWER_STATES = ["on", "off", "unknown"] as const;
 export const BmcPowerStateSchema = z.enum(BMC_POWER_STATES);
 export type BmcPowerState = z.infer<typeof BmcPowerStateSchema>;
@@ -75,39 +87,63 @@ const BmcIpmiUserSchema = z
   .max(64)
   .regex(/^[A-Za-z0-9._@-]+$/, "IPMI usernames may only contain letters, digits, dot, underscore, hyphen and @");
 
+/** True when `v` is a username the IPMI executor can pass as a single argv word. */
+export function isSafeIpmiUsername(v: unknown): boolean {
+  return typeof v === "string" && BmcIpmiUserSchema.safeParse(v).success;
+}
+
 /**
  * Redfish needs a username that is also a legal HTTP basic-auth name; IPMI is
  * stricter still, because the name is passed as one argument to ipmitool. The
  * provider-specific refine keeps an IPMI credential from ever being created
  * with a username the executor would have to quote or sanitise downstream.
  */
-export const BmcCredentialCreateInput = z
-  .object({
-    name: z.string().trim().min(1).max(120),
-    provider: BmcProviderSchema,
-    /** 0 (default) = provider default port: 443 for Redfish, 623 for IPMI. */
-    port: z.number().int().min(0).max(65535).default(0).optional(),
-    username: z.string().trim().min(1).max(64),
-    /** Plaintext in the request body only; encrypted at rest, never echoed back. */
-    password: z.string().min(1).max(512).nullable().optional(),
-    tlsMode: BmcTlsModeSchema.nullable().optional(),
-    redfishSystemId: z.string().trim().max(120).nullable().optional(),
-  })
-  .superRefine((v, ctx) => {
-    if (v.provider !== "ipmi") return;
-    const check = BmcIpmiUserSchema.safeParse(v.username);
-    if (!check.success) {
-      ctx.addIssue({
-        code: "custom",
-        message: "IPMI usernames may only contain letters, digits, dot, underscore, hyphen and @",
-        path: ["username"],
-      });
-    }
-  });
+/**
+ * The field set, as a plain object schema with NO refinement attached.
+ *
+ * Zod 4 refuses `.partial()` on an object that carries a refinement, and the PATCH
+ * body needs the partial. So the refinements live on the two wrappers below, not
+ * on the fields — which also guarantees create and update cannot drift in what they
+ * accept, only in whether every field is required.
+ */
+const BmcCredentialFields = z.object({
+  name: z.string().trim().min(1).max(120),
+  provider: BmcProviderSchema,
+  /** 0 (default) = provider default port: 443 for Redfish, 623 for IPMI. */
+  port: z.number().int().min(0).max(65535).default(0).optional(),
+  username: z.string().trim().min(1).max(64),
+  /** Plaintext in the request body only; encrypted at rest, never echoed back. */
+  password: z.string().min(1).max(512).nullable().optional(),
+  tlsMode: BmcTlsModeSchema.nullable().optional(),
+  redfishSystemId: z.string().trim().max(120).nullable().optional(),
+});
+
+/**
+ * IPMI is stricter than Redfish about the username, because that username is
+ * passed to `ipmitool` as one argv element. Refusing a hostile name at the point
+ * of writing means the executor never has to quote, escape or sanitise one
+ * downstream — the strongest possible position against argument injection, and
+ * the same reasoning as `sanitizeArgument` in lib/ssh-keygen.ts.
+ */
+function refineIpmiUsername(
+  v: { provider?: BmcProvider; username?: string },
+  ctx: z.RefinementCtx,
+): void {
+  if (v.provider !== "ipmi" || typeof v.username !== "string") return;
+  if (!BmcIpmiUserSchema.safeParse(v.username).success) {
+    ctx.addIssue({
+      code: "custom",
+      message: "IPMI usernames may only contain letters, digits, dot, underscore, hyphen and @",
+      path: ["username"],
+    });
+  }
+}
+
+export const BmcCredentialCreateInput = BmcCredentialFields.superRefine(refineIpmiUsername);
 export type BmcCredentialCreateInput = z.infer<typeof BmcCredentialCreateInput>;
 
 /** PATCH body: omitted = unchanged, null = cleared (same convention as servers). */
-export const BmcCredentialUpdateInput = BmcCredentialCreateInput.partial();
+export const BmcCredentialUpdateInput = BmcCredentialFields.partial().superRefine(refineIpmiUsername);
 export type BmcCredentialUpdateInput = z.infer<typeof BmcCredentialUpdateInput>;
 
 /** Response shape. `hasPassword`, never the password — same rule as ServerDto. */
@@ -199,6 +235,32 @@ export const BmcPowerResultDto = z.object({
   audited: z.boolean(),
 });
 export type BmcPowerResultDto = z.infer<typeof BmcPowerResultDto>;
+
+/**
+ * The STORED out-of-band wiring for a server — no network, no decryption.
+ *
+ * The detail page needs this before it shows anything: a server with no BMC is
+ * the normal case and must not look broken, and the destructive power buttons need
+ * to know which access-request type to offer up front rather than discovering it
+ * when the operator already has a dialog open. `approvalTypes` is per action
+ * because approvals are per action.
+ */
+export const ServerBmcConfigDto = z.object({
+  serverId: z.number().int(),
+  bmcAddress: z.string().nullable(),
+  /** True when both an address and a credential are set — i.e. worth probing. */
+  configured: z.boolean(),
+  credential: z
+    .object({
+      id: z.number().int(),
+      name: z.string(),
+      provider: BmcProviderSchema,
+      tlsMode: BmcTlsModeSchema.nullable(),
+    })
+    .nullable(),
+  approvalTypes: z.array(z.object({ action: BmcPowerActionSchema, requestType: z.string().nullable() })),
+});
+export type ServerBmcConfigDto = z.infer<typeof ServerBmcConfigDto>;
 
 export const BmcSelListQuery = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
