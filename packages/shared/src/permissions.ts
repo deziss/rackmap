@@ -180,6 +180,31 @@ export const statement = {
    *    that accepts it, which makes it the same class of credential as `sshCa.manage`.
    */
   bmc: ["read", "control", "manage"],
+  /**
+   * T3-B S3-compatible object storage (off-volume database-dump copies). Split by
+   * what each action costs, not by CRUD convenience:
+   *
+   *  - `read` sees the configuration (with `hasSecret`, never the secret), the
+   *    copy records and a remote listing. It is admin-plus-editor rather than
+   *    everyone because the endpoint/bucket/prefix triple names where the
+   *    organisation's database dumps live — reconnaissance worth withholding from
+   *    a read-only account that has no business shipping anything anywhere.
+   *  - `test` performs the round trip to the configured endpoint (and, in this
+   *    feature, writes a probe object and deletes it). Separated from `read` so a
+   *    viewer-or-editor "look at the settings page" never spends an outbound
+   *    connection, and separated from `manage` so an editor can diagnose a
+   *    failing bucket without being able to repoint RackMap at a bucket of their
+   *    own — which is precisely the exfiltration path (`manage` + a bucket the
+   *    attacker controls + one nightly dump) this split exists to close.
+   *  - `manage` edits the destination and its credentials. Admin-only, like
+   *    `bmc.manage` and `alertChannel.manage`: whoever holds it decides what bytes
+   *    leave the building and where they go.
+   *  - `prune` deletes REMOTE objects. The only irreversible verb. An admin holds
+   *    it; an editor does not, because deleting the off-volume copy is deleting
+   *    the last copy after a disk loss. Dry runs need only `read` — a dry run
+   *    deletes nothing and is how an on-call person checks a retention setting.
+   */
+  objectStore: ["read", "test", "manage", "prune"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -219,6 +244,9 @@ export const viewer = ac.newRole({
   // Seeing a chassis power state is situational awareness, like containers.
   // A viewer triggers nothing: probing and power actions both need `control`.
   bmc: ["read"],
+  // Where the database dumps are copied is NOT situational awareness: it names an
+  // off-volume destination for the whole database, so viewers see nothing here.
+  // (A viewer still restores through an admin, per the deployment runbook.)
 });
 
 export const editor = ac.newRole({
@@ -266,6 +294,11 @@ export const editor = ac.newRole({
   // edit BMC credentials (that is `manage`, admin-only) and every destructive
   // action still needs an approval from a different admin.
   bmc: ["read", "control"],
+  // Editors can see where dumps are shipped and test that destination (a nightly
+  // failure is an operational problem they have to diagnose), but cannot repoint
+  // RackMap at another bucket and cannot delete remote objects. See `objectStore`
+  // in `statement` for why `test` is split from `manage`.
+  objectStore: ["read", "test"],
 });
 
 export const admin = ac.newRole({
@@ -319,6 +352,9 @@ export const admin = ac.newRole({
   commandFilter: ["read", "manage", "bypass"],
   report: ["read", "create", "update", "delete", "run"],
   bmc: ["read", "control", "manage"],
+  // All four verbs. `prune` deliberately lives here and nowhere else: it deletes
+  // the off-volume copy, which after a disk loss IS the only copy.
+  objectStore: ["read", "test", "manage", "prune"],
 });
 
 export const roles = { admin, editor, viewer };

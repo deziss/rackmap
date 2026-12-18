@@ -43,3 +43,4 @@ export * from "./schemas/reports.js";
 export * from "./schemas/bulk.js";
 export * from "./schemas/compliance.js";
 export * from "./schemas/bmc.js";
+export * from "./schemas/object-store.js";

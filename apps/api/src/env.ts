@@ -235,6 +235,13 @@ export const EnvSchema = z.object({
   OBJECTSTORE_TIMEOUT_MS: z.coerce.number().int().min(1_000).default(30_000),
   /** Ceiling for ONE buffered GET (restore download). Bounds memory, not the bucket. */
   OBJECTSTORE_MAX_DOWNLOAD_MB: z.coerce.number().int().min(1).max(8_192).default(512),
+  /**
+   * Ceiling for ONE buffered PUT. RackMap ships a dump by reading it into memory,
+   * so without this a 30 GB dump would be an out-of-memory kill of the API rather
+   * than a reported refusal. A dump over this size is NOT shipped and says why;
+   * ship it with an external client (the recipe in docs/deployment.md).
+   */
+  OBJECTSTORE_MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(8_192).default(512),
   /** A dump larger than this ships as a multipart upload instead of a single PUT. */
   OBJECTSTORE_MULTIPART_MIN_MB: z.coerce.number().int().min(5).default(64),
   /** Part size for that multipart upload (S3's own minimum is 5 MB). */
