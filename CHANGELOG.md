@@ -225,6 +225,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `video/mp4`, a `/dev`-source rule that filtered out every real disk, and a
     df↔lsblk join on device names that never matched partitions.
 
+- **File-transfer command generator + one filter engine (library, not yet
+  wired to a screen).** Two pure, `Date.now()`-free, I/O-free modules the Files
+  feature's transfer and backup waves build on, plus any operator who wants the
+  command rather than a mystery box: `lib/file-transfer-cmd.ts` renders
+  **copy-pasteable rsync / scp / tar-over-ssh / rclone / aws-s3 commands** for a
+  push or a pull, and `lib/file-filters.ts` is the single `compileFilter(spec,
+  {nowMs})` engine whose translation both those generators and the future
+  preview endpoint reuse, so a command and the job that runs it cannot drift.
+  RackMap never runs any of these — the image has no rsync/scp/rclone/aws/tar —
+  so every block declares `requires[]` per side and `whereToRun`, and the notes
+  say so. Nothing here executes anything.
+  - **Two quoters, not one.** `shellQuotePosix()` fills the `argv` form;
+    `quoteForDisplay()` fills the human string, where `${USER}@${HOST}:/path`
+    placeholders stay expandable (safe-charset passthrough, `${VAR}` tokens
+    double-quoted, anything else POSIX-quoted). Single-quoting a display string
+    is the bug that hands the operator a literal `${HOME}`.
+  - **Rsync done right**: explicit `sourceMode` (`directory` keeps the trailing
+    slash, `contents` drops it), `-e "ssh … BatchMode=yes ConnectTimeout=10
+    StrictHostKeyChecking=yes …"` as one token, `-s/--secluded-args` on and
+    `--old-args` never, `--delete` always paired with `--max-delete=200` and a
+    dry-run twin that differs only by ` -n`, `-a` decomposed to the flags
+    actually wanted, `--skip-compress` for already-compressed types.
+  - **mtime/regex filters have no rsync option, so it does not pretend**: it
+    emits a `find … -newermt "@$(( $(date +%s) - N ))" | sort -z > list` +
+    `rsync --files-from=list -0` pair. Day-rounded `-mtime` would get a 36-hour
+    window wrong; the run-time-reference form is second-exact, and a
+    differential suite runs the *generated* pipeline against real GNU `find`
+    and diffs it against `compileFilter()`. BusyBox `find` (no `-newermt`) is a
+    loud, documented failure, not silent day-rounding. scp refuses filters
+    outright rather than faking them.
+  - Writing the 16 byte-exact golden commands caught three real data-safety
+    bugs before merge: AWS `--recursive` emitted on a single-object `cp` (turns
+    a key into a prefix → mass copy), the tar-over-ssh pipeline ignoring
+    `direction` (a "download" silently **pushed** and overwrote the remote), and
+    a single-file tar source passed as `-C <file>`. All three are fixed and
+    pinned by tests.
+  - 6 test files / **371 tests** incl. two empirical parity suites (generated
+    commands expanded in real `bash`; filter lists diffed against GNU `find`);
+    [docs/file-transfer-commands.md](docs/file-transfer-commands.md) states the
+    limits honestly. The transfer UI (wave 5/6) is the thin consumer of these
+    exports.
+
 ## [1.4.0] — 2026-12-18
 
 ### Added
