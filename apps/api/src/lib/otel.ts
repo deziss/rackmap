@@ -102,7 +102,9 @@ export function formatTraceparent(traceId: string, spanId: string, sampled: bool
  */
 export function canonicalTraceparent(header: string | null | undefined): string | null {
   const p = parseTraceparent(header);
-  return p ? formatTraceparent(p.traceId, p.spanId, p.sampled) : null;
+  // The parsed flags byte is preserved verbatim (not just its sampled bit), so
+  // a caller that stores and later re-sends this value sends what it received.
+  return p ? `00-${p.traceId}-${p.spanId}-${p.flags}` : null;
 }
 
 // ─── attribute values (OTLP AnyValue, typed) ────────────────────────────────
@@ -133,9 +135,20 @@ function anyValue(v: OtelAttributeValue): Record<string, unknown> {
  * name stays useful and a runaway value cannot balloon the request body. */
 export const ATTR_VALUE_MAX_LEN = 512;
 
-function clampValue(v: OtelAttributeValue): OtelAttributeValue {
+/**
+ * Sanitize an attribute value for storage on a span: strings clamped,
+ * non-finite numbers (NaN/±Infinity, which JSON would serialize as `null` and
+ * OTLP receivers reject) dropped. Returns null when nothing sane remains, and
+ * the caller omits the attribute entirely.
+ */
+function saneValue(v: OtelAttributeValue): OtelAttributeValue | null {
+  if (typeof v === "number") return Number.isFinite(v) ? v : null;
   if (typeof v === "string") return v.length > ATTR_VALUE_MAX_LEN ? `${v.slice(0, ATTR_VALUE_MAX_LEN - 1)}…` : v;
-  if (Array.isArray(v)) return v.map((x) => (typeof x === "string" ? clampValue(x) : x)) as OtelAttributeValue;
+  if (Array.isArray(v)) {
+    const arr = v.map((x) => (typeof x === "number" ? (Number.isFinite(x) ? x : null) : typeof x === "string" ? saneValue(x) : x)).filter((x) => x !== null);
+    if (arr.length === 0) return null;
+    return arr as OtelAttributeValue;
+  }
   return v;
 }
 
@@ -224,12 +237,13 @@ export class OtelSpan {
    */
   setAttribute(key: string, value: OtelAttributeValue | null | undefined): this {
     if (this.ended || !this.sampleDecision) return this;
-    if (value === null || value === undefined) return this;
+    const sane = value === null || value === undefined ? null : saneValue(value);
+    if (sane === null) return this;
     if (this.attributes.size >= OtelSpan.MAX_ATTRIBUTES && !this.attributes.has(key)) {
       this.droppedAttributes++;
       return this;
     }
-    this.attributes.set(key, clampValue(value));
+    this.attributes.set(key, sane);
     return this;
   }
 
@@ -240,7 +254,8 @@ export class OtelSpan {
     const attributes: Record<string, OtelAttributeValue> = {};
     for (const [k, v] of Object.entries(attrs)) {
       if (v === null || v === undefined) continue;
-      attributes[k] = clampValue(v);
+      const sane = saneValue(v);
+      if (sane !== null) attributes[k] = sane;
     }
     this.events.push({ name, timeUnixNano: msToNanos(atMs), attributes });
     return this;
@@ -248,7 +263,7 @@ export class OtelSpan {
 
   /** Rename before end() (the run's name is only fully known once it starts). */
   setName(name: string): this {
-    if (!this.ended) this.name = clampValue(name) as string;
+    if (!this.ended) this.name = saneValue(name) as string;
     return this;
   }
 
@@ -284,7 +299,7 @@ export function scrubStatusMessage(text: string): string {
   // PEM bodies and base64 blobs long enough to be payloads.
   s = s.replace(/-----BEGIN[A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END[A-Z ]*PRIVATE KEY-----|$)/g, "[pem redacted]");
   s = s.replace(/\b[A-Za-z0-9+/]{80,}={0,2}\b/g, "[redacted]");
-  return clampValue(s) as string;
+  return saneValue(s) as string;
 }
 
 function msToNanos(ms: number): string {
@@ -473,12 +488,19 @@ const BLOCKED_EXPORT_HEADERS = new Set(["host", "content-type", "content-length"
 // ─── sampler ─────────────────────────────────────────────────────────────────
 
 /**
- * Parse `OTEL_TRACES_SAMPLER_ARG`. Accepts "0.15", "0.15 ", ".15" — anything
- * else (including NaN/out-of-range) is treated as "no ratio set", which means
- * "sample everything" (the parent-based default). Returned in [0,1] or null.
+ * Parse `OTEL_TRACES_SAMPLER_ARG`. RackMap's documented form is a plain number
+ * ("0.15", "0.15 ", ".15"); the OpenTelemetry parenthesised form
+ * "TraceIdRatioBased(0.15)" is also accepted, because it is what some
+ * collector-side tooling emits when it is copied between configurations.
+ * Anything else (parent-based names, NaN, out-of-range) is "no ratio set",
+ * which means "sample everything" — the permissive reading, applied to a
+ * setting whose failure mode would otherwise be silently dropping traces.
+ * Returned in [0,1] or null.
  */
 export function parseRatio(raw: string): number | null {
-  const t = raw.trim();
+  let t = raw.trim();
+  const paren = /^traceidratiobased\((.*)\)$/i.exec(t);
+  if (paren) t = paren[1]!.trim();
   if (!t) return null;
   const n = Number(t);
   if (!Number.isFinite(n) || n < 0 || n > 1) return null;
