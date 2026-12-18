@@ -349,6 +349,15 @@ export const AUDIT_ACTIONS = [
   "auth.scim_write",
   "auth.passkey_create",
   "auth.passkey_delete",
+  /** A passkey assertion (success or failure; failures carry the reason). */
+  "auth.passkey_authenticate",
+  /** A login that completed with a passkey instead of a password. */
+  "auth.sign_in_passkey",
+  /** A login that completed through SSO *session handoff* (audit anchor for
+   *  the callback route; auth.sso_sign_in carries the IdP-side detail). */
+  "auth.sign_in_sso",
+  /** Clone indicator: a passkey's sign counter went DOWN (spec §7.2). */
+  "security.sign_count_anomaly",
   /** A sign-in that completed through an IdP rather than a password. */
   "auth.sso_sign_in",
   /** Password login refused by enforced-SSO; the refusal itself is the event. */

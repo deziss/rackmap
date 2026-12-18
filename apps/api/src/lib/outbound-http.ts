@@ -485,7 +485,7 @@ function getIdpPolicy(): OutboundPolicy {
   idpPolicy ??= {
     allowPrivate: env.AUTH_IDP_OUTBOUND_ALLOW_PRIVATE,
     allowHttp: env.AUTH_IDP_OUTBOUND_ALLOW_HTTP,
-    allowlist: env.AUTH_IDP_OUTBOUND_ALLOWLIST.split(",")
+    allowlist: (env.AUTH_IDP_OUTBOUND_ALLOWLIST ?? "").split(",")
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
   };

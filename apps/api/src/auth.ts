@@ -1,7 +1,8 @@
 import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { APIError, createAuthMiddleware, getIP } from "better-auth/api";
-import { admin, twoFactor } from "better-auth/plugins";
+import { admin, twoFactor, oneTimeToken } from "better-auth/plugins";
+import { signInEnforcement, signInEnforcementAfter } from "./modules/enterprise-auth/enforcement.js";
 import { prisma } from "./db.js";
 import { env } from "./env.js";
 import { ac, roles } from "@inv/shared";
@@ -22,6 +23,71 @@ const trustedProxyCidrs = (env.TRUSTED_PROXY_CIDRS.trim()
 
 const useSecureCookies =
   env.BETTER_AUTH_URL.startsWith("https://") || env.WEB_ORIGIN.startsWith("https://");
+
+/**
+ * T4-AUTH sign-in enforcement (modules/enterprise-auth/enforcement.ts) — kept
+ * as inline wrappers so this file reads as one hook pipeline:
+ *   rate-limit → enforced-SSO refusal → [password check] → MFA-deadline refusal
+ */
+/**
+ * Per-account sign-in limit (see signInAccountLimit in middleware/rate-limit.ts).
+ * Runs before the password is checked, so a throttled attempt costs no hash.
+ *
+ * 2FA verification is not covered here: its body carries no email, and the
+ * twoFactor plugin already limits /two-factor/* to 3 per 10s per IP. Every
+ * fresh 2FA challenge also requires a correct password, which this bounds.
+ * (Moved verbatim out of the options literal when T4-AUTH needed a composed
+ * before-hook pipeline — behaviour identical.)
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- better-auth's middleware context type is structurally heavy; the inline version inferred it, a standalone fn must spell it.
+function signInAccountRateLimit(ctx: any): void {
+  if (!env.AUTH_RATE_LIMIT_ENABLED || ctx.path !== "/sign-in/email") return;
+  const email = (ctx.body as { email?: unknown } | undefined)?.email;
+  if (typeof email !== "string" || !email.trim()) return; // body validation rejects it
+
+  const hit = signInAccountLimit.hit(signInAccountKey(email));
+  if (hit.allowed) return;
+
+  if (hit.firstRejection) {
+    const normalized = email.trim().toLowerCase();
+    void writeAuditDirect({
+      ctx: {
+        actorId: null,
+        actorEmail: normalized,
+        ip: ctx.request ? getIP(ctx.request, ctx.context.options) : null,
+      },
+      category: "security",
+      action: "security.rate_limited",
+      entity: "RateLimit",
+      after: {
+        route: "POST /api/auth/sign-in/email",
+        scope: "account",
+        limit: signInAccountLimit.max,
+        windowMs: signInAccountLimit.windowMs,
+      },
+    }).catch(() => {
+      /* never fail a request because the audit write failed */
+    });
+  }
+
+  throw new APIError(
+    "TOO_MANY_REQUESTS",
+    {
+      code: "RATE_LIMITED",
+      message: `Too many sign-in attempts for this account. Try again in ${hit.retryAfterSec}s.`,
+    },
+    { "Retry-After": String(hit.retryAfterSec) },
+  );
+}
+
+/** T4-AUTH enforced-SSO before-half (thin path guard around the module). */
+async function ssoEnforcementBefore(ctx: any): Promise<void> {
+  if (ctx.path !== "/sign-in/email") return;
+  await signInEnforcement(ctx);
+}
+/** T4-AUTH MFA-deadline after-half. */
+// (after-hook wrapper lives inline in hooks.after; this names the import use)
+const mfaEnforcementAfter = signInEnforcementAfter;
 
 export const auth = betterAuth({
   database: prismaAdapter(prisma, { provider: "postgresql" }),
@@ -87,50 +153,21 @@ export const auth = betterAuth({
   },
 
   hooks: {
-    // Per-account sign-in limit (see signInAccountLimit in middleware/rate-limit.ts).
-    // Runs before the password is checked, so a throttled attempt costs no hash.
-    //
-    // 2FA verification is not covered here: its body carries no email, and the
-    // twoFactor plugin already limits /two-factor/* to 3 per 10s per IP. Every
-    // fresh 2FA challenge also requires a correct password, which this bounds.
+    // better-auth runs ONE middleware per hooks slot; this composed before-
+    // chain keeps the order intentional: the per-account rate limiter first (a
+    // throttled attempt pays for no policy DB read), then the T4-AUTH
+    // enforced-SSO refusal. Both run before the password is checked; both
+    // return immediately for every path except /sign-in/email.
     before: createAuthMiddleware(async (ctx) => {
-      if (!env.AUTH_RATE_LIMIT_ENABLED || ctx.path !== "/sign-in/email") return;
-      const email = (ctx.body as { email?: unknown } | undefined)?.email;
-      if (typeof email !== "string" || !email.trim()) return; // body validation rejects it
-
-      const hit = signInAccountLimit.hit(signInAccountKey(email));
-      if (hit.allowed) return;
-
-      if (hit.firstRejection) {
-        const normalized = email.trim().toLowerCase();
-        void writeAuditDirect({
-          ctx: {
-            actorId: null,
-            actorEmail: normalized,
-            ip: ctx.request ? getIP(ctx.request, ctx.context.options) : null,
-          },
-          category: "security",
-          action: "security.rate_limited",
-          entity: "RateLimit",
-          after: {
-            route: "POST /api/auth/sign-in/email",
-            scope: "account",
-            limit: signInAccountLimit.max,
-            windowMs: signInAccountLimit.windowMs,
-          },
-        }).catch(() => {
-          /* never fail a request because the audit write failed */
-        });
-      }
-
-      throw new APIError(
-        "TOO_MANY_REQUESTS",
-        {
-          code: "RATE_LIMITED",
-          message: `Too many sign-in attempts for this account. Try again in ${hit.retryAfterSec}s.`,
-        },
-        { "Retry-After": String(hit.retryAfterSec) },
-      );
+      signInAccountRateLimit(ctx);
+      await ssoEnforcementBefore(ctx);
+    }),
+    // T4-AUTH: once (and only once) the password has verified and a session
+    // exists, enforce the MFA deadline — refusing there (not before) is what
+    // stops the hook from doubling as an account-enumeration oracle.
+    after: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== "/sign-in/email") return;
+      await mfaEnforcementAfter(ctx);
     }),
   },
 
@@ -141,6 +178,15 @@ export const auth = betterAuth({
       defaultRole: "viewer",
     }),
     twoFactor(),
+    // T4-AUTH: one-time-token is the session handoff used by the SSO callback
+    // and passkey sign-in (see lib/session-handoff.ts). The browser redeems
+    // the OTT through this plugin's own /one-time-token/verify endpoint, so
+    // session cookies are only ever written by better-auth itself.
+    // storeToken:"hashed" — the Verification row keeps only a hash of the
+    // OTT; a DB read alone cannot mint sessions. disableClientRequest is NOT
+    // set: generate stays usable by authenticated callers (token-exchange
+    // style redirects), verify is the flow our handoff needs.
+    oneTimeToken({ storeToken: "hashed" }),
   ],
 
   databaseHooks: {

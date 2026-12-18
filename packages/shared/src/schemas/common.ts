@@ -15,6 +15,10 @@ export const ErrorCode = z.enum([
   "PAYLOAD_TOO_LARGE",
   "PUBLIC_BASE_URL_UNSET",
   "NOT_IMPLEMENTED",
+  /** T4-AUTH: an upstream identity provider (discovery/token/JWKS) failed or
+   *  refused. Distinct from INTERNAL so the UI can say "your IdP is down"
+   *  rather than blaming RackMap, and so ops grep it separately. */
+  "UPSTREAM",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
