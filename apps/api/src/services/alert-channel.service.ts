@@ -44,7 +44,7 @@ import {
 } from "./alerting/license.js";
 import { policyForChannel, publicBaseUrl, sendFormatted, toFormatChannel, type SendOutcome } from "./alerting/send.js";
 import { recordChannelHealth } from "./alerting/dispatcher.js";
-import { isEmailConfigured } from "./email.service.js";
+import { emailBrandCtx, isEmailConfigured } from "./email.service.js";
 import type { ChannelSecret, FormatChannel, FormatEvent } from "./alerting/types.js";
 
 /**
@@ -520,11 +520,11 @@ function testEvent(channelName: string, type: AlertChannelType, id: number, now:
   };
 }
 
-async function sendTest(channel: FormatChannel, managedBy: string, secret: ChannelSecret, event: FormatEvent, deliveryId: string): Promise<SendOutcome> {
+async function sendTest(channel: FormatChannel, managedBy: string, secret: ChannelSecret, event: FormatEvent, deliveryId: string, testBrandTenantId?: number): Promise<SendOutcome> {
   const formatter = formatterFor(channel.type);
   if (!formatter) return { ok: false, retryable: false, statusCode: null, error: "Unknown channel type" };
   const policy = policyForChannel({ managedBy });
-  const ctx = { deliveryId, now: new Date(), baseUrl: publicBaseUrl() };
+  const ctx = { deliveryId, now: new Date(), baseUrl: publicBaseUrl(), ...(await emailBrandCtx(testBrandTenantId)) };
   const req = formatter.format(event, channel, secret, ctx);
   if (req.kind === "skip") return { ok: false, retryable: false, statusCode: null, error: req.reason };
   const out = await sendFormatted(req, formatter, policy);
@@ -583,7 +583,7 @@ export async function testChannel(target: number | AlertChannelCreateInput): Pro
   const delivery = await prisma.alertDelivery.create({
     data: { eventId: eventRow.id, channelId: row.id, status: "sending", lockedBy: "test", maxAttempts: 1, lockedUntil: new Date(now.getTime() + 60_000) },
   });
-  const out = await sendTest(toFormatChannel(row), row.managedBy, opened.secret, { ...ev, id: eventRow.id }, String(delivery.id));
+  const out = await sendTest(toFormatChannel(row), row.managedBy, opened.secret, { ...ev, id: eventRow.id }, String(delivery.id), row.tenantId);
   await prisma.alertDelivery.update({
     where: { id: delivery.id },
     data: {

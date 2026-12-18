@@ -27,9 +27,11 @@ export const emailFormatter: Formatter = {
       kind: "email",
       to,
       // Header injection guard: nodemailer encodes headers, but never let a CR/LF through.
-      subject: `[RackMap] ${title}`.replace(/[\r\n]+/g, " ").slice(0, 200),
+      // MSP white-label renames the subject when the tenant has a display name.
+      subject: `[${ctx.emailLabel ?? "RackMap"}] ${title}`.replace(/[\r\n]+/g, " ").slice(0, 200),
       html,
       text,
+      ...(ctx.tenantId !== undefined ? { tenantId: ctx.tenantId } : {}),
     };
   },
   classify: () => ({ ok: true, retryable: false }),
