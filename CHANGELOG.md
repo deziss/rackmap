@@ -8,6 +8,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **T3-A: Publish to NetBox.** RackMap becomes the collection layer for a NetBox
+  CMDB: it PUSHES what it already knows (locations, racks, servers, their IPs,
+  tags and services) into NetBox and never reads edits back. Push-only is a
+  stated design, not an omission — a human who renames a device in NetBox
+  creates drift, and the next sync's diff shows it.
+  - **`NetBoxTarget` / `NetBoxObjectMap` / `NetBoxSyncRun` / `NetBoxSyncItem`**
+    (migration `20261218104222_t3_netbox_publish`). The target book seals its API
+    token exactly like a BMC password (vault envelope, `hasToken` in every DTO,
+    no reveal endpoint anywhere); the map is the idempotency book keyed on
+    RackMap's NUMERIC ids (`device:42`), never on names, so a rename on either
+    side updates the same remote object instead of creating a twin.
+  - **One mapping module** (`services/netbox/netbox.map.ts`) holds the whole
+    contract: Location→site, Rack→rack (name/facility_id/u_height),
+    Server→device (device_type/device_role looked up, NEVER invented),
+    Server.ip→ip-address (/32 or /128, dns_name from the FQDN), Service→service,
+    Tag→tag (adoption-by-name, never a duplicate). Fields with no honest
+    equivalent are LOUD skips with stated reasons — e.g. `asset_tag` is never
+    sent because RackMap models no asset tag; a changed server IP is a stated
+    skip because NetBox makes addresses immutable; services sync to NetBox 4.x+
+    only (3.x attaches services to devices, not IPs).
+  - **Always a dry run first.** `POST /netbox/:id/preview` returns the exact
+    create/update/no-op/skip/delete-candidate diff; `POST /netbox/:id/sync` re-plans
+    and applies in the background with per-object rows. Device tags ride on
+    CREATE only — a sync never clobbers tags a human added in NetBox.
+  - **RackMap never deletes in NetBox. Ever.** A local object that disappears
+    yields a `delete-candidate` proposal in the preview and a `proposed` item in
+    the run; no code path sends a DELETE.
+  - **The `netbox` outbound rule**: `NETBOX_ALLOWED_CIDRS` is mandatory
+    (empty = RackMap contacts nothing — tests prove it), checked at save time AND
+    again on every request by `lib/outbound-http.ts`; https unless
+    `NETBOX_ALLOW_HTTP=true` (lab opt-in); metadata/link-local addresses are
+    refused even if allowlisted; redirects never followed, so the token is never
+    replayed to another host.
+  - **RBAC**: new `netbox` family — `read` (targets, preview, test, runs;
+    audited and rate-limited) for editors too, `manage` (target CRUD, sealed
+    tokens) admin-only, `sync` (start/cancel runs) admin-only and separately
+    delegable. Viewers get nothing: a target list names internal CMDB hosts.
 - **T2-5: Scheduled reports.** Inventory, patch-compliance, SSL-expiry and access-review
   reports rendered to PDF/CSV on a cron and emailed — from data the install already has, with
   the same queries the UI screens use, so a report and the screen cannot disagree.

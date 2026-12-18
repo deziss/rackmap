@@ -33,6 +33,9 @@ by the API; the UI hides what you cannot do.
 | Out-of-band (`bmc.read`): chassis status, sensors, SEL | ✓ | ✓ | ✓ |
 | Out-of-band (`bmc.control`): power on, and off/cycle/reset **with another admin's approval** | ✓ | ✓ | — |
 | Out-of-band (`bmc.manage`): attach/detach BMC, credential book | ✓ | — | — |
+| Publish to NetBox (`netbox.read`): targets (masked), preview diff, test connection, run history | ✓ | ✓ | — |
+| Publish to NetBox (`netbox.manage`): target CRUD — attach/replace the sealed CMDB token | ✓ | — | — |
+| Publish to NetBox (`netbox.sync`): start and cancel a sync run | ✓ | — | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |
 | Drift: accept a new baseline | ✓ | — | — |
 | Compliance (`compliance.read` / `compliance.scan`): policies, verdicts, score, evidence CSV, scan now | ✓ | ✓ | — |

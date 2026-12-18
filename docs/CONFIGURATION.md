@@ -818,6 +818,60 @@ loosen any other outbound policy.
 admin, and one approval authorises exactly one action. Self-approval is refused both
 when the approval is granted and when it is consumed.
 
+### Publish to NetBox (T3-A)
+
+RackMap can PUSH its inventory (locations → sites, racks, servers → devices,
+server IPs → IPAM addresses, services, tags) into a NetBox CMDB. This is a
+push-only sync: RackMap never reads edits back out of NetBox and **never deletes
+in NetBox** — objects that disappeared from RackMap are listed as
+delete-CANDIDATES only. See the mapping contract in
+`apps/api/src/services/netbox/netbox.map.ts` and [features: Publish to NetBox](./features.md).
+
+```ini
+# NetBox instances RackMap is allowed to reach. MANDATORY for anything to work:
+# the default is EMPTY, which means RackMap contacts no NetBox at all.
+# Comma-separated hostnames, *.suffix wildcards, plain IPs and CIDRs — the same
+# grammar as BMC_OUTBOUND_ALLOWLIST, and the same rule: an address must appear
+# HERE whatever its class, and link-local/metadata/reserved addresses are refused
+# even when allowlisted.
+#   NETBOX_ALLOWED_CIDRS="10.30.0.0/24,netbox.dc.example.com,*.cmdb.corp.example.com"
+NETBOX_ALLOWED_CIDRS=
+
+# Allow plain http:// NetBox URLs. Leave false: the API token would travel in
+# plaintext. For a lab box on loopback, know exactly what you are opting into.
+NETBOX_ALLOW_HTTP=false
+
+# Skip TLS certificate verification for NetBox. Same warnings as
+# BMC_TLS_INSECURE_DEFAULT (see above); it loosens the `netbox` rule only and
+# cannot help any other outbound purpose. Turning it on is auditable.
+NETBOX_TLS_INSECURE=false
+
+# Per-request budget for every NetBox call (probe, preview reads, writes).
+NETBOX_TIMEOUT_MS=10000
+NETBOX_MAX_RESPONSE_BYTES=1048576
+
+# Background sync behaviour. Concurrent capped READS (truth + indexes); writes
+# are sequential, parents first, always. A plan bigger than NETBOX_SYNC_MAX_OBJECTS
+# servers is refused before anything is written. NETBOX_RUN_HISTORY runs per
+# target are kept; older run rows are pruned (the map and audit rows are not).
+NETBOX_SYNC_CONCURRENCY=2
+NETBOX_RUN_HISTORY=20
+NETBOX_SYNC_MAX_OBJECTS=5000
+```
+
+**Why no `_ALLOW_PRIVATE` sibling.** Same reasoning as the BMC allowlist: a NetBox
+target holds a WRITE token for the CMDB, and the URL is checked at save time and
+again on every single request. Reaching a NetBox needs the `netbox.manage` /
+`netbox.sync` permission **and** an address listed here, with no way to relax
+the second half. A blocked URL is refused on save (the operator is told to add
+it here) and a blocked request audits as `netbox.target_blocked`.
+
+**The token.** The NetBox API token is sealed into the vault envelope like a BMC
+password: no endpoint ever returns it, deleting/replacing is the only rotation,
+and a locked vault makes the sync fail loudly instead of guessing. The vault
+must be globally unlocked (`VAULT_PASSPHRASE`) for background syncs to decrypt
+it — a session-unlocked vault only covers interactive test/preview calls.
+
 ### Browser SSH terminal (admin-only)
 
 `SSH_ENABLED` gates **only** the interactive terminal; other features still run
