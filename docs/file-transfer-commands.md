@@ -590,7 +590,7 @@ receiving side cannot re-apply…" honesty lives.
 * No progress reporting for tar, and no `--verify` flag for rsync (there isn't
   one): see §§6.2 and 5.6.
 
-## 9. Who consumes this (wave-4 status)
+## 10. Who consumes this (transfer UI and backup jobs)
 
 `apps/api/src/services/file-transfer.service.ts` is the first and only consumer:
 it resolves an endpoint from RackMap rows (Server + credential metadata,

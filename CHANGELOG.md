@@ -329,9 +329,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     decompression answering `422 ARCHIVE_CORRUPT`, and a compressed-download
     handler missing `return await` (an early-exit stream leak).
 
-- **File-transfer command generator + one filter engine (library, not yet
-  wired to a screen).** Two pure, `Date.now()`-free, I/O-free modules the Files
-  feature's transfer and backup waves build on, plus any operator who wants the
+- **File-transfer command generator + one filter engine (the library the
+  transfer screen below runs on).** Two pure, `Date.now()`-free, I/O-free modules the Files
+  feature's transfer and backup capabilities build on, plus any operator who wants the
   command rather than a mystery box: `lib/file-transfer-cmd.ts` renders
   **copy-pasteable rsync / scp / tar-over-ssh / rclone / aws-s3 commands** for a
   push or a pull, and `lib/file-filters.ts` is the single `compileFilter(spec,
@@ -371,8 +371,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     limits honestly. The transfer UI (wave 5/6) is the thin consumer of these
     exports.
 
-- **T5 transfer UI over the wave-5 command engine: the Files dialog that hands
-  you the command instead of pretending it copied the bytes.** RackMap generates
+- **T5-FILES (5 of 6): transfer UI over the command engine — the Files dialog
+  that hands you the command instead of pretending it copied the bytes.** RackMap generates
   the exact `rsync` / `scp` / tar-over-ssh / `rclone` / `aws s3` line for a
   selection and **never runs it**, because proxying tens of gigabytes through the
   API process would make RackMap both a bandwidth sink and a credential sink.
@@ -413,22 +413,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     detector only recognised rclone's `-i` when it was the **last** argv
     element, so a real `rclone copy -i` would have shown as an executable
     command. Off by default with `FILES_ENABLED`.
-    [docs/files.md §13](docs/files.md), [api.md](docs/api.md),
-    [file-transfer-commands.md §9](docs/file-transfer-commands.md).
+    [docs/files.md §14](docs/files.md), [api.md](docs/api.md),
+    [file-transfer-commands.md §10](docs/file-transfer-commands.md).
 
-- **T5-FILES (5 of 6): scheduled backups — a job is the preview, and the
+- **T5-FILES (6 of 6): scheduled backups — a job is the preview, and the
   preview is the engine.** `FileBackupJob` + `FileBackupRun` (migration
   `20261225000000_t5_file_backup_jobs`) run on **croner** with the repo's own
   scheduler idioms (`protect+catch`, no back-fill on missed fires, a per-job
   lease so a slow backup never overlaps itself) and copy a file or directory
-  **through the same `compileFilter()` engine the transfer UI previewed** (wave
-  5's `lib/file-filters.ts`), straight into another `FileRoot` — compressed via
-  wave 3's `compressArchive()` or as a direct per-file copy. OFF by default
-  (`FILES_BACKUP_ENABLED=false`), which off-gates its whole route subtree to
+  **through the same `compileFilter()` engine the transfer UI previewed**
+  (`lib/file-filters.ts`), straight into another `FileRoot` — compressed via
+  the archive engine's `compressArchive()` or as a direct per-file copy. This
+  is the last of the six Files capabilities (core, editing, previews,
+  mutations & archives, transfer, backups); they ship merged in one release
+  rather than one per release, so the numbered labels here are the build
+  order, not six versions. OFF by default (`FILES_BACKUP_ENABLED=false`),
+  which off-gates its whole route subtree to
   404 and removes the nav entry — a deployment without it is absent, not
-  broken. (Wave order note: ops shipped as 4 of 6 and the transfer UI landed
-  alongside; this slice is labelled 5 of 6 — the orchestrator finalises the
-  numbering.)
+  broken.
   - **Preview = run = engine truth, by construction.** `previewMatch()` and
     `runBackup()` are two consumers of ONE `enumerateMatches()` generator over
     the compiled filter — there is no second matcher anywhere, so the file list
