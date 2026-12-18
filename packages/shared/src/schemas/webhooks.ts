@@ -358,6 +358,8 @@ export const WebhookInboundDto = z.object({
   matchedServerId: z.number().int().nullable(),
   actions: z.array(z.enum(WEBHOOK_ACTION_KINDS)),
   runbookRunId: z.number().int().nullable(),
+  /** How long the request took, for "is my ingest slow?" without a stopwatch. */
+  latencyMs: z.number().int().nullable(),
   createdAt: z.string(),
   attempts: z.array(WebhookInboundAttemptDto).optional(),
 });

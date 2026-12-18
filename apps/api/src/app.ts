@@ -54,6 +54,8 @@ import { maintenanceWindowRoutes, serviceMaintenanceRoutes, serverMaintenanceRou
 import { escalationPolicyRoutes, escalationRunRoutes } from "./modules/maintenance/escalation.routes.js";
 import { statusPageRoutes } from "./modules/maintenance/status-page.routes.js";
 import { publicStatusRoutes } from "./modules/public/public-status.routes.js";
+import { webhookIngestRoutes } from "./modules/webhooks/ingest.routes.js";
+import { webhookRoutes } from "./modules/webhooks/webhook.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -152,6 +154,12 @@ export function createApp() {
   // token in the path is the credential. Mounted before apiKeyAuth so a stray
   // Authorization header on a ping can never turn it into a 401.
   app.route("/api/v1/ping", heartbeatPingRoutes);
+  // Inbound webhooks (T2-6): the third unauthenticated surface. Same rule as the
+  // two above — mounted BEFORE apiKeyAuth, because the path token is the whole
+  // credential and a sender that also sends its own `Authorization` header (very
+  // common: that is where the HMAC key often lives) must never be answered with a
+  // 401 by RackMap's API-key layer before the ingest handler sees the token.
+  app.route("/api/v1/events/ingest", webhookIngestRoutes);
 
   // Accept `Authorization: Bearer sk_...` anywhere under /api/v1. This only
   // ATTACHES a user when a valid key is presented; `requireSession` on each
@@ -207,6 +215,10 @@ export function createApp() {
   app.route("/api/v1/escalation-policies", escalationPolicyRoutes);
   app.route("/api/v1/escalation-runs", escalationRunRoutes);
   app.route("/api/v1/status-pages", statusPageRoutes);
+  // Webhook administration (T2-6): endpoints (outbound) + sources (inbound) and
+  // both delivery logs. Authenticated and permission-guarded per route; the
+  // anonymous half of the feature is mounted above, before apiKeyAuth.
+  app.route("/api/v1/webhooks", webhookRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

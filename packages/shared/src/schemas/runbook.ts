@@ -584,6 +584,13 @@ export interface RunbookDto {
   concurrency: number;
   maxFailures: number | null;
   requireApproval: boolean;
+  /**
+   * T2-6: an admin has explicitly allowed inbound webhooks wired to this runbook
+   * to cause runs of it. Default false, and it grants nothing on its own — the
+   * runbook's own approval rules still apply and a webhook run has no requester
+   * who could self-approve. See apps/api/src/services/webhooks/inbound.ts.
+   */
+  webhookDispatchable: boolean;
   targetSelector: RunbookTargetSelector;
   allowTargetOverride: boolean;
   schedule: string | null;
