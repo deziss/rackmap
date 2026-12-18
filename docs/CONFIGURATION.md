@@ -1167,6 +1167,11 @@ encryption). Three consequences are worth stating rather than discovering later:
   configured prefix, with `PutObject`/`GetObject`/`ListBucket` and — only if you
   plan to use RackMap's retention — `DeleteObject`. RackMap never asks for more.
   There is no presigned URL and no anonymous access anywhere in this feature.
+  One caveat about `DeleteObject`: a connection test writes and re-reads one small
+  probe object (`.rackmap-connection-test` under your prefix) to prove the bucket is
+  really writable, and tries to delete it afterwards. With a key that cannot delete,
+  `writable: true` is still correct but that one object is left behind; a read-only
+  key instead shows up as `writable: false`, which is the answer you wanted anyway.
 - **Who can change it.** Saving the destination is `objectStore.manage` (admin
   only) precisely because repointing the destination is a one-click way to copy
   every future dump into an attacker's bucket. It is audited with before/after
