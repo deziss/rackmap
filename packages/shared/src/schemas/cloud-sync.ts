@@ -183,3 +183,33 @@ export const CloudSyncResultListQuery = CursorQuery.extend({
   outcome: z.enum(CLOUD_SYNC_OUTCOMES).optional(),
 });
 export type CloudSyncResultListQuery = z.infer<typeof CloudSyncResultListQuery>;
+
+/**
+ * What `GET /cloud-sync/providers` reports: one entry per implemented dialect,
+ * with the honest maturity label and the credential keys the API expects.
+ *
+ * The key NAMES are public information (they appear in every provider doc and
+ * contain no values), and reporting them here is what lets the UI build a
+ * credential form that can't ask for the wrong field. A provider not in this
+ * list cannot be created — that is the point of serving it from the server
+ * rather than hard-coding a picker in the frontend.
+ */
+export const CloudSyncProviderDto = z.object({
+  provider: z.enum(CLOUD_SYNC_PROVIDERS),
+  maturity: z.enum(CLOUD_SYNC_MATURITIES),
+  /** Credential keys the create/update request must contain. */
+  requiredCredentialKeys: z.array(z.string()),
+  /** Region strings used when `regions` is left empty ("" = provider default). */
+  defaultRegions: z.array(z.string()),
+});
+export type CloudSyncProviderDto = z.infer<typeof CloudSyncProviderDto>;
+
+export const CloudSyncProviderListResponse = z.object({ items: z.array(CloudSyncProviderDto) });
+export type CloudSyncProviderListResponse = z.infer<typeof CloudSyncProviderListResponse>;
+
+/** Body of `POST /configs/:id/sync`. Empty body is allowed; this is the default.
+ * `scheduled` is reserved for the scheduler and refused from the HTTP route. */
+export const CloudSyncRunInput = z.object({
+  trigger: z.enum(["manual"]).optional(),
+});
+export type CloudSyncRunInput = z.infer<typeof CloudSyncRunInput>;

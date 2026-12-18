@@ -36,6 +36,7 @@ import { prisma } from "../../db.js";
 import { encryptSecret, decryptSecret } from "../../lib/crypto.js";
 import {
   CLOUD_SYNC_MATURITY,
+  type CloudSyncProviderDto,
   type CloudSyncConfigCreateInput,
   type CloudSyncConfigDto,
   type CloudSyncConfigUpdateInput,
@@ -74,6 +75,25 @@ const SECRET_KEY_HINTS = ["secret", "token", "key", "password", "passphrase"];
 /** Providers this build can actually talk to. Kept next to the registry so
  * forgetting to update one of the two is impossible to miss. */
 export const SUPPORTED_PROVIDERS = ["hetzner", "digitalocean", "ovh", "aws", "gcp"] as const;
+
+/**
+ * The picker data: one entry per dialect this build can actually talk to.
+ *
+ * Served from the adapter registry rather than a constant so adding a provider
+ * cannot produce a picker entry with no adapter behind it (the failure mode the
+ * shared schema's comment warns about).
+ */
+export function listProviders(): CloudSyncProviderDto[] {
+  return SUPPORTED_PROVIDERS.map((provider) => {
+    const adapter = getAdapter(provider);
+    return {
+      provider,
+      maturity: CLOUD_SYNC_MATURITY[provider],
+      requiredCredentialKeys: adapter.requiredCredentialKeys,
+      defaultRegions: adapter.defaultRegions,
+    };
+  });
+}
 
 function assertProviderSupported(provider: string): asserts provider is CloudSyncProvider {
   if (!(SUPPORTED_PROVIDERS as readonly string[]).includes(provider)) {
