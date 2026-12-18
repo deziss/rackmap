@@ -39,3 +39,4 @@ export * from "./schemas/rack.js";
 export * from "./schemas/webhooks.js";
 export * from "./schemas/container.js";
 export * from "./schemas/forecast.js";
+export * from "./schemas/bmc.js";

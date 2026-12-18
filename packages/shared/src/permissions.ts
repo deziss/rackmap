@@ -119,6 +119,26 @@ export const statement = {
    * editor — a filter an operator can quietly hand out is not a control.
    */
   commandFilter: ["read", "manage", "bypass"],
+  /**
+   * T2-2 out-of-band management (IPMI / Redfish / iLO). This is the first
+   * capability in RackMap that MUTATES a machine outside SSH, and it does so
+   * when the OS is unavailable, so the family is split three ways:
+   *
+   *  - `read` sees stored/reported BMC state (power, sensors, event log). It is
+   *    situational awareness like `container.read`, and viewers have it.
+   *  - `control` performs the probes (a network round-trip to a BMC) and sends
+   *    power actions. `on` and read-only work need nothing more, but OFF, CYCLE
+   *    and RESET additionally require an approved `bmc_power` access request
+   *    granted by a DIFFERENT admin — the same two-person rule as runbook
+   *    approval — because they are a hard power cut on a possibly-live
+   *    production host and the last chance to stop them. That gate lives in
+   *    modules/bmc/bmc-power.service.ts, not in the statement: a permission is
+   *    the wrong shape for "only if a second human said so about this one host".
+   *  - `manage` creates/edits/deletes BMC credentials and wires a server to one.
+   *    Admin-only: a BMC login is the power to turn off or re-image any machine
+   *    that accepts it, which makes it the same class of credential as `sshCa.manage`.
+   */
+  bmc: ["read", "control", "manage"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -150,6 +170,9 @@ export const viewer = ac.newRole({
   sshCa: ["read", "sign"],
   sshCredential: ["manage"],
   commandFilter: ["read"],
+  // Seeing a chassis power state is situational awareness, like containers.
+  // A viewer triggers nothing: probing and power actions both need `control`.
+  bmc: ["read"],
 });
 
 export const editor = ac.newRole({
@@ -185,6 +208,10 @@ export const editor = ac.newRole({
   // or purge evidence, and cannot bypass the command filter.
   sshSession: ["read", "search", "download"],
   commandFilter: ["read"],
+  // Editors probe BMCs and may send power actions, but they cannot create or
+  // edit BMC credentials (that is `manage`, admin-only) and every destructive
+  // action still needs an approval from a different admin.
+  bmc: ["read", "control"],
 });
 
 export const admin = ac.newRole({
@@ -235,6 +262,7 @@ export const admin = ac.newRole({
   // `bypass` is break-glass. Granting it anywhere else turns the deny-list into
   // a suggestion; see the commandFilter block in `statement`.
   commandFilter: ["read", "manage", "bypass"],
+  bmc: ["read", "control", "manage"],
 });
 
 export const roles = { admin, editor, viewer };

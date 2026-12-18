@@ -216,8 +216,60 @@ export const AUDIT_ACTIONS = [
   "webhook_source.ingest_denied",
   /** An admin let inbound webhooks dispatch this runbook (or took the mark away). */
   "runbook.webhook_dispatch",
+  // ── T2-2 out-of-band management (IPMI / Redfish / iLO) ──
+  // EVERY BMC action is audited, including reads. Reads are audited here (and
+  // not throttled like server.metrics_view) because out-of-band probing is
+  // low-frequency by nature and because "who reached the iDRAC of this box" is
+  // exactly the question an incident review asks.
+  "bmc.credential_create",
+  "bmc.credential_update",
+  "bmc.credential_delete",
+  /** Server attached to / detached from a BMC address + credential. */
+  "bmc.config_update",
+  /** An on-demand status probe (Redfish GET or ipmitool chassis status). */
+  "bmc.status_probe",
+  /** A SEL fetch. Read-only, but it is a live round-trip to a management controller. */
+  "bmc.sel_read",
+  /**
+   * A chassis power action, `on` included. The `after` payload always carries
+   * action, whether an approval backed it, and the resulting state; for the
+   * destructive three it also carries the approval id and the requester's reason.
+   */
+  "bmc.power_action",
+  /** A destructive power action refused for lack of a valid, separate approval. */
+  "bmc.power_denied",
+  /** The outbound-SSRF policy refused a BMC target. Kept separate so a policy bug is visible. */
+  "bmc.target_blocked",
+  /**
+   * Certificate verification was switched off on a Redfish credential — or the
+   * deployment-wide BMC_TLS_INSECURE_DEFAULT opt-in was used. Loud on purpose:
+   * the default is verify, and every deviation gets a row.
+   */
+  "bmc.tls_insecure_enabled",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+/**
+ * The kinds of access request the approval queue understands. The BMC actions
+ * are spelled PER ACTION (`bmc_power_cycle`, not `bmc_power`) on purpose: an
+ * approval must authorise exactly one thing, so an approval to power-cycle a
+ * box can never later be presented as authorisation to reset it. They live here
+ * rather than inline in each caller so the API's schema and the UI labels
+ * cannot drift.
+ */
+export const ACCESS_REQUEST_TYPES = [
+  "ssh",
+  "password_reveal",
+  "service_password_reveal",
+  "bmc_power_off",
+  "bmc_power_cycle",
+  "bmc_power_reset",
+] as const;
+export type AccessRequestType = (typeof ACCESS_REQUEST_TYPES)[number];
+
+/** Access-request types that authorise a destructive chassis power action. */
+export const BMC_POWER_REQUEST_TYPES = ["bmc_power_off", "bmc_power_cycle", "bmc_power_reset"] as const;
+export type BmcPowerRequestType = (typeof BMC_POWER_REQUEST_TYPES)[number];
 
 /** Delivery targets an alert channel can post to. */
 export const ALERT_CHANNEL_TYPES = ["slack", "teams", "discord", "pagerduty", "telegram", "webhook", "email"] as const;
