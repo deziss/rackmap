@@ -260,7 +260,9 @@ function messageOf(err: unknown): string {
 export function deliveryMessageOf(err: unknown): string {
   const msg = messageOf(err);
   if (err instanceof EmailNotConfiguredError) return msg;
-  const code = /\b([A-Z]{3,4} [0-9.]{3,6})\b/.exec(msg)?.[1];
+  // Standard SMTP reply form ("550 5.1.1") first, then nodemailer's own
+  // `Code Text` shape; both are verdicts, neither echoes host or user.
+  const code = /\b([2-5]\d{2} \d\.\d\.\d)\b/.exec(msg)?.[1] ?? /\b([A-Z]{3,4} [0-9.]{3,6})\b/.exec(msg)?.[1];
   const name = /^(?:[A-Za-z]+Error:\s*)?([A-Za-z ]*?)(?:\s*:|$)/.exec(msg)?.[1]?.trim();
   if (code) return `SMTP rejected the message (${code})`;
   if (name && name.length > 3) return `SMTP delivery failed: ${name}`;

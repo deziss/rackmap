@@ -2,8 +2,9 @@ import { Cron } from "croner";
 import type { ReportKind, ReportScope, ReportFormat } from "@inv/shared";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
+import { writeAuditDirect } from "../../lib/audit.js";
 import { withJobLock } from "../job-lock.service.js";
-import { executeReport } from "./run.js";
+import { REPORT_RETENTION_JOB, executeReport, pruneReportArtifacts } from "./run.js";
 import { normalizedReportSchedule, reportCronOptions, reportLockName } from "./schedule.js";
 
 /**
@@ -51,7 +52,35 @@ interface ArmedEntry {
 
 const armed = new Map<number, ArmedEntry>();
 let reconcileTimer: ReturnType<typeof setInterval> | null = null;
+let retentionTimer: ReturnType<typeof setInterval> | null = null;
 let inFlight = new Set<number>();
+
+/** An hour between retention passes; the JobLock keeps the cost of losing one at one query. */
+const RETENTION_INTERVAL_MS = 3_600_000;
+
+/**
+ * Artifact retention: delete bytes older than REPORT_RETENTION_DAYS (rows are
+ * kept, marked — see pruneReportArtifacts). Audited when it actually removes
+ * something: "the emailed access reviews from September are gone now" is a
+ * records-retention fact an admin is entitled to read in the audit log.
+ */
+export async function runReportRetention(): Promise<void> {
+  const lock = await withJobLock(REPORT_RETENTION_JOB, env.JOB_LOCK_TTL_MS, async () => {
+    const result = await pruneReportArtifacts();
+    if (result.artifactsDeleted > 0) {
+      await writeAuditDirect({
+        ctx: { actorId: null, actorEmail: "scheduler", ip: null },
+        category: "data",
+        action: "report.retention",
+        entity: "ReportArtifact",
+        after: { artifactsDeleted: result.artifactsDeleted, bytesFreed: result.bytesFreed, retentionDays: env.REPORT_RETENTION_DAYS },
+      });
+      console.log(`[reports] retention removed ${result.artifactsDeleted} artifact(s), ${result.bytesFreed} bytes`);
+    }
+    return result;
+  });
+  void lock;
+}
 
 /** The fields whose change requires re-arming croner. */
 function armKey(def: { schedule: string; timezone: string }): string {
@@ -166,11 +195,18 @@ export function startReportScheduler(): void {
     reconcileTimer ??= setInterval(tick, env.REPORT_RECONCILE_INTERVAL_MS);
     console.log(`[reports] ${armed.size} scheduled report(s), reconciling every ${Math.round(env.REPORT_RECONCILE_INTERVAL_MS / 1000)}s`);
   }, 5_000);
+  // Same shape as the SSH recording retention: an hourly pass behind a job
+  // lock, so N replicas prune once and a restarted replica prunes immediately.
+  retentionTimer ??= setInterval(() => void runReportRetention().catch((err) => console.error("[reports] retention failed:", err)), RETENTION_INTERVAL_MS);
+  retentionTimer.unref?.();
+  void runReportRetention().catch((err) => console.error("[reports] initial retention failed:", err));
 }
 
 export function stopReportScheduler(): void {
   if (reconcileTimer) clearInterval(reconcileTimer);
   reconcileTimer = null;
+  if (retentionTimer) clearInterval(retentionTimer);
+  retentionTimer = null;
   for (const entry of armed.values()) entry.cron.stop();
   armed.clear();
 }

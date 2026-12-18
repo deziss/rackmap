@@ -294,6 +294,9 @@ export async function accessReviewRowsFor(
     prisma.accessRequest.findMany({
       where: {
         ...(scoped ? { server: { is: serverFilter } } : {}),
+        // Grant-derived approvals (source="access_grant") describe the same
+        // access as their grant row; listing both would double-count.
+        source: null,
         OR: [
           { status: "pending" },
           { status: "approved", expiresAt: { gte: now } },
@@ -316,6 +319,16 @@ export async function accessReviewRowsFor(
     }),
   ]);
 
+  // A grant created on someone's behalf has an AccessRequest row written at
+  // grant time (source="access_grant", sourceId=grant id) naming the person the
+  // access is FOR. Without one, the creator is the holder (self-granted, admin
+  // flow). createdBy is always the APPROVER — never the holder guess.
+  const grantHolders = await prisma.accessRequest.findMany({
+    where: { source: "access_grant", sourceId: { in: grants.map((g) => String(g.id)) } },
+    select: { sourceId: true, requester: { select: { email: true } } },
+  });
+  const holderByGrant = new Map(grantHolders.map((r) => [r.sourceId ?? "", r.requester?.email ?? "(deleted user)"]));
+
   const rows: Record<string, Cell>[] = [];
   for (const g of grants) {
     const state =
@@ -328,7 +341,7 @@ export async function accessReviewRowsFor(
           : g.status;
     rows.push({
       source: `grant #${g.id}`,
-      holder: g.createdBy?.email ?? "(deleted user)",
+      holder: holderByGrant.get(String(g.id)) ?? g.createdBy?.email ?? "(unknown)",
       resource: g.server?.hostname ?? "(deleted server)",
       type: g.kind === "ssh_key" ? "SSH key" : "temporary account",
       state,
