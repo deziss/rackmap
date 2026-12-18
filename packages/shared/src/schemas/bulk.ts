@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidMaintenanceTimeZone } from "./maintenance.js";
 
 /**
  * T2-3 Bulk / fleet actions.
@@ -95,7 +96,15 @@ export const BulkExecuteInput = z.discriminatedUnion("operation", [
       name: z.string().trim().min(1).max(120),
       startsAt: z.string().datetime(),
       endsAt: z.string().datetime(),
-      timezone: z.string().trim().min(1).max(64).default("UTC"),
+      // The same IANA validator the single-window API uses: an unknown zone is
+      // a 400 form error here too, not a stored value the engine later trips on.
+      timezone: z
+        .string()
+        .trim()
+        .min(1)
+        .max(64)
+        .refine(isValidMaintenanceTimeZone, { message: "Unknown timezone" })
+        .default("UTC"),
       suppressAlerts: z.boolean().default(true),
       showOnStatusPages: z.boolean().default(false),
     })

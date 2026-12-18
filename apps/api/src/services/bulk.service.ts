@@ -300,9 +300,17 @@ async function windowResults(
       kind: "one_off",
       recurrence: null,
       timezone: body.timezone,
-      // The engine takes either endsAt or durationMinutes; it needs both here
-      // because durationMinutes also drives occurrence materialisation.
-      durationMinutes: Math.max(1, Math.round((new Date(body.endsAt).getTime() - new Date(body.startsAt).getTime()) / 60_000)),
+      // The engine takes either endsAt or durationMinutes; a one-off occurrence
+      // is built from endsAt, so durationMinutes only has to be a value the
+      // single-window API would also accept for this row — it caps the field
+      // at 7 days, and the span itself is what gets checked and enforced
+      // (assertSpanAllowed). Deriving a larger number here, because this
+      // particular span is longer, would store a row PATCH /maintenance-windows
+      // then rejects as invalid.
+      durationMinutes: Math.min(
+        7 * 24 * 60,
+        Math.max(1, Math.round((new Date(body.endsAt).getTime() - new Date(body.startsAt).getTime()) / 60_000)),
+      ),
       startsAt: new Date(body.startsAt),
       endsAt: new Date(body.endsAt),
       scope: "server",
