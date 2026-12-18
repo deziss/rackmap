@@ -531,10 +531,21 @@ function UploadPanel({ root, paths, onUploaded }: TransferDialogProps & { paths:
   const t = useT();
   const [busy, setBusy] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  // Target DIRECTORY: selection of a dir = inside it; a file row = its parent;
-  // empty selection = root. Mirrors what the browser shows, never a surprise.
-  const first = paths[0] ?? "";
-  const targetDir = first === "" ? "" : first.includes(".") && !paths.length ? "" : dirnameMaybe(first);
+  // Target directory: the browser lists dirs WITHOUT trailing markers, so only
+  // a SINGLE selected path is trustworthy — if its last segment carries an
+  // extension it reads as a file, and the upload lands NEXT TO it (its dir);
+  // without one it reads as a directory and lands INSIDE it. Any multi- or
+  // empty selection uploads to the root. Same heuristic the Download tab uses
+  // (dirCtx), so the two tabs never disagree about what a selection means.
+  const targetDir = (() => {
+    if (paths.length !== 1) return "";
+    const p = paths[0] ?? "";
+    if (p === "") return "";
+    const seg = p.slice(p.lastIndexOf("/") + 1);
+    if (!seg.includes(".")) return p; // treat as directory
+    const i = p.lastIndexOf("/");
+    return i <= 0 ? "" : p.slice(0, i); // file → its parent
+  })();
 
   async function doUpload(file: File) {
     setBusy(file.name);
@@ -572,12 +583,3 @@ function UploadPanel({ root, paths, onUploaded }: TransferDialogProps & { paths:
   );
 }
 
-/** The browser lists dirs WITHOUT trailing markers, so we cannot tell dir from
- * file here; the dialog treats a selection like the browser does — a selected
- * FILE row uploads next to it (its dirname), a multi/empty selection to root.
- * Single source for that rule lives in the browser mount instead (dirCtx) —
- * this only mirrors it for the common single-path case. */
-function dirnameMaybe(p: string): string {
-  const i = p.lastIndexOf("/");
-  return i <= 0 ? "" : p.slice(0, i);
-}
