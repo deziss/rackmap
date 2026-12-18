@@ -1045,6 +1045,53 @@ export const EnvSchema = z.object({
    * manual editor save is NEVER debounced (an operator expects their save).
    */
   FILES_VERSION_MIN_INTERVAL_SEC: z.coerce.number().int().min(0).max(86_400).default(0),
+
+  // ── T5-FM-OPS: mutations, uploads, archives (lib/files/archives.ts) ───────
+  /**
+   * Per-file AND per-request-upload ceiling for POST /upload. Enforced while
+   * counting OBSERVED bytes, never a client-declared length (that is exactly
+   * the bypass pattern of the two "fixed" adm-zip size-guard advisories,
+   * RESEARCH §5). A Content-Length far over the cap is refused before the body
+   * is read at all.
+   */
+  FILES_MAX_UPLOAD_MB: z.coerce.number().int().min(1).max(8_192).default(512),
+  /**
+   * Ceiling for ONE archive, in either direction (created or being parsed) —
+   * what compress/upload-as-archive refuses to exceed, counting written bytes
+   * observed mid-stream. CWE-400.
+   */
+  FILES_MAX_ARCHIVE_BYTES: z.coerce.number().int().min(1_048_576).max(8 * 1024 * 1024 * 1024).default(2 * 1024 * 1024 * 1024),
+  /**
+   * Total UNCOMPRESSED bytes an extract may write, counted from observed bytes
+   * (never from member headers) across all members. The zip-bomb guard.
+   */
+  FILES_MAX_EXTRACTED_BYTES: z.coerce.number().int().min(1_048_576).max(16 * 1024 * 1024 * 1024).default(4 * 1024 * 1024 * 1024),
+  /**
+   * Decompression-ratio fuse: `observed_extracted / compressed_bytes_seen_so_far`
+   * over this aborts mid-stream (a 1 GB archive of zeros extracts to terabytes;
+   * ratio caps catch that before the absolute byte cap burns the whole budget).
+   */
+  FILES_MAX_ENTRY_RATIO: z.coerce.number().int().min(2).max(100_000).default(200),
+  /** Member-count cap on BOTH paths (create refuses to exceed, extract aborts). */
+  FILES_MAX_ENTRIES: z.coerce.number().int().min(1).max(10_000_000).default(100_000),
+  /**
+   * A SEPARATE DoS axis from entry count: millions of 0-byte directories (cf.
+   * node-tar GHSA-f5x3-32g6-xq36) explode inode/dentry tables without touching
+   * the byte cap. Counted independently on extract.
+   */
+  FILES_MAX_DIRS: z.coerce.number().int().min(1).max(1_000_000).default(10_000),
+  /** Directory depth a member name may introduce, rooted at the DESTINATION. Capped at the paths.ts jail depth (32). */
+  FILES_MAX_DEPTH: z.coerce.number().int().min(1).max(32).default(32),
+  /** Longest member name (bytes, UTF-8) an archive may declare; 255 covers full USTAR prefix+name splitting. */
+  FILES_MAX_MEMBER_NAME_BYTES: z.coerce.number().int().min(16).max(4096).default(255),
+  /** Wall-clock deadline enforced with an AbortSignal while packing/extracting. Over it → ARCHIVE_LIMIT. */
+  FILES_EXTRACT_DEADLINE_SEC: z.coerce.number().int().min(5).max(3_600).default(300),
+  /**
+   * s3 "directory rename" = bounded copy-prefix + delete-prefix (NOT atomic,
+   * RESEARCH §9). Above this key count the operation REFUSES rather than
+   * half-renaming a tree; use the generated rclone/rclone-style command instead.
+   */
+  FILES_S3_RENAME_MAX_KEYS: z.coerce.number().int().min(1).max(100_000).default(5_000),
 }).refine(
   (data) => {
     const raw = (data.APP_ENCRYPTION_PASSPHRASE || data.APP_ENCRYPTION_KEY || "").trim();
