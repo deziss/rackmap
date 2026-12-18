@@ -64,7 +64,7 @@ interface ServerRef {
   hostname: string;
 }
 
-class ContainerHostError extends Error {}
+export class ContainerHostError extends Error {}
 
 function clip(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
@@ -441,6 +441,17 @@ export function queueContainerScans(serverIds: number[]): number {
 
 export function containerScansInProgress(): number {
   return new Set([...queuedScans, ...scansInFlight.keys()]).size;
+}
+
+/** HTTP answer for a scan that failed at/around the host (route error mapping). */
+export function containerErrorToHttp(err: unknown): { status: 404 | 409 | 502 | 503 | 504; code: string; message: string } {
+  if (err instanceof SshError) {
+    const { status, message, code } = sshErrorToHttp(err);
+    return { status, code: code ?? (status === 404 ? "NOT_FOUND" : "SSH_ERROR"), message };
+  }
+  if (err instanceof RemoteFailureError) return { status: err.status, code: err.code, message: err.message };
+  if (err instanceof ContainerHostError) return { status: 502, code: "CONTAINER_HOST_ERROR", message: err.message };
+  return { status: 502, code: "CONTAINER_HOST_ERROR", message: (err as { message?: string } | null)?.message || "Container operation failed" };
 }
 
 // ---------------------------------------------------------------------------
