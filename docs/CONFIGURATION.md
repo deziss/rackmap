@@ -574,7 +574,9 @@ webhook delivery is a delivery, so it obeys the v1.3.0 rule: suppression is deci
 once at emission time against a covering maintenance window and is never
 re-evaluated at send time; a `resolve` for an alert that was already delivered is
 never suppressed (an incident must close on your side); and `escalation` events
-bypass window suppression entirely, unchanged from `caabb1e`/the alerting pipeline.
+bypass window suppression entirely — that exemption is v1.3.0 alerting behaviour which
+the bus inherits through the shared rule (`services/webhooks/suppression.ts`), so the
+two surfaces can never disagree about what a window silences.
 **Inbound ingest is not suppressed by maintenance windows at all** — a POST is a
 record of something someone else observed, not a RackMap notification, and
 silently discarding it would lose inventory evidence. A test pins that decision;
