@@ -75,7 +75,7 @@ function FilesPage() {
         {!active ? (
           <div className="flex flex-1 items-center justify-center p-10 text-sm text-muted-foreground">{t("files.roots.empty")}</div>
         ) : (
-          <Browser key={active.slug} root={active} />
+          <Browser key={active.slug} root={active} onSelectRoot={setSlug} />
         )}
       </div>
     </div>

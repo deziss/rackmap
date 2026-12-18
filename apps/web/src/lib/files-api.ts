@@ -147,3 +147,64 @@ export function browseDownloadUrl(ident: string, path: string): string {
   // Plain GET URL: sessions ride the cookie, so <a href> / window.open work.
   return `/api/v1/files/r/${encodeURIComponent(ident)}/download?path=${encodeURIComponent(path)}`;
 }
+
+/* ── fm-view: inline preview + read-only mounts ─────────────────────────── */
+
+/** Same URL for `GET` (inline bytes) and `HEAD` (size/type probes). */
+export function browsePreviewUrl(ident: string, path: string): string {
+  return `/api/v1/files/r/${encodeURIComponent(ident)}/preview?path=${encodeURIComponent(path)}`;
+}
+
+export type MountTransport = "ok" | "partial" | "error";
+
+/** A mounted real filesystem (df row enriched by lsblk). "Browse" applies to these. */
+export interface ServerMountEntry {
+  device: string;
+  fstype: string;
+  mountpoint: string | null;
+  sizeBytes: number | null;
+  usedBytes: number | null;
+  availBytes: number | null;
+  usePct: number | null;
+  kind: "filesystem";
+}
+
+/** lsblk metadata row. NEVER browsable — displayed, with that stated in the UI. */
+export interface ServerDeviceEntry {
+  device: string;
+  fstype: string;
+  mountpoint: string | null;
+  sizeBytes: number | null;
+  deviceType: string;
+  browsable: false;
+}
+
+export interface ServerMountsResponse {
+  target: { id: number; hostname: string };
+  transport: MountTransport;
+  probedAt: string;
+  cached: boolean;
+  dfOk: boolean;
+  lsblkOk: boolean;
+  note: string | null;
+  entries: ServerMountEntry[];
+  devices: ServerDeviceEntry[];
+}
+
+export function fetchServerMounts(serverId: number, refresh = false): Promise<ServerMountsResponse> {
+  return apiFetch<ServerMountsResponse>(`/api/v1/files/servers/${serverId}/mounts${refresh ? "?refresh=true" : ""}`);
+}
+
+/**
+ * Client-side join of mounts ↔ registered roots: a mount is "browsable" only
+ * when an ADMIN has registered an ssh root whose base path IS that mountpoint.
+ * Lives client-side because the roots list is already cached by RootPicker's
+ * query — and because the API refuses to browse anything by construction.
+ */
+export function findBrowsableRoot(_resp: ServerMountsResponse, roots: FileRootDto[]): Map<string, FileRootDto> {
+  const byPath = new Map<string, FileRootDto>();
+  for (const r of roots) {
+    if (r.kind === "ssh" && r.enabled && r.sshBasePath) byPath.set(r.sshBasePath, r);
+  }
+  return byPath;
+}

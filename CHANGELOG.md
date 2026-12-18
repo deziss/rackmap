@@ -77,6 +77,93 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and browse RBAC incl. cross-tenant → 404). Suite: **3785 tests / 161 files**.
     Contract, jail model and honest limits: [docs/files.md](docs/files.md).
 
+- **T5-FILES (3 of 6): previews that cannot script your origin, gallery view,
+  and a read-only look at what a server has mounted.** (Slices are numbered by
+  delivery order, not by dependence: **2 of 6 is the editor/version slice**,
+  which ships in parallel; this entry adds nothing to it and changes nothing in
+  1 of 6 beyond one `files.routes.ts` mount line.) The browser so far could
+  only hand you a file to download. Now it can *show* it — under rules decided
+  by the bytes rather than by the file name, and with one narrow answer to
+  "show me block or other types of files": metadata, honestly labelled, never
+  a fake directory listing of a raw disk.
+  - **`GET /api/v1/files/r/:ident/preview?path=` is the only endpoint in the
+    app that answers `Content-Disposition: inline`** — which makes it the only
+    place a stored file can render inside RackMap's origin. It is therefore
+    allowlisted from sniffed **magic bytes**, not from the extension and not
+    from `FileRoot` metadata: PNG/JPEG/GIF/WebP/BMP/TIFF/ICO, MP4/WebM/MOV, the
+    common audio family, PDF, and `text/plain` / `text/csv` / `application/json`
+    for names that promise text and whose bytes decode as clean UTF-8. **An
+    announced `Content-Type` is always the type the signature justifies** — a
+    script named `photo.png` is never announced as `image/png` (it is refused),
+    and real PNG bytes named `notes.txt` are announced as `image/png`, because
+    that is what the bytes are.
+  - **`text/html`, `xhtml` and `xml` are not on the allowlist and never will
+    be**; `.html`/`.htm`/`.xhtml`/`.xml`/`.svg` names are refused inline *even
+    when the probe bytes look harmless*, because a first-8 KiB sample is not a
+    document scan. The web layer mirrors the same refusal list client-side so a
+    cached or proxied response cannot make it render markup either.
+  - **SVG is refuse-only.** An `.svg` previews inline *only* if a static scan
+    (`lib/files/sniff.ts`) finds no `<script>`, no `on*=` handler, no
+    `foreignObject`, no DOCTYPE/entity, no `javascript:` URL, no remote
+    `xlink:href`/`url(http…)` **and** the closing `</svg>` is inside the probe
+    window — a truncated sample is never "clean". We deliberately **do not
+    sanitise**: silently rewriting an operator's file makes RackMap the author
+    of content nobody saved, and it breaks checksums. Anything suspicious
+    downloads with a stated reason. Clean SVG additionally gets the strictest
+    policy in the app (`Content-Security-Policy: default-src 'none'; sandbox`)
+    and is mounted in an `<img>` only — never `innerHTML`, never `<object>`.
+  - **Headers on every inline response**: `X-Content-Type-Options: nosniff`,
+    CSP `sandbox` + `default-src 'none'`, `Cross-Origin-Resource-Policy:
+    same-origin`, `Referrer-Policy: no-referrer`, `X-Frame-Options: SAMEORIGIN`,
+    RFC 5987 `filename*`, `Cache-Control: private, max-age=300`, and
+    `X-RackMap-Root: <slug>` — a slug, never a host path. Symlink and
+    `virtualDir` entries refuse before any read; refusals audit as
+    `file.read_denied` with `via:"preview"`.
+  - **Bounded before it starts, not during**: over `FILES_MAX_PREVIEW_MB`
+    answers 413 `{download, maxBytes, bytes}` without opening the file;
+    `If-None-Match` short-circuits to 304 before any read; a single `Range`
+    gives the 206/416 video seeking needs (an opaque ETag validator only — a
+    multipart s3 ETag is never treated as a checksum); a client that abandons a
+    900 MB video cancels the stream instead of leaving the pipe draining.
+  - **Gallery view + media lightbox.** The list gains a thumbnail grid (images
+    only — a grid of 24 video icons is decoration, not information), with a
+    hard 24-in-flight preview budget so one folder cannot fan out 900 fetches,
+    and a lightbox that steps with the arrow keys, seeks audio/video, shows
+    text read-only in a `<pre>` (capped at 2000 lines so a 6 MB log cannot
+    freeze the tab), and offers download/editor deep-links per type. Shift-ranges
+    and select-all-on-page produce the same selection model the bulk-operations
+    slice consumes. `kindOf()`'s return values were **not** touched — fm-view
+    adds `media-kinds.ts` on top of fm-core's verdict.
+  - **`GET /api/v1/files/servers/:id/mounts` answers the block-device question
+    the way the rules allow**: one SSH round-trip running the two commands the
+    rest of RackMap already runs (`LC_ALL=C df -P -B1` and `LC_ALL=C lsblk -b
+    -d -o NAME,SIZE,TYPE,MOUNTPOINT,FSTYPE`), framed `===DISK===…/===BLK===…`
+    with every payload line base64'd so a hostile mountpoint (or a locale
+    warning, or a path containing `===`) cannot forge a row. Agentless — no
+    collector is installed, nothing is written, and the command contains no
+    write-capable shell redirection (that sentence is a test, not a vibe).
+    Pseudofilesystems (`tmpfs`/`overlay`/`cgroup2`/…), kernel-interface
+    mountpoints (`/proc` `/sys` `/dev` `/run` `/boot`) and container-managed
+    trees are filtered out because RackMap refuses to register a root there
+    anyway and "Browse" on such a row would be a lie; **raw devices are
+    metadata rows with `browsable: false`, always**. Results cache per server
+    for 60 s with a 5 s anti-stampede floor, `df`-fails-`lsblk`-works answers
+    `transport:"partial"` with an honest note instead of a blank table, both
+    failing is an error rather than an empty 200, and every note passes
+    `safeErrorDetail` so credentials cannot ride along.
+  - **589 i18n keys per locale** (was 530) — the new strings ship in en, fr, de
+    and hi with parity asserted, including "seeking unavailable on this
+    backend" and every kind badge.
+  - 4 new API test files / **78 tests** (sniffing matrix incl. GIF versions,
+    AVI refusal, `ftyp` brand routing and PDF-within-1024-bytes; the full
+    `decideInlineType` decision table;     df/lsblk fixtures incl. spaces, >2^32
+    sizes, `===` framing attack and partial transports; preview over HTTP for
+    headers, Range/416, 304, 413, traversal-audit, flag-off 404 and 401) plus
+    **15 web tests**. Four defects the new tests caught and fixed: a GIF
+    version check that could never match, `M4A `/`avif` brands announced as
+    `video/mp4`, a `/dev`-source rule that filtered out every real disk, and a
+    df↔lsblk join on device names that never matched partitions.
+
 ## [1.4.0] — 2026-12-18
 
 ### Added

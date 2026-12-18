@@ -26,5 +26,5 @@
     "paths": { "@/*": ["./src/*"] }
   },
   "include": ["src"],
-  "exclude": ["src/i18n/__tests__"]
+  "exclude": ["src/i18n/__tests__", "src/components/files/__tests__"]
 }

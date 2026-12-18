@@ -1685,7 +1685,10 @@ FILES_MAX_DOWNLOAD_MB=512
 
 # The buffered-read ceiling: `Vfs.readBytes(path, max)` and the preview path are
 # capped at this; bigger files must go through the streaming download. This is
-# what protects a 14 GB box from a curious browser tab. 1..1024 MB
+# what protects a 14 GB box from a curious browser tab. It is ALSO the inline-
+# preview cap: /preview checks the size before opening the file and answers
+# 413 {code, download, maxBytes, bytes} over it, and a Range window is clamped to
+# the same limit — an inline response and a 900 MB video must not meet. 1..1024 MB
 FILES_MAX_PREVIEW_MB=32
 
 # SSH file roots: how long a connection may take to establish. The SAME
