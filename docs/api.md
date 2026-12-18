@@ -435,9 +435,19 @@ GET             /api/v1/files/r/:ident/list?dir=&token=&limit=&hidden=   One lev
 GET             /api/v1/files/r/:ident/stat?path=  One entry; path= (empty) is the root itself
 GET             /api/v1/files/r/:ident/tree?path=&depth=&entries=        Bounded DFS, `truncated` flag
 GET             /api/v1/files/r/:ident/download?path=   Range (single), 413 over FILES_MAX_DOWNLOAD_MB
-# This wave is read/browse/download only — no route here writes yet. There is deliberately
-# no path that renders a file inline as HTML/SVG: downloads are
-# attachment-only, and html/xhtml/svg/xml are served as application/octet-stream.
+GET|HEAD        /api/v1/files/r/:ident/preview?path=    THE ONLY INLINE RESPONSE IN THE APP (file.read).
+                Type from magic bytes only, INLINE allowlist; 415 PREVIEW_UNSUPPORTED {download,reason}
+                otherwise; 413 PREVIEW_TOO_LARGE over FILES_MAX_PREVIEW_MB (before any read);
+                304 on If-None-Match; single Range -> 206/416; CSP sandbox; X-RackMap-Root: slug
+GET             /api/v1/files/servers/:id/mounts        Read-only df+lsblk over SSH (server:read).
+                ?refresh=true is rate-floored to one probe per 5 s; cache 60 s; devices are metadata
+                (browsable:false); transport ok|partial|error + credential-free note
+# This wave adds reads that RENDER, under one rule: inline only from an explicit allowlist of
+# sniffed types (images/audio/video/pdf + text/plain|csv|json whose bytes decode as clean UTF-8).
+# html/xhtml/xml are never inline; .html/.htm/.xhtml/.xml/.svg names are refused inline even when
+# the probe bytes look benign. SVG is scanned and REFUSED-if-suspicious, never rewritten, and is
+# mounted in an <img> under `default-src 'none'; sandbox` only. Downloads stay attachment-only and
+# still downgrade html/xhtml/svg/xml to application/octet-stream — preview changes nothing there.
 
 # License & checkout
 GET    /api/v1/license

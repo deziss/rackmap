@@ -17,7 +17,7 @@
  *
  *  1. The type comes from MAGIC BYTES (first 8 KiB), cross-checked against the
  *     extension. Disagreement → application/octet-stream → refused inline.
- *     A stored/client-supplied type is never echoed (docs/files.md §Media).
+ *     A stored/client-supplied type is never echoed (docs/files.md §7).
  *  2. `INLINE_MIMES` is an explicit allowlist. NOT on the list = attachment or
  *     415. `text/html`, xhtml and xml are not on the list and never will be.
  *  3. `image/svg+xml` is on the list ONLY after a static scan (no <script>,
