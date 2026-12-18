@@ -54,8 +54,8 @@ async function resetPolicy() {
 
 beforeAll(async () => {
   adminCookie = await loginAs(app, "admin");
-  const u = await prisma.user.findUnique({ where: { email: "admin@inventory.local" }, select: { id: true } });
-  if (u) adminActor = { id: u.id, email: u.email ?? "admin@inventory.local" };
+  const u = await prisma.user.findUnique({ where: { email: "admin@inventory.local" }, select: { id: true, email: true } });
+  if (u) adminActor = { id: u.id, email: u.email };
 });
 
 beforeEach(async () => {
@@ -96,7 +96,7 @@ describe("pure policy predicates", () => {
   });
 
   it("break-glass email is exempt in every configuration", () => {
-    expect(ssoAppliesTo(base, "breakglass@example.com")).toBe(true === false ? true : false);
+    expect(ssoAppliesTo(base, "breakglass@example.com")).toBe(false);
     expect(ssoAppliesTo({ ...base, ssoDomains: ["example.com"] }, "breakglass@example.com")).toBe(false);
     expect(mfaAppliesTo(base, "breakglass@example.com")).toBe(false);
     expect(mfaAppliesTo({ ...base, breakGlassEmail: null }, "breakglass@example.com")).toBe(true);
@@ -245,7 +245,7 @@ describe("admin HTTP surface", () => {
     expect(r.status).toBe(200);
     const body = await r.json();
     expect(body).toHaveProperty("ssoEnforced");
-    const caps = await (await app.request("/api/v1/auth-admin/capabilities", { headers: authHeader(adminCookie) })).json();
+    const caps = (await (await app.request("/api/v1/auth-admin/capabilities", { headers: authHeader(adminCookie) })).json()) as Record<string, any>;
     expect(caps.licensed.passkeys).toBe(true);
   });
 
@@ -265,7 +265,7 @@ describe("admin HTTP surface", () => {
 
   it("default public config advertises passkeys but no SSO connections", async () => {
     const r = await app.request("/api/v1/public/config");
-    const body = await r.json();
+    const body = (await r.json()) as Record<string, any>;
     expect(body.passkeys).toBe(true);
     expect(Array.isArray(body.sso)).toBe(true);
     expect(body.sso.length).toBe(0);

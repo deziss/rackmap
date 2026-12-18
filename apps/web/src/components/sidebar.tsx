@@ -70,6 +70,7 @@ type NavPath =
   | "/access-requests"
   | "/users"
   | "/audit"
+  | "/authentication"
   | "/reports"
   | "/security"
   | "/settings"
@@ -179,6 +180,7 @@ const navSections: NavSection[] = [
       { to: "/scheduled-reports", label: "Reports", icon: FileBarChart2, permission: "report.read" },
       { to: "/reports", label: "Audit Reports", icon: BarChart3, roles: ["admin"] },
       { to: "/audit", label: "Audit Log", icon: Clock, roles: ["admin"] },
+      { to: "/authentication", label: "Authentication", icon: ShieldCheck, roles: ["admin"] },
       { to: "/security", label: "Security", icon: Shield },
       { to: "/settings", label: "Settings", icon: Settings },
       { to: "/portal", label: "Product Portal", icon: Sparkles },
