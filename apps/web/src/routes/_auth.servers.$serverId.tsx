@@ -60,6 +60,7 @@ import { AtopProcessModal } from "@/components/atop-process-modal";
 import { AddSshKeyDialog } from "@/components/add-ssh-key-dialog";
 import { RequestAccessButton } from "@/components/request-access-button";
 import { ServerForecastTab } from "@/components/forecasts/server-forecast-tab";
+import { ServerBmcTab } from "@/components/bmc/server-bmc-tab";
 import { cn } from "@/lib/utils";
 import {
   ArrowLeft,
@@ -102,6 +103,7 @@ import {
   UserPlus,
   Pencil,
   Save,
+  ServerCog,
 } from "lucide-react";
 import { toast } from "sonner";
 import type {
@@ -215,7 +217,7 @@ function ServerDetailPage() {
   const queryClient = useQueryClient();
 
   const [grantRequest, setGrantRequest] = useState<{ kind: "os_user" | "ssh_key"; username?: string } | null>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "metrics" | "forecast" | "atop" | "logs" | "users" | "cron" | "systemd" | "containers" | "terminal">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "metrics" | "forecast" | "atop" | "logs" | "users" | "cron" | "systemd" | "containers" | "out-of-band" | "terminal">("overview");
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [selectedUserForSudo, setSelectedUserForSudo] = useState<OsUserInfo | null>(null);
   const [selectedAtopSnapshot, setSelectedAtopSnapshot] = useState<AtopIntervalSnapshot | null>(null);
@@ -665,6 +667,20 @@ function ServerDetailPage() {
           </Button>
         )}
 
+        {/* T2-2: out-of-band. Gated on bmc.read, and shown even for a host with no
+            BMC wired up — the panel is where you discover and fix that, and it is
+            the only tab that still answers questions when SSH is dead. */}
+        {me?.can?.["bmc.read"] && (
+          <Button
+            variant={activeTab === "out-of-band" ? "secondary" : "ghost"}
+            size="sm"
+            className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "out-of-band" && "bg-secondary shadow-sm")}
+            onClick={() => setActiveTab("out-of-band")}
+          >
+            <ServerCog className="h-3.5 w-3.5 text-orange-400" /> Out-of-band
+          </Button>
+        )}
+
         {sshEnabled && (canAdmin || viewerApproved("ssh")) && (
           <Button
             variant={activeTab === "terminal" ? "secondary" : "ghost"}
@@ -729,6 +745,9 @@ function ServerDetailPage() {
 
       {/* Tab: container inventory */}
       {activeTab === "containers" && <ContainersTab serverId={id} />}
+
+      {/* Tab: out-of-band (BMC) — power state, chassis health, SEL, power actions */}
+      {activeTab === "out-of-band" && <ServerBmcTab serverId={id} />}
 
       {/* Tab 6: Web Terminal */}
       {activeTab === "terminal" && (
