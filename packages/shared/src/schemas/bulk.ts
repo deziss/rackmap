@@ -88,16 +88,25 @@ export const BulkExecuteInput = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("check"), selection: BulkSelection }),
   z.object({ operation: z.literal("monitoring_mute"), selection: BulkSelection }),
   z.object({ operation: z.literal("monitoring_unmute"), selection: BulkSelection }),
-  z.object({
-    operation: z.literal("maintenance_window"),
-    selection: BulkSelection,
-    name: z.string().trim().min(1).max(120),
-    startsAt: z.string().datetime(),
-    endsAt: z.string().datetime(),
-    timezone: z.string().trim().min(1).max(64).default("UTC"),
-    suppressAlerts: z.boolean().default(true),
-    showOnStatusPages: z.boolean().default(false),
-  }),
+  z
+    .object({
+      operation: z.literal("maintenance_window"),
+      selection: BulkSelection,
+      name: z.string().trim().min(1).max(120),
+      startsAt: z.string().datetime(),
+      endsAt: z.string().datetime(),
+      timezone: z.string().trim().min(1).max(64).default("UTC"),
+      suppressAlerts: z.boolean().default(true),
+      showOnStatusPages: z.boolean().default(false),
+    })
+    // The same span rule the single-window API enforces in its schema. Without
+    // it the request reaches the scheduling engine, which throws a plain Error
+    // and the operator gets a 500 for what is a form error.
+    .superRefine((v, ctx) => {
+      if (new Date(v.endsAt).getTime() <= new Date(v.startsAt).getTime()) {
+        ctx.addIssue({ code: "custom", path: ["endsAt"], message: "The window must end after it starts" });
+      }
+    }),
   z.object({ operation: z.literal("patch_scan"), selection: BulkSelection, refresh: z.boolean().default(true) }),
 ]);
 export type BulkExecuteInput = z.infer<typeof BulkExecuteInput>;
@@ -179,6 +188,10 @@ export const BulkExecuteResponse = z.object({
   window: BulkWindowEcho.nullable(),
 });
 export type BulkExecuteResponse = z.infer<typeof BulkExecuteResponse>;
+
+/** Preview takes only a selection — it must not look like a mutating payload. */
+export const BulkPreviewInput = z.object({ selection: BulkSelection });
+export type BulkPreviewInput = z.infer<typeof BulkPreviewInput>;
 
 export const BulkPreviewResponse = z.object({
   selection: BulkSelectionEcho,

@@ -60,6 +60,7 @@ import { rackRoutes } from "./modules/racks/rack.routes.js";
 import { webhookIngestRoutes } from "./modules/webhooks/ingest.routes.js";
 import { webhookRoutes } from "./modules/webhooks/webhook.routes.js";
 import { forecastRoutes } from "./modules/forecasts/forecast.routes.js";
+import { bulkRoutes } from "./modules/bulk/bulk.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -228,6 +229,9 @@ export function createApp() {
   app.route("/api/v1/webhooks", webhookRoutes);
   // T2-7 forecasting: latest projection per server/mount plus load baselines.
   app.route("/api/v1/forecasts", forecastRoutes);
+  // T2-3 bulk / fleet actions: one operation over a selection. Permission-gated
+  // per operation in the module; the guards run before the fan-out, not inside it.
+  app.route("/api/v1/bulk", bulkRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

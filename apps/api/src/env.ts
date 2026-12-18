@@ -476,6 +476,15 @@ export const EnvSchema = z.object({
   RUNBOOK_MAX_CONCURRENT_RUNS: z.coerce.number().int().min(1).default(2),
   RUNBOOK_MAX_SSH_SESSIONS: z.coerce.number().int().min(1).default(20),
   RUNBOOK_MAX_TARGETS: z.coerce.number().int().min(1).default(500),
+  // Bulk / fleet actions (T2-3). The cap is a REFUSAL, not a truncation: a bulk
+  // action that quietly skipped the 201st host would be worse than one that
+  // says "narrow your selection". 200 is generous for the tag/filter selections
+  // the feature exists for while keeping one request well inside a browser
+  // timeout when the hosts are reachable and slow.
+  BULK_MAX_TARGETS: z.coerce.number().int().min(1).default(200),
+  // SSH-bound bulk actions (patch scan, monitoring) fan out at this width. Same
+  // default as the fleet patch scan, which is the closest workload.
+  BULK_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
   RUNBOOK_OUTPUT_MAX_BYTES: z.coerce.number().int().min(1024).default(262_144),
   RUNBOOK_APPROVAL_TTL_HOURS: z.coerce.number().int().min(1).default(24),
   // Scheduled SSL certificate scan (croner expression, server local time).
