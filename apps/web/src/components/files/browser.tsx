@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff, Images, List, HardDrive, PencilLine } from "lucide-react";
+import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff, Images, List, HardDrive, PencilLine, Archive, FileArchive, TextCursorInput } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -9,13 +9,15 @@ import { fmtBytes, fmtDateTime } from "@/i18n/format";
 import { getActiveLocale } from "@/i18n/t";
 import { cn } from "@/lib/utils";
 import { fetchPreferences, updatePreferences } from "@/lib/queries";
-import { browseList, browseDownloadUrl, filesKeys, type FileRootDto, type VfsEntry } from "@/lib/files-api";
+import { browseList, browseDownloadUrl, browseDownloadArchivedUrl, filesKeys, type FileRootDto, type VfsEntry } from "@/lib/files-api";
 import { kindOf } from "./kinds";
 import { Gallery } from "./gallery";
 import { Lightbox } from "./lightbox";
 import { MountsView } from "./mounts-view";
-import { emptySelection, selectAllIn, toggleInSelection, type FileSelection } from "./selection";
+import { emptySelection, selectAllIn, selectionOf, toggleInSelection, type FileSelection } from "./selection";
 import { EditorPane, type OpenedFile } from "./editor-pane";
+import { MutateToolbar, MutateDialog, canMutate, type MutateCtx } from "./mutate-dialogs";
+import type { Clipboard, MutateDialogKind } from "./mutate-core";
 
 /**
  * One-pane file browser over a single root.
@@ -64,6 +66,14 @@ function ListPane({ root, canWrite, onSelectRoot, onOpen }: { root: FileRootDto;
   const [view, setView] = useState<ViewMode>("list");
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [selection, setSelection] = useState<FileSelection>(emptySelection);
+  // fm-ops: one mutation dialog at a time + a same-root clipboard (cut). The
+  // dialog operates on a FROZEN copy of {paths, entries}: list queries
+  // invalidate the moment an action starts, and a refetch that drops or
+  // renames rows must never silently steer the dialog mid-flight (the copy-
+  // to dialog would otherwise recompute destinations against vanished rows).
+  const [dialog, setDialog] = useState<MutateDialogKind | null>(null);
+  const [clipboard, setClipboard] = useState<Clipboard | null>(null);
+  const [frozen, setFrozen] = useState<{ paths: string[]; entries: VfsEntry[] } | null>(null);
   const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferences, staleTime: 300_000 });
   useEffect(() => {
     const v = prefs.data?.filesViewMode;
@@ -130,6 +140,44 @@ function ListPane({ root, canWrite, onSelectRoot, onOpen }: { root: FileRootDto;
   }
 
   const entries = merged?.list ?? [];
+
+  function openDialog(kind: MutateDialogKind, pathsOverride?: string[]) {
+    const src = pathsOverride ?? selection.paths;
+    // Freeze names as FULL root-relative paths: navigation while the dialog
+    // is open cannot rename what is being deleted. Paste/upload select their
+    // OWN subjects (clipboard / picked files), so they keep the LIVE row set
+    // — that is their clash/pricing source, not a subject list.
+    setFrozen({
+      paths: [...src],
+      entries: kind === "paste" || kind === "upload" ? entries : entries.filter((e) => src.includes(e.path)),
+    });
+    setDialog(kind);
+  }
+  /** Row-icon adapter: a per-entry button opens `kind` for exactly that row. */
+  const entryToDialog = (kind: MutateDialogKind) => (e: VfsEntry) => openDialog(kind, [e.path]);
+  // The snapshot stays FROZEN while the dialog is open: a refetch dropping a
+  // row changes nothing mid-flight. `dir` still flows live, so navigating
+  // before pressing Paste moves the frozen paths into the visible directory.
+  const mutateCtx: MutateCtx | null = useMemo(
+    () =>
+      frozen
+        ? {
+            root,
+            dir,
+            entries: frozen.entries,
+            selection: selectionOf(frozen.paths),
+            onSelectionClear: () => setSelection(emptySelection()),
+            clipboard,
+            onClipboard: setClipboard,
+            onDone: () => {
+              setDialog(null);
+              setFrozen(null);
+            },
+          }
+        : null,
+    // frozen.paths identity changes on every freeze; dir/clipboard changes must rebuild the ctx too.
+    [frozen, root, dir, clipboard],
+  );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-1 border-b border-white/10 px-4 py-2 text-sm">
@@ -234,6 +282,8 @@ function ListPane({ root, canWrite, onSelectRoot, onOpen }: { root: FileRootDto;
                   onPreview={(entry) => setOpenPath(entry.path)}
                   canWrite={canWrite}
                   onOpenFile={onOpen}
+                  onExtract={entryToDialog("extract")}
+                  onRename={entryToDialog("rename")}
                 />
               ))}
             </tbody>
@@ -248,14 +298,23 @@ function ListPane({ root, canWrite, onSelectRoot, onOpen }: { root: FileRootDto;
         )}
       </div>
       {selection.count > 0 && (
-        <div className="flex items-center gap-2 border-t border-white/10 bg-card/60 px-4 py-2 text-xs" role="status">
+        <div className="flex flex-wrap items-center gap-2 border-t border-white/10 bg-card/60 px-4 py-2 text-xs" role="status">
           {/* selection lives here so fm-ops's dialogs get one obvious mount point */}
           <span>{t("files.gallery_selected_n", { vars: { count: selection.count } })}</span>
+          <MutateToolbar ctx={{ root, dir, entries, selection, onSelectionClear: () => setSelection(emptySelection()), clipboard, onClipboard: setClipboard, onDone: () => undefined }} onOpen={(k) => openDialog(k)} />
           <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => setSelection(emptySelection())}>
             ✕
           </button>
         </div>
       )}
+      {/* mkdir/upload work without a selection, so their entry points live
+          OUTSIDE the selection bar whenever the root is writable (fm-ops). */}
+      {selection.count === 0 && canMutate(root) && (
+        <div className="flex flex-wrap items-center gap-1 border-t border-white/10 bg-card/40 px-4 py-1.5 text-xs">
+          <MutateToolbar ctx={{ root, dir, entries, selection, onSelectionClear: () => setSelection(emptySelection()), clipboard, onClipboard: setClipboard, onDone: () => undefined }} onOpen={(k) => openDialog(k)} />
+        </div>
+      )}
+      {dialog && mutateCtx && <MutateDialog ctx={mutateCtx} kind={dialog} />}
       <Lightbox root={root} entries={entries} openPath={openPath} onOpenPath={setOpenPath} />
     </div>
   );
@@ -271,6 +330,8 @@ function Row({
   onPreview,
   canWrite,
   onOpenFile,
+  onExtract,
+  onRename,
 }: {
   entry: VfsEntry;
   root: FileRootDto;
@@ -281,6 +342,8 @@ function Row({
   onPreview?: (e: VfsEntry) => void;
   canWrite: boolean;
   onOpenFile: (f: OpenedFile) => void;
+  onExtract?: (e: VfsEntry) => void;
+  onRename?: (e: VfsEntry) => void;
 }) {
   const t = useT();
   const isDir = entry.type === "dir";
@@ -357,6 +420,49 @@ function Row({
           >
             <Download className="h-4 w-4" />
           </a>
+        )}
+        {/* fm-ops row actions: archive download for dirs (streamed server-side
+            via ?as=), extract for archive-named files. Both are file:write-free
+            READ flows (extract is the write side), so they render for any root:
+            dir download only needs read; extract is offered regardless and the
+            route answers 409 on readOnly roots with a clear message. */}
+        {isDir && !entry.virtualDir && (
+          <a
+            href={browseDownloadArchivedUrl(root.slug, entry.path, `${entry.name}.tar.gz`)}
+            download={`${entry.name}.tar.gz`}
+            onClick={(ev) => ev.stopPropagation()}
+            className="inline-flex p-1.5 text-muted-foreground hover:text-foreground"
+            aria-label={t("files.ops.dl_archive")}
+            title={t("files.ops.dl_archive")}
+          >
+            <Archive className="h-4 w-4" />
+          </a>
+        )}
+        {!isDir && /\.(tar|tar\.gz|tgz|tar\.zst|tzst|zip)$/i.test(entry.name) && onExtract && (
+          <button
+            className="inline-flex p-1.5 text-muted-foreground hover:text-foreground"
+            title={t("files.ops.extract")}
+            aria-label={t("files.ops.extract")}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onExtract(entry);
+            }}
+          >
+            <FileArchive className="h-4 w-4" />
+          </button>
+        )}
+        {!isDir && !entry.symlink && canWrite && onRename && (
+          <button
+            className="inline-flex p-1.5 text-muted-foreground hover:text-foreground"
+            title={t("files.ops.rename")}
+            aria-label={t("files.ops.rename")}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onRename(entry);
+            }}
+          >
+            <TextCursorInput className="h-4 w-4" />
+          </button>
         )}
       </td>
     </tr>

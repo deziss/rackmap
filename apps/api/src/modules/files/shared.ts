@@ -34,7 +34,14 @@ export function isFilesEnabled(): boolean {
  */
 export function failFiles(c: Context, err: unknown, where: string): Response {
   if (err instanceof AppError) {
-    return c.json({ error: { code: err.code, message: err.message } }, err.status as 400);
+    // fm-ops: ARCHIVE_LIMIT carries the cap name + running counts in details —
+    // the UI must show WHICH knob to raise. Only archives.ts populates details
+    // in this module today, so there is nothing else to leak.
+    const details = (err as { details?: unknown }).details;
+    return c.json(
+      { error: { code: err.code, message: err.message, ...(details ? { details } : {}) } },
+      err.status as 400,
+    );
   }
   if (err instanceof VfsNotFoundError) return c.json({ error: { code: err.code, message: err.message } }, 404);
   if (err instanceof VfsDeniedError) return c.json({ error: { code: err.code, message: err.message } }, 403);

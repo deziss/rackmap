@@ -466,6 +466,38 @@ POST            /api/v1/files/r/:ident/versions/:verId/restore?path=    Replay a
 POST            /api/v1/files/r/:ident/versions/pin         {path,versionId,keepForever} keepForever exempt from prune+GC (write)
 POST            /api/v1/files/r/:ident/versions/prune       Run retention + blob GC sweep now (manage; audited)
 
+# Mutations & archives (T5 fm-ops; gated by FILES_ENABLED, 404 when off; every route is
+# `file:write` + audited as file.<op>; readOnly roots 409 before anything else runs).
+# One request = one root (`:ident`); there is no cross-root move/copy — that is an offline
+# concern, not a half-wired transaction. Paths obey the same jail as browse (symlinks and
+# virtualDir entries are refused, never resolved through).
+POST            /api/v1/files/r/:ident/mkdir      {path}                              201 | 207 per-op
+POST            /api/v1/files/r/:ident/rename     {from,to}                           200 | 207; `atomic` per backend
+POST            /api/v1/files/r/:ident/copy       {from,to,overwrite=false}           200, or 207 + `partial` + `skipped[]`
+POST            /api/v1/files/r/:ident/move       {from,to,overwrite=false}           200 | 207 (s3 dir rename is copy+delete)
+POST            /api/v1/files/r/:ident/delete     {paths[],recursive=false}           200 | 207; single failure → its real status
+                (a dir without `recursive` is 409 CONFLICT "...is a directory; pass recursive:true", never a silent recurse)
+POST            /api/v1/files/r/:ident/batch      {ops:[mkdir|rename|copy|move|delete]}  1..200 ops, run in ORDER; 207 if any failed
+POST            /api/v1/files/r/:ident/upload     multipart {dir, files[]}            200 | 207 {results[]} per file; caps
+                FILES_MAX_UPLOAD_MB across the WHOLE request on OBSERVED bytes (mid-stream stops that file, marks it
+                PAYLOAD_TOO_LARGE, and continues with the next); Content-Type is ignored (re-sniffed on download);
+                names that the sanitizer would rewrite are refused, never "cleaned"; writes go through a temp `.partial` +
+                rename, so an interrupt never leaves a half file at the final name
+POST            /api/v1/files/r/:ident/compress   {paths[],dest,format?}              201 {bytes,files,dirs,atomic,skipped[]}
+                format = tar|tar.gz|tar.zst|zip, else guessed from `dest` suffix, else tar.gz; tar.zst → 422 ARCHIVE_UNSUPPORTED
+                on runtimes without zstd; every cap breach is 413 ARCHIVE_LIMIT with `details.cap` and nothing is left at `dest`
+POST            /api/v1/files/r/:ident/extract    {archive,dest,dryRun=false,stripComponents?,refuseLinks?}
+                201 (207 partial) — {format,container,entries,dirs,totalBytes,skipped[],duplicates[],files,bytes,failed[]}.
+                `dryRun:true` plans and writes nothing (the UI's confirm preview). Container comes from the FILENAME,
+                compression from the magic bytes; absolute/`..`/percent-encoded member names are refused outright (never
+                rewritten), symlink/fifo/device members are SKIPPED (`refuseLinks:true` makes that a 422).
+GET             /api/v1/files/r/:ident/download?path=&as=dir.tar.gz                   Same URL as the plain download; `as` names the
+                container (zip|tar|tar.gz|tgz|tar.zst|tzst) and packs `path` on the fly through the same caps. `file:download`.
+# 207 MULTI_STATUS envelopes: `{results:[{op,ok,path,error?:{code,message}}]}` (batch/delete) or the single-op shape with
+# `partial:true` + `skipped[]`. A partial result is NEVER reported as success; the UI shows it as a warning with the per-item
+# reasons. Archive caps: ARCHIVE_LIMIT (413) always carries `details.cap` ∈ archiveBytes|rawBytes|extractedBytes|ratio|
+# entries|dirs|depth|memberNameBytes|deadline.
+
 # License & checkout
 GET    /api/v1/license
 POST   /api/v1/license/{activate,deactivate}     (admin)

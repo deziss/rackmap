@@ -1,4 +1,5 @@
-import { apiFetch } from "./api";
+import { apiFetch, ApiError } from "./api";
+import { getStoredTenant } from "./tenant-store";
 
 /**
  * Files (T5) client: the FileRoot control plane and the read plane.
@@ -329,4 +330,160 @@ export function pinVersion(ident: string, path: string, versionId: number, keepF
 
 export function versionHistoryKey(ident: string, path: string) {
   return [...filesKeys.all, "versions", ident, path] as const;
+}
+
+/* ── T5-FM-OPS: mutation plane client ─────────────────────────────────────
+ * Mirrors apps/api/src/modules/files/mutate.routes.ts. Status codes:
+ * 200 single success · 201 created · 207 per-item truth (MULTI_STATUS: the
+ * body ALWAYS carries the full results array — never treat 207 as failure,
+ * walk the items) · 4xx/5xx throw ApiError with the parsed body preserved.
+ * `atomic:false` on copy/move/rename means an s3 prefix walk: it completed
+ * but was NOT one operation — surfaces verbatim in the dialogs.
+ */
+
+export interface OpResult {
+  op: string;
+  ok: boolean;
+  path: string;
+  atomic?: boolean;
+  partial?: boolean;
+  bytes?: number;
+  error?: { code: string; message: string };
+  skipped?: { name: string; reason: string }[];
+}
+
+export interface MoveCopyResult extends OpResult {
+  from: string;
+  to: string;
+}
+
+export interface ResultsEnvelope {
+  results: OpResult[];
+}
+
+export interface CompressResult {
+  op: "compress";
+  ok: boolean;
+  path: string;
+  format: string;
+  bytes: number;
+  files: number;
+  dirs: number;
+  atomic: boolean;
+  skipped: { name: string; reason: string }[];
+  sourceBytes: number;
+}
+
+export interface ExtractResult {
+  op: "extract";
+  archive: string;
+  dest: string;
+  dryRun: boolean;
+  format: string | null;
+  container: string | null;
+  entries: number;
+  dirs: number;
+  totalBytes: number;
+  skipped: { name: string; reason: string }[];
+  duplicates: string[];
+  ok: boolean;
+  /** dryRun answer only. */
+  written?: boolean;
+  /** Real write only (ExtractWriteResult fields). */
+  files?: number;
+  failed?: { name: string; reason: string }[];
+  partial?: boolean;
+}
+
+export type BatchOp =
+  | { op: "mkdir"; path: string }
+  | { op: "rename"; from: string; to: string }
+  | { op: "copy"; from: string; to: string; overwrite?: boolean }
+  | { op: "move"; from: string; to: string; overwrite?: boolean };
+
+const R = (ident: string, sub: string) => `/api/v1/files/r/${encodeURIComponent(ident)}${sub}`;
+
+export function opsMkdir(ident: string, path: string): Promise<OpResult> {
+  return apiFetch<OpResult>(R(ident, "/mkdir"), { method: "POST", body: JSON.stringify({ path }) });
+}
+
+export function opsRename(ident: string, from: string, to: string): Promise<MoveCopyResult> {
+  return apiFetch<MoveCopyResult>(R(ident, "/rename"), { method: "POST", body: JSON.stringify({ from, to }) });
+}
+
+export function opsCopy(ident: string, from: string, to: string, overwrite = false): Promise<MoveCopyResult> {
+  return apiFetch<MoveCopyResult>(R(ident, "/copy"), { method: "POST", body: JSON.stringify({ from, to, overwrite }) });
+}
+
+export function opsMove(ident: string, from: string, to: string, overwrite = false): Promise<MoveCopyResult> {
+  return apiFetch<MoveCopyResult>(R(ident, "/move"), { method: "POST", body: JSON.stringify({ from, to, overwrite }) });
+}
+
+/** Single path answers with its real status (throws); many paths answer 200/207. */
+export function opsDelete(ident: string, paths: string[], recursive: boolean): Promise<ResultsEnvelope> {
+  return apiFetch<ResultsEnvelope>(R(ident, "/delete"), { method: "POST", body: JSON.stringify({ paths, recursive }) });
+}
+
+export function opsBatch(ident: string, ops: BatchOp[]): Promise<ResultsEnvelope> {
+  return apiFetch<ResultsEnvelope>(R(ident, "/batch"), { method: "POST", body: JSON.stringify({ ops }) });
+}
+
+export function opsCompress(ident: string, paths: string[], dest: string, format?: string): Promise<CompressResult> {
+  return apiFetch<CompressResult>(R(ident, "/compress"), {
+    method: "POST",
+    body: JSON.stringify({ paths, dest, ...(format ? { format } : {}) }),
+  });
+}
+
+export function opsExtract(
+  ident: string,
+  archive: string,
+  dest: string,
+  opts: { dryRun?: boolean; stripComponents?: number; refuseLinks?: boolean } = {},
+): Promise<ExtractResult> {
+  return apiFetch<ExtractResult>(R(ident, "/extract"), {
+    method: "POST",
+    body: JSON.stringify({
+      archive,
+      dest,
+      dryRun: opts.dryRun ?? false,
+      refuseLinks: opts.refuseLinks ?? false,
+      ...(opts.stripComponents ? { stripComponents: opts.stripComponents } : {}),
+    }),
+  });
+}
+
+/**
+ * Multipart upload. apiFetch's send() sets Content-Type: application/json on
+ * EVERY request; for FormData that header must be ABSENT (the boundary rides
+ * it and fetch fills it), so this one call goes out raw — same cookie, same
+ * tenant header, same ApiError contract. 200/207 both resolve; read results[].
+ */
+export async function opsUpload(ident: string, dir: string, files: File[]): Promise<ResultsEnvelope> {
+  const fd = new FormData();
+  fd.append("dir", dir);
+  for (const f of files) fd.append("files", f, f.name);
+  const tenant = getStoredTenant();
+  const res = await fetch(R(ident, "/upload"), {
+    method: "POST",
+    credentials: "include",
+    body: fd,
+    headers: tenant ? { "x-rackmap-tenant": tenant } : undefined,
+  });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    /* non-JSON error page */
+  }
+  if (!res.ok) {
+    const e = (body ?? {}) as { error?: { code?: string; message?: string } };
+    throw new ApiError(e.error?.code ?? "UNKNOWN", e.error?.message ?? res.statusText, res.status, body);
+  }
+  return (body ?? { results: [] }) as ResultsEnvelope;
+}
+
+/** Directory archive download URL (server streams compress on the fly). */
+export function browseDownloadArchivedUrl(ident: string, path: string, as: string): string {
+  return `${R(ident, "/download")}?path=${encodeURIComponent(path)}&as=${encodeURIComponent(as)}`;
 }

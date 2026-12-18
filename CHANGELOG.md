@@ -225,6 +225,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `video/mp4`, a `/dev`-source rule that filtered out every real disk, and a
     df↔lsblk join on device names that never matched partitions.
 
+- **T5-FILES (4 of 6): Files grows a hand — mutations, and archives that need
+  no `tar`, no `gzip`, and no second CVE history.** The browser could show and
+  edit bytes; now it can *arrange* them: mkdir, rename, copy, move, delete (with
+  an explicit `recursive`), batch, upload, `compress`, `extract`, and
+  `download?as=dir.zip`. **RackMap's container has no `tar` and no `gzip`** —
+  shelling out would mean installing both into the image or shipping a feature
+  that only works on laptops, so: `node:zlib` streams for gzip/zstd, one
+  pre-approved library for ZIP, and a hand-rolled USTAR reader/writer for tar.
+  **One new dependency, `fflate@0.8.4`** (MIT, zero transitive deps, no known
+  advisories); `adm-zip` stays banned on purpose — six published advisories,
+  path traversal and zip-bomb DoS among them, which is precisely the code this
+  slice had to write correctly anyway.
+  - **The archive lib is one file with one job** (`lib/files/archives.ts`,
+    + a `tar-ustar.ts`): `archiveCaps / CapCounter / compressArchive /
+    planExtract / writeExtraction / collectStream / archiveFileName /
+    formatFromName / detectCompression / jailMemberName` — no HTTP, no tenancy,
+    no root knowledge, so wave 5's compressed backups call the same functions
+    the routes do. Every member length counts **observed** bytes: a zip whose
+    central directory lies about its inflated size stops at the first byte past
+    the ceiling, and totals are pre-checked against *declared* lengths too, so
+    a bomb is usually rejected before a single member is inflated.
+  - **Extraction refuses; it does not sanitize.** A member name goes through the
+    *same* jail as browse/download (zip-slip, CWE-22), but stricter where
+    archives differ: any `.`/`..` **segment** — even `a/../b` — and any name
+    that changes under percent-decoding is a refusal, not a rewrite, because an
+    extraction tool that quietly renames what the archive stated is where
+    differential bugs live. Symlink, hardlink, fifo and device members are
+    **skipped with a reason** (`refuseLinks:true` makes the whole archive a
+    422) — inside the jail too: RackMap will not create a link it cannot audit
+    or keep others from following later. Modes normalise at **pack** time
+    (`0644`/`0755`, dirs `0755`), so setuid never enters an archive RackMap
+    made. `stripComponents`, duplicate-name detection (last-wins *within* the
+    plan) and double/triple percent-decode attacks are each pinned by tests.
+  - **Ten caps, one answer**: `FILES_MAX_ARCHIVE_BYTES` (2 GiB), `MAX_EXTRACTED_
+    BYTES` (4 GiB), `MAX_ENTRY_RATIO` (200), `MAX_ENTRIES` (100 000), `MAX_DIRS`
+    (10 000), `MAX_DEPTH` (32), `MAX_MEMBER_NAME_BYTES` (255 = `NAME_MAX`),
+    `EXTRACT_DEADLINE_SEC` (300), `MAX_UPLOAD_MB` (512, matched to the download
+    cap), `S3_RENAME_MAX_KEYS` (5 000). A breach is `413 ARCHIVE_LIMIT` carrying
+    `details.cap` naming the knob — over-cap decompression answering `422
+    ARCHIVE_CORRUPT` would send operators to repair an archive that is fine.
+    Memory is bounded *before* allocation rather than after: every inflate passes
+    `maxOutputLength` = the remaining byte budget, so a header that lies cannot
+    make Node allocate 400 GB, and the pack side keeps a 4 MiB high-water mark
+    that pauses the codec, so a 200 GB tree costs the same RAM as a 2 MB one.
+    `tar.zst` refuses to pack (422, `ARCHIVE_UNSUPPORTED`) on
+    runtimes without `node:zlib` zstd — a format you cannot guarantee reading
+    back must not be the *default*, which is why it is opt-in and why
+    `tar.gz`/`zip` are recommended for anything you must keep.
+  - **Mutations ride the wave-1 capability table, so honesty is per backend,
+    not per hope** (`services/files/ops.ts`). `local`: `rename(2)` is atomic,
+    copies land through `.partial`+rename. `s3`: no directory objects are
+    invented (a `mkdir` there is a *documented no-op success*), a `virtualDir`
+    cannot be renamed/moved/deleted **at all**, and renaming a prefix is
+    copy+delete per key — `atomic:false`, `partial:true` with per-key failures
+    when one fails, and an outright 409 refusal *above* `S3_RENAME_MAX_KEYS`
+    instead of a half-moved tree. `ssh`: SFTP per-entry; a recursive delete
+    removes children first after listing them itself, because handing a blanket
+    recursive hammer to a remote fs is not a capability, it's a hope. The same
+    op on `local` and `s3` returns the same *shape* with different truth flags,
+    and callers branch on `atomic`/`partial`/`skipped` rather than on kind.
+  - **Partial is a first-class result, not a swallowed error.** Batch (1..200
+    ops, executed in request order, conflict lanes keyed on path *overlap* so
+    overlapping requests serialise while disjoint ones don't) and multi-path
+    delete/upload answer `207 Multi-Status` with `{results:[{op,ok,path,bytes,
+    error}]}`; `copy`/`move` answer `200` only when nothing was left behind —
+    207 with `partial:true` + `skipped[]` otherwise. A single-path endpoint
+    whose one operation failed returns that failure's **real status** (409/404/
+    413), not a fake envelope. Upload accepts `multipart`, caps the *observed*
+    total while pumping, refuses names the sanitizer would *rewrite* rather than
+    "cleaning" them, ignores client `Content-Type` entirely (re-sniffed at
+    download), and stops a file mid-stream the moment it passes the remaining
+    budget instead of failing the whole request.
+  - **`?as=` is one URL, not a second download route.** `GET .../download?
+    path=logs&as=logs.tar.gz` answers on the existing browse route (the
+    `fm-ops` helper runs *before* its file-only logic — a second registration
+    would be dead code behind `next()`-less handlers), streams through the same
+    caps, keeps `file:download` (not `file:write`: packing existing bytes writes
+    nothing), and refuses symlink/virtual-dir-traversal sources the same way
+    browse does.
+  - **The browser part is the toolbar the selection bar asked for**: compress,
+    extract, copy, cut, paste, rename, delete, new folder, upload — over the
+    same `FileSelection` model, with a **frozen path snapshot** per dialog (a
+    click that navigates mid-confirm cannot change *what* gets confirmed),
+    typed-word confirm for recursive deletes of non-empty trees, a `dryRun`
+    preview before any byte of an extract lands, clash checks before a paste,
+    client-side upload planning (the mirror of the server's rules runs before
+    the byte pump), and per-file warnings when a 207 comes back — the UI never
+    renders `partial:true` as success. 64 new `files.ops.*` keys × 4 locales
+    (638 → **702** each, parity asserted).
+  - **108 new API tests / 6 files** (USTAR byte-level reader/writer round-trips
+    incl. the `prefix`/`name` split, octal-field widths, checksum-vs-magic
+    ordering, and *named* refusals for every non-POSIX typeflag (GNU `K`/`D`/`V`,
+    old-GNU `ustar `) instead of a generic bad-block; zip EOCD/ZIP64/
+    encrypted/method refusals, CRC and *size* lies, local-header-vs-central
+    differential, zip-slip corpus; extract plans on a real VFS with the full
+    cap matrix; the ops dispatcher's capability matrix against in-memory
+    `local`/`s3`/`ssh` fakes; mutate routes end-to-end over HTTP incl. 207,
+    201, 409-on-readOnly, RBAC, audit lines and flag-off 404) **+ 16 web tests**
+    for the pure dialog logic. Four defects the tests caught: recursive delete
+    that asked the adapter for a recursive wipe on `ssh`, mutation lanes that
+    conflicted on request equality rather than path overlap, over-cap
+    decompression answering `422 ARCHIVE_CORRUPT`, and a compressed-download
+    handler missing `return await` (an early-exit stream leak).
+
 - **File-transfer command generator + one filter engine (library, not yet
   wired to a screen).** Two pure, `Date.now()`-free, I/O-free modules the Files
   feature's transfer and backup waves build on, plus any operator who wants the

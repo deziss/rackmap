@@ -30,6 +30,7 @@ import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
 import { env } from "../../env.js";
+import { archiveDownloadResponse } from "./mutate.routes.js";
 import { AppError } from "../../lib/errors.js";
 import { guessMimeType } from "../../lib/files/mappers.js";
 import { safeDownloadName } from "../../lib/files/paths.js";
@@ -178,6 +179,14 @@ export const browseRoutes = new Hono()
     try {
       if (path === "") throw new AppError("VALIDATION_ERROR", "path is required", 400);
       const { row, vfs } = await openForRead(c);
+      // ?as=dir.tar.gz → stream a GENERATED archive instead of the file (fm-ops
+      // helper; same URL, same file:download permission, no temp file). Browse
+      // owns /download and never calls next(), so the archive plane hooks HERE.
+      const asName = c.req.query("as");
+      // `return await`, not `return`: a bare returned promise escapes this
+      // handler's try, and a jail refusal would reach the app error handler as
+      // an unhandled 500 instead of failFiles' 409.
+      if (asName) return await archiveDownloadResponse(c, row, vfs, path, asName);
       const entry = await vfs.stat(path, { signal: c.req.raw.signal });
       if (!entry || entry.type !== "file") {
         return c.json({ error: { code: "VFS_NOT_FOUND", message: "File not found" } }, 404);

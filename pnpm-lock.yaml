@@ -53,6 +53,9 @@ importers:
       dotenv:
         specifier: ^18.0.10
         version: 18.0.10
+      fflate:
+        specifier: ^0.8.4
+        version: 0.8.4
       hono:
         specifier: ^5.0.3
         version: 5.0.3
