@@ -89,17 +89,39 @@ beforeEach(async () => {
 
 describe("RBAC matrix", () => {
   it("unauthenticated: 401 everywhere", async () => {
-    for (const [m, p] of [["GET", "/api/v1/compliance/policies"], ["GET", "/api/v1/compliance/score"], ["POST", "/api/v1/compliance/scan"]] as const) {
-      expect((await req(m, p, undefined, m === "POST" ? {} : undefined)).status).toBe(401);
+    const routes: (readonly [string, string])[] = [
+      ["GET", "/api/v1/compliance/policies"],
+      ["GET", "/api/v1/compliance/results"],
+      ["GET", "/api/v1/compliance/violations"],
+      ["GET", "/api/v1/compliance/score"],
+      ["GET", "/api/v1/compliance/evidence.csv"],
+      ["GET", `/api/v1/servers/${serverId}/compliance`],
+      ["POST", `/api/v1/servers/${serverId}/compliance/scan`],
+      ["POST", `/api/v1/compliance/scan/${serverId}`],
+      ["POST", "/api/v1/compliance/scan"],
+      ["POST", "/api/v1/compliance/policies"],
+      ["PUT", `/api/v1/compliance/policies/${policyId}`],
+      ["DELETE", `/api/v1/compliance/policies/${policyId}`],
+    ];
+    for (const [m, p] of routes) {
+      const needsBody = m === "POST" && (p.endsWith("/scan") || p === "/api/v1/compliance/policies");
+      expect((await req(m, p, undefined, needsBody ? {} : undefined)).status, `${m} ${p}`).toBe(401);
     }
   });
 
   it("viewer: no compliance permissions at all", async () => {
     expect((await req("GET", "/api/v1/compliance/policies", viewerCookie)).status).toBe(403);
     expect((await req("GET", "/api/v1/compliance/score", viewerCookie)).status).toBe(403);
+    expect((await req("GET", "/api/v1/compliance/results", viewerCookie)).status).toBe(403);
+    expect((await req("GET", "/api/v1/compliance/violations", viewerCookie)).status).toBe(403);
+    expect((await req("GET", "/api/v1/compliance/evidence.csv", viewerCookie)).status).toBe(403);
     expect((await req("GET", `/api/v1/servers/${serverId}/compliance`, viewerCookie)).status).toBe(403);
     expect((await req("POST", `/api/v1/compliance/scan/${serverId}`, viewerCookie, {})).status).toBe(403);
+    expect((await req("POST", `/api/v1/servers/${serverId}/compliance/scan`, viewerCookie, {})).status).toBe(403);
+    expect((await req("POST", "/api/v1/compliance/scan", viewerCookie, {})).status).toBe(403);
     expect((await req("POST", "/api/v1/compliance/policies", viewerCookie, POLICY)).status).toBe(403);
+    expect((await req("PUT", `/api/v1/compliance/policies/${policyId}`, viewerCookie, POLICY)).status).toBe(403);
+    expect((await req("DELETE", `/api/v1/compliance/policies/${policyId}`, viewerCookie)).status).toBe(403);
     expect(mocks.connectToServer).not.toHaveBeenCalled();
   });
 
@@ -108,6 +130,8 @@ describe("RBAC matrix", () => {
     expect((await req("GET", "/api/v1/compliance/results", editorCookie)).status).toBe(200);
     expect((await req("GET", "/api/v1/compliance/violations", editorCookie)).status).toBe(200);
     expect((await req("GET", "/api/v1/compliance/score", editorCookie)).status).toBe(200);
+    expect((await req("GET", "/api/v1/compliance/evidence.csv", editorCookie)).status).toBe(200);
+    expect((await req("POST", "/api/v1/compliance/scan", editorCookie, {})).status).toBe(200);
     expect((await req("POST", `/api/v1/servers/${serverId}/compliance/scan`, editorCookie, {})).status).toBe(200);
     expect((await req("POST", "/api/v1/compliance/policies", editorCookie, { ...POLICY, name: "editor-policy" })).status).toBe(403);
     expect((await req("PUT", `/api/v1/compliance/policies/${policyId}`, editorCookie, POLICY)).status).toBe(403);
@@ -149,6 +173,32 @@ describe("policy CRUD validation + audit", () => {
   it("duplicate names conflict", async () => {
     expect((await req("POST", "/api/v1/compliance/policies", adminCookie, POLICY)).status).toBe(201);
     expect((await req("POST", "/api/v1/compliance/policies", adminCookie, POLICY)).status).toBe(409);
+  });
+
+  it("rejects a timezone that is not an IANA zone name", async () => {
+    const res = await req("POST", "/api/v1/compliance/policies", adminCookie, {
+      ...POLICY, name: "tz-policy", check: { kind: "timezone", timezone: "IST" },
+    });
+    expect(res.status).toBe(400);
+    const ok = await req("POST", "/api/v1/compliance/policies", adminCookie, {
+      ...POLICY, name: "tz-policy-ok", check: { kind: "timezone", timezone: "Asia/Kolkata" },
+    });
+    expect(ok.status).toBe(201);
+  });
+
+  it("an unknown check kind is refused (the check set is closed)", async () => {
+    const res = await req("POST", "/api/v1/compliance/policies", adminCookie, {
+      ...POLICY, name: "shell-inject", check: { kind: "raw_command", command: "cat /etc/shadow" },
+    });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).not.toContain("cat /etc/shadow");
+  });
+
+  it("a policy whose stored check no longer parses cannot be edited (409, says to recreate it)", async () => {
+    await prisma.compliancePolicy.update({ where: { id: policyId }, data: { checkArgs: { option: "Bogus", expected: "no" } } });
+    const res = await req("PUT", `/api/v1/compliance/policies/${policyId}`, adminCookie, POLICY);
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as Record<string, any>).error.message).toMatch(/malformed/);
   });
 
   it("disabling a policy closes its open violations as disabled, audited", async () => {
@@ -203,6 +253,42 @@ describe("scan routes", () => {
   it("GET /servers/:id/compliance reports score null until a scan exists", async () => {
     const body = (await (await req("GET", `/api/v1/servers/${serverId}/compliance`, editorCookie)).json()) as Record<string, any>;
     expect(body).toMatchObject({ serverId, score: null, results: [] });
+  });
+
+  it("POST /servers/:id/compliance/scan audits its own scan (source=server-detail)", async () => {
+    expect((await req("POST", `/api/v1/servers/${serverId}/compliance/scan`, editorCookie)).status).toBe(200);
+    const rows = await auditRows(["compliance.scan"]);
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.afterJson).toContain("server-detail");
+  });
+
+  it("GET /compliance/results paginates by keyset cursor without gaps or repeats", async () => {
+    for (let i = 0; i < 4; i++) {
+      const p = await prisma.compliancePolicy.create({
+        data: { name: `seed-${i}-${Date.now()}`, checkKind: "ntp_synchronized", checkArgs: {}, scope: "all", scopeValues: [], severity: "info", enabled: true },
+      });
+      await prisma.complianceCheckResult.create({ data: { policyId: p.id, serverId, status: "pass", evidence: {} } });
+    }
+    const first = (await (await req("GET", "/api/v1/compliance/results?limit=3", editorCookie)).json()) as Record<string, any>;
+    expect(first.items).toHaveLength(3);
+    expect(first.nextCursor).not.toBeNull();
+    const second = (await (await req("GET", `/api/v1/compliance/results?limit=3&cursor=${first.nextCursor}`, editorCookie)).json()) as Record<string, any>;
+    const ids = [...first.items, ...second.items].map((r: { id: number }) => r.id);
+    expect(new Set(ids).size).toBe(ids.length); // no repeats
+    expect(new Set(ids).size).toBeGreaterThanOrEqual(4); // and the 4 seeded rows are all reachable
+    expect(second.nextCursor).toBeNull();
+  });
+
+  it("GET /compliance/violations filters open vs resolved", async () => {
+    const open = await prisma.complianceViolation.create({ data: { policyId, serverId, fromStatus: "new", evidence: {}, detectedAt: new Date() } });
+    await prisma.complianceViolation.create({
+      data: { policyId, serverId: (await prisma.server.create({ data: { hostname: `cmpr2-${Date.now()}.local`, ip: "192.0.2.86", username: "ops" } })).id, fromStatus: "new", evidence: {}, detectedAt: new Date(), resolvedAt: new Date(), resolvedBy: "pass" },
+    });
+    const openOnly = (await (await req("GET", "/api/v1/compliance/violations?open=true", editorCookie)).json()) as Record<string, any>;
+    expect(openOnly.items.map((v: { id: number }) => v.id)).toEqual([Number(open.id)]);
+    const closedOnly = (await (await req("GET", "/api/v1/compliance/violations?open=false", editorCookie)).json()) as Record<string, any>;
+    expect(closedOnly.items).toHaveLength(1);
+    expect(closedOnly.items[0].resolvedBy).toBe("pass");
   });
 });
 

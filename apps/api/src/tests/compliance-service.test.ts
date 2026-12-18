@@ -185,6 +185,44 @@ describe("scanServer", () => {
     expect(await prisma.complianceViolation.count()).toBe(0);
   });
 
+  it("unknown NEVER closes an open violation (no answer ≠ the problem is fixed)", async () => {
+    hostOutput = HOST_ROOT_OPEN;
+    await mkPolicy();
+    await scanServer(serverId); // opens the violation
+    mocks.execPreferRoot.mockImplementation(async () => ({
+      ...execOk(""),
+      exitCode: null,
+      errorCode: "UPLOAD_FAILED" as const,
+      errorMessage: "host went quiet",
+    }));
+    const r = await scanServer(serverId); // → unknown
+    expect(r.answered).toBe(false);
+    expect(r.resolvedViolations).toBe(0);
+    const vio = await prisma.complianceViolation.findFirstOrThrow();
+    expect(vio.resolvedAt).toBeNull();
+    expect(vio.resolvedBy).toBeNull();
+  });
+
+  it("a truncated capture keeps its verdict and persists the rawTruncated flag with the evidence", async () => {
+    // TRUNC header on the sshd_config block: the verdict is still readable,
+    // but the auditor must be able to see the capture was capped.
+    hostOutput = transcript(block("sshdc", "PermitRootLogin yes\n", true));
+    await mkPolicy();
+    const r = await scanServer(serverId);
+    expect(r.results[0]!.status).toBe("fail");
+    expect(r.results[0]!.evidence.rawTruncated).toBe(true);
+    const stored = await prisma.complianceCheckResult.findFirstOrThrow();
+    expect((stored.evidence as Record<string, unknown>)["rawTruncated"]).toBe(true);
+    expect(JSON.stringify(stored.evidence)).toContain("capture truncated");
+  });
+
+  it("a policy whose stored check args no longer parse is skipped, never guessed at", async () => {
+    await mkPolicy({ checkKind: "sshd_option", checkArgs: { option: "NotAnOption", expected: "no" } });
+    const r = await scanServer(serverId);
+    expect(r.results).toHaveLength(0);
+    expect(mocks.execPreferRoot).not.toHaveBeenCalled(); // no SSH for a check that cannot exist
+  });
+
   it("a transcript cut before END stores unknown, not the partial verdicts", async () => {
     hostOutput = "===ROOT===\n" + b64("1\n") + "\n" + block("sshdt", "permitrootlogin no\n");
     await mkPolicy();
@@ -215,11 +253,42 @@ describe("applicability", () => {
     expect(appliesToHost({ scope: "location", scopeValues: ["DC1"] }, host)).toBe(false);
   });
 
-  it("resolveApplicableServerIds follows live tags", async () => {
+  it("every scope matches on the live attribute and refuses when it is null", async () => {
+    const full = { id: 2, hostname: "h2", environment: "cloud", locationName: "DC1", tagNames: ["web", "prod"] };
+    expect(appliesToHost({ scope: "environment", scopeValues: ["cloud"] }, full)).toBe(true);
+    expect(appliesToHost({ scope: "environment", scopeValues: ["on-premise"] }, full)).toBe(false);
+    expect(appliesToHost({ scope: "location", scopeValues: ["DC1"] }, full)).toBe(true);
+    expect(appliesToHost({ scope: "location", scopeValues: ["DC2"] }, full)).toBe(false);
+    expect(appliesToHost({ scope: "tag", scopeValues: ["prod", "other"] }, full)).toBe(true);
+    expect(appliesToHost({ scope: "tag", scopeValues: ["qa"] }, full)).toBe(false);
+    // A host with no environment/location set can never satisfy those scopes.
+    const bare = { id: 3, hostname: "h3", environment: null, locationName: null, tagNames: [] };
+    for (const scope of ["environment", "location", "tag"] as const) {
+      expect(appliesToHost({ scope, scopeValues: ["anything", ""] }, bare)).toBe(false);
+    }
+    // Case-exact names, which is what the UI pickers send.
+    expect(appliesToHost({ scope: "tag", scopeValues: ["WEB"] }, full)).toBe(false);
+  });
+
+  it("resolveApplicableServerIds follows live tags, environments and locations", async () => {
     const tag = await prisma.tag.create({ data: { name: `cmp-${Date.now()}` } });
     await prisma.serverTag.create({ data: { serverId, tagId: tag.id } });
     expect(await resolveApplicableServerIds({ scope: "tag", scopeValues: [tag.name] })).toContain(serverId);
     expect(await resolveApplicableServerIds({ scope: "tag", scopeValues: ["nope"] })).toHaveLength(0);
+
+    // environment: the fixture server holds the schema default ("on-premise").
+    expect(await resolveApplicableServerIds({ scope: "environment", scopeValues: ["on-premise"] })).toContain(serverId);
+    expect(await resolveApplicableServerIds({ scope: "environment", scopeValues: ["cloud"] })).toHaveLength(0);
+
+    // location: names, not ids.
+    const loc = await prisma.location.create({ data: { name: `cmp-dc-${Date.now()}` } });
+    await prisma.server.update({ where: { id: serverId }, data: { locationId: loc.id } });
+    expect(await resolveApplicableServerIds({ scope: "location", scopeValues: [loc.name] })).toEqual([serverId]);
+    expect(await resolveApplicableServerIds({ scope: "location", scopeValues: [String(loc.id)] })).toHaveLength(0);
+    // scope=all resolves against LIVE inventory: the server is soft-deleted, it is gone.
+    expect(await resolveApplicableServerIds({ scope: "all", scopeValues: [] })).toContain(serverId);
+    await prisma.server.update({ where: { id: serverId }, data: { deletedAt: new Date() } });
+    expect(await resolveApplicableServerIds({ scope: "all", scopeValues: [] })).toHaveLength(0);
   });
 });
 
@@ -248,6 +317,50 @@ describe("fleet score denominator", () => {
     const ps = score.policies.find((x) => x.policyId === p.id)!;
     expect(ps.score).toBeNull();
     expect(ps.coverage).toBe(0);
+  });
+
+  it("unknown is excluded from the score exactly like unsupported (both only cut coverage)", async () => {
+    const p = await mkPolicy();
+    const dead = await prisma.server.create({ data: { hostname: `cmp4-${Date.now()}.example.com`, ip: "192.0.2.84", username: "ops" } });
+    await scanServer(serverId); // pass
+    mocks.connectToServer.mockRejectedValueOnce(Object.assign(new Error("connect timeout"), { name: "SshError", kind: "unreachable" }));
+    await scanServer(dead.id); // unknown
+    const score = await fleetScore();
+    const ps = score.policies.find((x) => x.policyId === p.id)!;
+    expect(ps).toMatchObject({ pass: 1, fail: 0, unsupported: 0, unknown: 1, applicable: 2 });
+    expect(ps.score).toBe(1); // the unreadable host is in neither side of the fraction
+    expect(ps.coverage).toBeCloseTo(0.5); // …and shows up as missing coverage instead
+    expect(score.overall.score).toBe(1);
+    expect(score.overall.unknown).toBe(1);
+    // The other honest shape: nothing answerable at all → no number, not 0/100.
+    await prisma.complianceCheckResult.updateMany({ where: { status: "pass" }, data: { status: "unknown" } });
+    const after = await fleetScore();
+    expect(after.policies.find((x) => x.policyId === p.id)!.score).toBeNull();
+    expect(after.overall.score).toBeNull();
+  });
+
+  it("per-host scores use the same denominator and name the worst failing severity", async () => {
+    await mkPolicy(); // sshd PermitRootLogin=no, critical → fails below
+    await mkPolicy({ checkKind: "timezone", checkArgs: { timezone: "Asia/Kolkata" }, severity: "critical" });
+    hostOutput = transcript(
+      block("sshdt", "permitrootlogin yes\n"), // fail, severity critical (default policy)
+      block("tz_td", "UTC\n"), // fail, severity critical
+      block("ntp_td", "yes\n"),
+    );
+    await mkPolicy({ checkKind: "ntp_synchronized", checkArgs: {}, severity: "info" });
+    const scan = await scanServer(serverId);
+    expect(scan.results.map((r) => r.status)).toEqual(["fail", "fail", "pass"]);
+    const score = await fleetScore();
+    const hs = score.hosts.find((h) => h.serverId === serverId)!;
+    expect(hs.fail).toBe(2);
+    expect(hs.pass).toBe(1);
+    expect(hs.applicable).toBe(3);
+    expect(hs.score).toBeCloseTo(1 / 3); // pass/(pass+fail): one pass over two fails
+    expect(hs.worstFailSeverity).toBe("critical");
+    expect(hs.openViolations).toBe(2);
+    expect(hs.lastCheckedAt).not.toBeNull();
+    // All three policies are individually scored, each with its own severity.
+    expect(score.policies.map((p) => p.severity).sort()).toEqual(["critical", "critical", "info"]);
   });
 
   it("a host retagged out of scope drops yesterday's stale pass out of the number", async () => {
