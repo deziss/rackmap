@@ -43,7 +43,7 @@ import { env } from "../env.js";
  * private by nature — and that is exactly why it gets its own rule instead of a
  * relaxation of an existing one. See `getBmcPolicy` for the reasoning.
  */
-export type OutboundRule = "slack" | "teams" | "discord" | "pagerduty" | "telegram" | "webhook" | "metrics" | "bmc";
+export type OutboundRule = "slack" | "teams" | "discord" | "pagerduty" | "telegram" | "webhook" | "metrics" | "bmc" | "otel";
 
 export interface ResolvedAddress {
   address: string;
@@ -214,6 +214,31 @@ let metricsPolicy: OutboundPolicy | null = null;
  * the response size cap.
  */
 let bmcPolicy: OutboundPolicy | null = null;
+let otelPolicy: OutboundPolicy | null = null;
+
+/**
+ * The OTLP/trace-exporter rule (T3-OTEL). It follows the `metrics`/INFERENCE
+ * precedent, not BMC's: a self-hosted collector almost always lives on a
+ * private LAN address over plain http, and the URL is typed in by an admin
+ * exactly like a probe endpoint — so `OTEL_OUTBOUND_ALLOW_PRIVATE` and
+ * `OTEL_OUTBOUND_ALLOW_HTTP` default to true, and a separate knob set keeps
+ * enabling trace export from silently widening what an alert webhook may
+ * reach. What is NOT relaxed: link-local/metadata/reserved addresses are
+ * refused even when allowlisted (an OTLP payload does not belong on a cloud
+ * metadata endpoint and neither does an attacker-selected one), every DNS
+ * answer is checked, the socket is pinned to the checked address, redirects
+ * are never followed, and the response body is capped.
+ */
+function getOtelPolicy(): OutboundPolicy {
+  otelPolicy ??= {
+    allowPrivate: env.OTEL_OUTBOUND_ALLOW_PRIVATE,
+    allowHttp: env.OTEL_OUTBOUND_ALLOW_HTTP,
+    allowlist: env.OTEL_OUTBOUND_ALLOWLIST.split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  };
+  return otelPolicy;
+}
 
 /**
  * The Redfish/BMC policy, computed on its own so the guard for every other
@@ -250,6 +275,7 @@ function getBmcPolicy(): OutboundPolicy {
 export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolicy {
   if (policyOverride) return policyOverride;
   if (rule === "bmc") return getBmcPolicy();
+  if (rule === "otel") return getOtelPolicy();
   if (rule === "metrics") {
     metricsPolicy ??= {
       allowPrivate: env.INFERENCE_OUTBOUND_ALLOW_PRIVATE,
@@ -273,6 +299,11 @@ export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolic
 /** Test-only: forget the memoised BMC policy so an env change takes effect. */
 export function resetBmcPolicyCacheForTests(): void {
   bmcPolicy = null;
+}
+
+/** Test-only: forget the memoised OTEL policy so an env change takes effect. */
+export function resetOtelPolicyCacheForTests(): void {
+  otelPolicy = null;
 }
 
 /** Test-only: replace the process-wide policy (null restores the env policy). */
@@ -314,7 +345,7 @@ function addressAllowlisted(address: string, policy: OutboundPolicy): boolean {
 
 /** Which env-var family to name in a refusal, per rule. */
 function envPrefixFor(rule: OutboundRule): string {
-  return rule === "metrics" ? "INFERENCE" : rule === "bmc" ? "BMC" : "ALERT";
+  return rule === "metrics" ? "INFERENCE" : rule === "bmc" ? "BMC" : rule === "otel" ? "OTEL" : "ALERT";
 }
 
 function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {
@@ -406,6 +437,7 @@ export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: Out
       break;
     case "webhook":
     case "metrics":
+    case "otel":
       break;
     case "bmc": {
       // Strictest rule here: https always, and the target must be allowlisted
