@@ -17,6 +17,7 @@ import { startPatchScheduler, stopPatchScheduler } from "./services/patch-schedu
 import { startDriftScheduler, stopDriftScheduler } from "./services/drift-scheduler.js";
 import { startAccessGrantSweeper, stopAccessGrantSweeper } from "./services/access-grant-sweeper.js";
 import { startGpuScheduler, stopGpuScheduler } from "./services/gpu/gpu-sampler.service.js";
+import { startContainerScheduler, stopContainerScheduler } from "./services/containers/scheduler.js";
 import { startInferenceScheduler, stopInferenceScheduler } from "./services/gpu/inference-scheduler.js";
 import { startMaintenanceSweeper, stopMaintenanceSweeper } from "./services/maintenance/windows.service.js";
 import { startRecordingRetention, stopRecordingRetention } from "./services/ssh-session.service.js";
@@ -56,6 +57,7 @@ async function main() {
     startDriftScheduler();
     startAccessGrantSweeper();
     startGpuScheduler();
+    startContainerScheduler();
     startInferenceScheduler();
     // Materialises window occurrences, advances escalation chains and re-arms
     // incidents whose window has closed. One loop for both, one job lock each.
@@ -85,6 +87,7 @@ async function main() {
     stopDriftScheduler();
     stopAccessGrantSweeper();
     stopGpuScheduler();
+    stopContainerScheduler();
     stopInferenceScheduler();
     stopMaintenanceSweeper();
     stopRecordingRetention();

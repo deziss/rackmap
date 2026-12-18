@@ -349,6 +349,17 @@ export const EnvSchema = z.object({
   // Fleet patch scan (package updates, security updates, reboot-required).
   PATCH_SCAN_CRON: z.string().default("0 3 * * *"),
   PATCH_SCAN_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
+  // Container/workload inventory (T2-13). Manual "discover now" always works;
+  // the periodic sweep is OPT-IN and default OFF, unlike the nightly patch/
+  // drift crons: a container sweep is a fresh SSH exec per host (2-6s each)
+  // whose answer rarely changes on a schedule — drift that matters shows up
+  // the moment someone asks. Operators who want freshness run it on a timer.
+  CONTAINER_SCAN_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  CONTAINER_SCAN_INTERVAL_MS: z.coerce.number().int().min(300_000).default(6 * 60 * 60_000),
+  CONTAINER_SCAN_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
   // Configuration drift snapshots (users, sudoers, crontabs, ports, units, keys).
   DRIFT_SCAN_CRON: z.string().default("30 3 * * *"),
   DRIFT_SNAPSHOT_KEEP: z.coerce.number().int().min(2).default(30),
