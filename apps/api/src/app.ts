@@ -37,6 +37,8 @@ import { statusHistoryRoutes } from "./modules/status-history/status-history.rou
 import { systemdRoutes } from "./modules/systemd/systemd.routes.js";
 import { patchRoutes } from "./modules/patches/patch.routes.js";
 import { serverPatchRoutes } from "./modules/patches/server-patch.routes.js";
+import { serverContainerRoutes } from "./modules/containers/server-container.routes.js";
+import { containerRoutes } from "./modules/containers/container.routes.js";
 import { driftRoutes } from "./modules/drift/drift.routes.js";
 import { serverDriftRoutes } from "./modules/drift/server-drift.routes.js";
 import { accessGrantRoutes } from "./modules/access-grants/access-grant.routes.js";
@@ -180,6 +182,7 @@ export function createApp() {
   app.route("/api/v1/servers", cronMonitorRoutes);
   app.route("/api/v1/servers", systemdRoutes);
   app.route("/api/v1/servers", serverPatchRoutes);
+  app.route("/api/v1/servers", serverContainerRoutes);
   app.route("/api/v1/servers", serverDriftRoutes);
 
   // Same for services
@@ -204,6 +207,7 @@ export function createApp() {
   app.route("/api/v1/checkout", checkoutRoutes);
   app.route("/api/v1/status-history", statusHistoryRoutes);
   app.route("/api/v1/patches", patchRoutes);
+  app.route("/api/v1/containers", containerRoutes);
   app.route("/api/v1/drift", driftRoutes);
   app.route("/api/v1/access-grants", accessGrantRoutes);
   app.route("/api/v1/prometheus", prometheusSdRoutes);

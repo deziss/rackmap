@@ -882,6 +882,15 @@ SSL_SCAN_CRON=0 6 * * *
 # Fleet patch scan (pending / security updates, reboot-required), N hosts at a time.
 PATCH_SCAN_CRON=0 3 * * *
 PATCH_SCAN_CONCURRENCY=5
+# Container/workload inventory sweep. OPT-IN and OFF by default: each sweep is
+# a fresh read-only SSH exec per host, and container inventories change on
+# deploys, not on clocks — "Discover now" answers when asked. Turn this on only
+# if you want the inventory kept fresh without anyone asking.
+CONTAINER_SCAN_ENABLED=false
+# Interval between sweeps when enabled (min 300000).
+CONTAINER_SCAN_INTERVAL_MS=21600000
+# Hosts scanned at a time (1–50).
+CONTAINER_SCAN_CONCURRENCY=5
 # Nightly configuration snapshot for drift detection; snapshots kept per server.
 DRIFT_SCAN_CRON=30 3 * * *
 DRIFT_SNAPSHOT_KEEP=30

@@ -326,6 +326,9 @@ model Server {
   accessGrants       AccessGrant[]
   gpuMetricSamples   GpuMetricSample[]
   inferenceEndpoints InferenceEndpoint[]
+  containerStatus    ServerContainerStatus?
+  containerRecords   ContainerRecord[]
+  containerChanges   ContainerChange[]
   // ── T1-2 SSH CA / session governance ──
   sshCertificates    SshUserCertificate[] @relation("SshCertServer")
   sshSessions        SshSessionRecord[]   @relation("SshSessionServer")
@@ -1049,6 +1052,112 @@ model DriftEvent {
   @@index([serverId, detectedAt])
   @@index([acknowledgedAt])
   @@map("drift_event")
+}
+
+// ─── Container / workload inventory (T2-13) ─────────────────────────────────
+
+/// Current container-inventory state of one host — the `ServerPatchStatus`
+/// shape applied to workloads: ONE row per server holding the outcome of the
+/// last agentless probe (which runtimes answered, whether they could answer,
+/// when it ran). Deliberately not a time series: the product stores exactly one
+/// series (GPU), and "what runs on this box" is a now-question. Change history
+/// is the bounded `ContainerChange` log, not repeated snapshots.
+model ServerContainerStatus {
+  id              Int      @id @default(autoincrement())
+  serverId        Int      @unique
+  server          Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// Runtimes that REPORTED to the last scan ("docker", "podman", "cri").
+  /// Runtimes that exist but never answered are NOT here — see `reason`.
+  runtimes        Json     @default("[]")
+  containerCount  Int      @default(0)
+  runningCount    Int      @default(0)
+  /// Containers found on the host but not stored (over CONTAINER_MAX_PER_SERVER).
+  storedTruncated Boolean  @default(false)
+  /// The probe transcript hit its byte cap, so rows may be incomplete.
+  outputTruncated Boolean  @default(false)
+  ranAsRoot       Boolean  @default(false)
+  /// Why there are no rows: see CONTAINER_NO_DATA_REASONS in @inv/shared.
+  /// Null means the probe asked and the honest answer was "nothing running".
+  reason          String?
+  /// Operator-facing wording quoting the tool's own complaint; shown verbatim.
+  reasonDetail    String?
+  /// Non-fatal notes from the probe.
+  notes           Json     @default("[]")
+  scannedAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("server_container_status")
+}
+
+/// One container as the last probe saw it. Rows are replaced wholesale per
+/// server on every scan (delete-then-insert inside one transaction), so this
+/// table is exactly "current state", never grows with the number of scans, and
+/// a container that vanished simply stops being here (and lands in
+/// ContainerChange as "removed").
+/// Cleanup on server deletion rides the `serverId` cascade; the status row is
+/// never deleted on its own, so no relationship between the two tables is modelled.
+model ContainerRecord {
+  id             Int      @id @default(autoincrement())
+  serverId       Int
+  server         Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// "docker" | "podman" | "cri" — which runtime reported it.
+  runtime        String
+  /// Short id as reported. Not unique across servers: a host id is only
+  /// meaningful on its host, so the identity is (serverId, runtime, containerId).
+  containerId    String
+  /// Runtime name is only unique per host (and docker/podman can share names
+  /// after a recreate), so uniqueness stays on the id.
+  name           String
+  image          String
+  imageBase      String?
+  imageTag       String?
+  /// Verbatim runtime state, lower-cased ("running", "exited", "created"…).
+  state          String
+  statusLine     String?
+  health         String?
+  /// Null = the runtime did not answer. A stored 0 means an actual zero.
+  restarts       Int?
+  startedAt      DateTime?
+  createdAt      DateTime?
+  /// Published ports as printed by the runtime.
+  ports          Json                  @default("[]")
+  /// Bounded mount list [{type, source, destination}].
+  mounts         Json                  @default("[]")
+  composeProject String?
+  composeDir     String?
+  scannedAt      DateTime              @default(now())
+
+  @@unique([serverId, runtime, containerId])
+  @@index([serverId])
+  @@index([image])
+  @@index([name])
+  @@index([state])
+  @@index([restarts])
+  @@index([composeProject])
+  @@map("container_record")
+}
+
+/// Bounded change log: a container appeared, disappeared, or accumulated
+/// restarts between two scans. Pruned to CONTAINER_CHANGE_MAX_ROWS like the
+/// probe-history prune, so a fleet of restart-loops cannot grow it without end.
+model ContainerChange {
+  id           Int      @id @default(autoincrement())
+  serverId     Int
+  server       Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// "added" | "removed" | "restarted"
+  kind         String
+  runtime      String
+  name         String
+  image        String
+  containerId  String?
+  /// Restarts seen between the previous scan and this one (kind "restarted").
+  restartDelta Int?
+  detectedAt   DateTime @default(now())
+
+  @@index([serverId, detectedAt])
+  @@index([detectedAt])
+  @@index([kind])
+  @@map("container_change")
 }
 
 // ─── Time-boxed access ───────────────────────────────────────────────────────

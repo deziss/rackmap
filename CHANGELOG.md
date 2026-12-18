@@ -109,6 +109,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 179 new tests (33 outbound event bus, 74 per-route guards and secret redaction,
   72 inbound ingest). Full API suite: **2239 passed / 85 files** (from a 2060/82 baseline).
   Every production fix above is mutation-checked: removing the behaviour fails the tests.
+- **Container / workload inventory (T2-13).** A read-only agentless probe asks each host's own
+  container runtime what it is running and stores the answer as a per-server snapshot plus a
+  bounded change log (container added / removed / restarted).
+  - **The probe** is one fixed script (nothing interpolated) run over the existing SSH exec path:
+    `docker version`/`docker ps --no-trunc --all --format …` plus a batched
+    `docker inspect --format …` (≤1500 ids, 4-field projection), the same pair for `podman`, and
+    `crictl ps --all -o json` only where crictl is trivially present. Each tool call runs under a
+    timeout wrapper; every payload section is base64-encoded and byte-capped (4 MiB transcript).
+    Compose projects come from runtime labels (`com.docker.compose.*`) — never by reading files
+    off the host. Kubernetes orchestration is deliberately out of scope (§7 non-goal: no K8s
+    operator); a K8s node is inventoried as its CRI runtime reports it.
+  - **Honest zeros.** "No containers" is only claimed when a runtime actually answered the list
+    command. Otherwise the scan stores a reason — `no_runtime_found`, `daemon_unreachable`,
+    `permission_denied` (the detail names the docker group), `output_truncated`, `probe_failed` —
+    and the UI quotes the tool's own words. A failed host keeps its last-good inventory.
+  - **Storage** follows the `ServerPatchStatus` pattern: current state per server, delete-and-
+    replace inside one transaction only when the scan actually learned something, a global
+    5 000-row change log, and hard row caps on parse, store, mounts and ports. No new time
+    series — the product's stored-series position (GPU only) is unchanged.
+  - **API**: `GET /api/v1/servers/:id/containers[/changes]`, `POST /api/v1/servers/:id/containers/scan`
+    (audited), `GET /api/v1/containers` (filter by server/image/state/runtime/restarts/project),
+    `GET /api/v1/containers/{summary,changes}`, `POST /api/v1/containers/scan`. New permission
+    family `container` (`read` for all roles, `manage` editor+); every scan is audited.
+    Ungated by license — none of the 12 feature flags honestly covers it and the product gates on
+    scale/governance, not feature depth (reasoning in the collect-service header).
+  - **Web UI**: a Containers tab per server and a fleet `/containers` page with search, restart
+    warnings per row and as a tile, health and runtime filters, and empty/error states that quote
+    the probe's reason.
+  - **Scheduler**: opt-in periodic sweep (`CONTAINER_SCAN_ENABLED`, default **off**; interval
+    `CONTAINER_SCAN_INTERVAL_MS` default 6 h, `CONTAINER_SCAN_CONCURRENCY` default 5) behind the
+    usual job lock. Inventories change on deploys, not on clocks; manual discovery answers when
+    asked without a standing SSH sweep of every host.
+- **Log viewer fixes.** The keyword search is now literal on both engines (it was passed to
+  `journalctl -g` as a raw PCRE and to `grep -i` as raw BRE, so a search for `Failed password (`
+  failed remotely and rendered as "no matching entries" — evidence quietly vanishing from a
+  forensic tool); the Query button no longer fires a second query with the previous filters;
+  journalctl-only inputs (Priority, Since) are disabled for other sources instead of silently
+  ignored; and the console header no longer claims "N matching filters" when N is just the
+  length of the `-n`-capped tail.
+
+### Tests
+- 56 new tests: probe parsers against 20 handwritten transcripts (docker with/without
+  containers, missing binaries, permission denied, rootless podman, crictl, malformed rows,
+  truncation, 320-/2060-row caps), change-diff semantics, RBAC guards on all five endpoints, and
+  log keyword escaping.
 
 ## [1.3.0] — 2026-12-17
 

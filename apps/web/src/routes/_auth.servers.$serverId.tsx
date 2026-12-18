@@ -46,6 +46,7 @@ import { PaginationBar } from "@/components/pagination-bar";
 import { CreateOsUserDialog, EditOsUserDialog, DeleteOsUserDialog } from "@/components/os-user-dialogs";
 import { CronTab } from "@/components/cron/cron-tab";
 import { SystemdTab } from "@/components/systemd/systemd-tab";
+import { ContainersTab } from "@/components/containers/containers-tab";
 import { ServerPatchCard } from "@/components/patches/server-patch-card";
 import { ServerGpuCard } from "@/components/gpu/server-gpu-card";
 import { ServerDriftCard } from "@/components/drift/server-drift-card";
@@ -65,6 +66,7 @@ import {
   Trash2,
   Plus,
   Cpu,
+  Container,
   MemoryStick,
   HardDrive,
   Network,
@@ -211,7 +213,7 @@ function ServerDetailPage() {
   const queryClient = useQueryClient();
 
   const [grantRequest, setGrantRequest] = useState<{ kind: "os_user" | "ssh_key"; username?: string } | null>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "metrics" | "atop" | "logs" | "users" | "cron" | "systemd" | "terminal">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "metrics" | "atop" | "logs" | "users" | "cron" | "systemd" | "containers" | "terminal">("overview");
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [selectedUserForSudo, setSelectedUserForSudo] = useState<OsUserInfo | null>(null);
   const [selectedAtopSnapshot, setSelectedAtopSnapshot] = useState<AtopIntervalSnapshot | null>(null);
@@ -641,6 +643,17 @@ function ServerDetailPage() {
           </Button>
         )}
 
+        {me?.can?.["container.read"] && (
+          <Button
+            variant={activeTab === "containers" ? "secondary" : "ghost"}
+            size="sm"
+            className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "containers" && "bg-secondary shadow-sm")}
+            onClick={() => setActiveTab("containers")}
+          >
+            <Container className="h-3.5 w-3.5 text-cyan-400" /> Containers
+          </Button>
+        )}
+
         {sshEnabled && (canAdmin || viewerApproved("ssh")) && (
           <Button
             variant={activeTab === "terminal" ? "secondary" : "ghost"}
@@ -699,6 +712,9 @@ function ServerDetailPage() {
 
       {/* Tab: systemd units */}
       {activeTab === "systemd" && <SystemdTab serverId={id} />}
+
+      {/* Tab: container inventory */}
+      {activeTab === "containers" && <ContainersTab serverId={id} />}
 
       {/* Tab 6: Web Terminal */}
       {activeTab === "terminal" && (
@@ -2685,15 +2701,19 @@ function LogsViewerTab({ serverId }: { serverId: number }) {
   });
 
   const handleApplyQuery = () => {
-    setAppliedFilters({
+    const next: LogQueryInput = {
       source,
       priority: priority === "all" ? undefined : (priority as LogPriority),
       unit: unit.trim() || undefined,
       filterText: search.trim() || undefined,
       since: since.trim() || undefined,
       lines,
-    });
-    refetch();
+    };
+    // The query re-runs when its key changes; refetching here too used to fire
+    // a second query with the OLD filters before this state landed. Re-run
+    // explicitly only when nothing changed (an honest "refresh" click).
+    if (JSON.stringify(next) === JSON.stringify(appliedFilters)) refetch();
+    else setAppliedFilters(next);
   };
 
   const { data, isLoading, isFetching, refetch } = useQuery({
@@ -2828,8 +2848,8 @@ function LogsViewerTab({ serverId }: { serverId: number }) {
           </div>
 
           <div className="space-y-1">
-            <Label className="text-[11px] text-muted-foreground">Priority / Level</Label>
-            <Select value={priority} onValueChange={(v) => setPriority(v)}>
+            <Label className="text-[11px] text-muted-foreground">Priority / Level{source !== "journalctl" && <span className="text-muted-foreground/60"> (journalctl)</span>}</Label>
+            <Select value={priority} onValueChange={(v) => setPriority(v)} disabled={source !== "journalctl"}>
               <SelectTrigger className="h-8 text-xs">
                 <SelectValue />
               </SelectTrigger>
@@ -2848,12 +2868,13 @@ function LogsViewerTab({ serverId }: { serverId: number }) {
           </div>
 
           <div className="space-y-1">
-            <Label className="text-[11px] text-muted-foreground">Service Unit</Label>
+            <Label className="text-[11px] text-muted-foreground">Service Unit{source === "dmesg" && <span className="text-muted-foreground/60"> (not for dmesg)</span>}</Label>
             <Input
               value={unit}
               onChange={(e) => setUnit(e.target.value)}
               placeholder="e.g. ssh, nginx, cron"
               className="h-8 text-xs font-mono"
+              disabled={source === "dmesg"}
               onKeyDown={(e) => { if (e.key === "Enter") handleApplyQuery(); }}
             />
           </div>
@@ -2872,12 +2893,13 @@ function LogsViewerTab({ serverId }: { serverId: number }) {
           </div>
 
           <div className="space-y-1">
-            <Label className="text-[11px] text-muted-foreground">Since / Time</Label>
+            <Label className="text-[11px] text-muted-foreground">Since / Time{source !== "journalctl" && <span className="text-muted-foreground/60"> (journalctl)</span>}</Label>
             <Input
               value={since}
               onChange={(e) => setSince(e.target.value)}
               placeholder="e.g. 1 hour ago"
               className="h-8 text-xs font-mono"
+              disabled={source !== "journalctl"}
             />
           </div>
 
@@ -2904,8 +2926,8 @@ function LogsViewerTab({ serverId }: { serverId: number }) {
           <div className="flex items-center gap-2 flex-wrap">
             <div className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
             <span>Output: {entries.length} lines</span>
-            {data?.total !== undefined && (
-              <span>({data.total} matching filters)</span>
+            {isFetching && !isLoading && (
+              <span className="flex items-center gap-1 text-zinc-500"><Loader2 className="h-3 w-3 animate-spin" /> refreshing</span>
             )}
             {data?.totalLogSize && (
               <>

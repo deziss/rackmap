@@ -125,6 +125,7 @@ export const AUDIT_ACTIONS = [
   "server.systemd_action",
   "server.patch_scan",
   "server.patch_apply",
+  "server.container_scan",
   "drift.acknowledge",
   "drift.baseline",
   "gpu.endpoint_create",
