@@ -531,11 +531,13 @@ export async function buildTransferPlan(req: TransferPlanRequest): Promise<Trans
       }
     : null;
 
-  // S3 roots have no HTTP download route (bytes come from the bucket, and putting
-  // a bucket credential behind RackMap is not this dialog's job) — for them the
-  // generated rclone/aws commands ARE the download.
-  const httpPull = rootKind === "s3" ? null : buildHttpPull(req.baseUrl, req.rootRow.slug, relPaths);
-  const token = rootKind === "s3" ? null : { ttlMinutes: env.FILES_TRANSFER_TOKEN_TTL_MIN, scopeRole: "viewer" as const, shownOnce: true as const };
+  // Every kind answers GET /r/:ident/download (s3 is streamed through RackMap's
+  // own T3-B credentials — the bucket key never crosses the wire), so the HTTP
+  // pull block and its short-lived token exist for s3 roots too. For a bucket
+  // with thousands of objects the generated rclone/aws commands are still the
+  // better tool for a tree; the dialog shows both and says so.
+  const httpPull = buildHttpPull(req.baseUrl, req.rootRow.slug, relPaths);
+  const token = { ttlMinutes: env.FILES_TRANSFER_TOKEN_TTL_MIN, scopeRole: "viewer" as const, shownOnce: true as const };
   const first = relPaths[0] ?? "";
 
   return auditSafeDeep<TransferPlan>({

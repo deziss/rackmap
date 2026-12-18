@@ -265,15 +265,21 @@ describe("command truth comes from RackMap rows", () => {
     expect(plan.refusals[0].refusal).toContain("scp cannot filter");
   });
 
-  it("httpPull: curl block with the ${RACKMAP_TOKEN} placeholder; null for s3 roots", async () => {
+  it("httpPull: curl block with the ${RACKMAP_TOKEN} placeholder — for s3 roots too", async () => {
     const plan = await jsonOf(await post(`roots/${sshSlug}/transfer-commands`, { direction: "download", path: "a.md", peer: { kind: "local", path: "/home/me/a.md" } }));
     expect(plan.httpPull.url).toBe(`http://localhost/api/v1/files/r/${sshSlug}/download?path=a.md`);
     expect(plan.httpPull.curl).toContain("-fL --fail-with-body");
     expect(plan.httpPull.curl).toContain('Bearer ${RACKMAP_TOKEN}'); // placeholder, never a value
     expect(plan.httpPull.curl).not.toMatch(/Bearer sk_/);
+    // s3 /download streams through RackMap's OWN bucket credentials, so an s3
+    // root gets the same pull block; the bucket key still never crosses the wire.
     const s3 = await jsonOf(await post(`roots/${s3Slug}/transfer-commands`, { direction: "download", path: "x", peer: { kind: "local", path: "/home/me/x" } }));
-    expect(s3.httpPull).toBeNull();
-    expect(s3.token).toBeNull();
+    expect(s3.httpPull.url).toBe(`http://localhost/api/v1/files/r/${s3Slug}/download?path=x`);
+    expect(s3.httpPull.curl).toContain('Bearer ${RACKMAP_TOKEN}');
+    expect(s3.token.scopeRole).toBe("viewer");
+    const body = JSON.stringify(s3);
+    expect(body).not.toContain(S3_AK);
+    expect(body).not.toContain(S3_SK);
   });
 });
 
