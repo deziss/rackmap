@@ -589,6 +589,48 @@ export const EnvSchema = z.object({
   LICENCIA_API_KEY: z.string().optional(),
   LICENCIA_PUBLIC_KEY: z.string().optional(),
   LICENCIA_LICENSE_KEY: z.string().optional(),
+
+  // ── T4-AUTH enterprise auth bootstrap ────────────────────────────────────
+  // These seed the single-row AuthPolicy the first time the table is read
+  // empty (auth-policy.service.loadAuthPolicySeed). After an admin edits the
+  // policy through the UI the DB row is the source of truth — except the
+  // fields below that are explicitly set in env, which STAY pinned (the
+  // policy DTO reports them in `locked` and the API refuses writes): a
+  // deployment that hardens ssoEnforced in env must not be able to silently
+  // un-harden it by clicking a toggle.
+  //
+  // Booleans arrive as strings because "true"/"false" in a .env or a
+  // Kubernetes manifest is data, not type information; z.boolean() would
+  // coerce nothing and reject the quoted forms people actually ship.
+  AUTH_OIDC_ENABLED: z.string().default("false").transform((v) => v === "true"),
+  AUTH_SSO_ENFORCED: z.string().default("false").transform((v) => v === "true"),
+  AUTH_JIT_PROVISIONING: z.string().default("false").transform((v) => v === "true"),
+  AUTH_JIT_REQUIRE_APPROVAL: z.string().default("true").transform((v) => v === "true"),
+  // RISK: defaulting the JIT role to anything above `viewer` turns "the IdP
+  // let them in" into "they can edit the estate". Keep the default.
+  AUTH_DEFAULT_JIT_ROLE: z.enum(["viewer", "editor", "admin"]).default("viewer"),
+  AUTH_GROUP_MAPPING_ENABLED: z.string().default("false").transform((v) => v === "true"),
+  AUTH_SCIM_ENABLED: z.string().default("false").transform((v) => v === "true"),
+  AUTH_MFA_REQUIRED: z.string().default("false").transform((v) => v === "true"),
+  AUTH_MFA_GRACE_DAYS: z.coerce.number().int().min(0).max(90).default(14),
+  /** Comma-separated. Empty = any domain may password-login (pre-T4 behaviour). */
+  AUTH_ALLOWED_EMAIL_DOMAINS: z.string().optional(),
+  /** Email exempt from enforced-SSO and MFA enforcement. Last-resort door. */
+  AUTH_BREAK_GLASS_USER: z.string().optional(),
+  /** Serving origin for WebAuthn rpId (falls back to request origin at runtime). */
+  AUTH_WEBAUTHN_RP_ID: z.string().optional(),
+  AUTH_WEBAUTHN_RP_NAME: z.string().default("RackMap"),
+
+  // Outbound policy for IdP traffic (discovery, JWKS, token exchange). The
+  // default is deliberately closed: SSO talking to a link-local address is
+  // the CVE-2024 shape of SSRF (169.254.169.254 -> cloud credentials), so a
+  // self-hosted IdP on RFC1918 space is an explicit opt-in, not a surprise.
+  AUTH_IDP_OUTBOUND_ALLOW_PRIVATE: z.string().default("false").transform((v) => v === "true"),
+  /** Allow http:// issuers (loopback tests / isolated labs). Default off. */
+  AUTH_IDP_OUTBOUND_ALLOW_HTTP: z.string().default("false").transform((v) => v === "true"),
+  /** Comma-separated exact hosts that bypass the private/https blocks. */
+  AUTH_IDP_OUTBOUND_ALLOWLIST: z.string().optional(),
+  AUTH_IDP_TIMEOUT_MS: z.coerce.number().int().min(250).max(30_000).default(5_000),
   // Billing: "disabled" refuses to complete a checkout; "simulated" marks orders paid
   // without a payment gateway (local demos only — never on a reachable instance).
   BILLING_MODE: z.enum(["disabled", "simulated"]).default("disabled"),

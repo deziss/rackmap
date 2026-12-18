@@ -84,7 +84,9 @@ export type OutboundRule =
   | "netbox"
   | "objectstore"
   | "cloud"
-  | "otel";
+  | "otel"
+  /** T4-AUTH: OpenID-provider traffic (discovery, JWKS, token exchange). */
+  | "idp";
 
 export interface ResolvedAddress {
   address: string;
@@ -420,6 +422,7 @@ export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolic
   if (rule === "objectstore") return getObjectStorePolicy();
   if (rule === "cloud") return getCloudPolicy();
   if (rule === "otel") return getOtelPolicy();
+  if (rule === "idp") return getIdpPolicy();
   if (rule === "metrics") {
     metricsPolicy ??= {
       allowPrivate: env.INFERENCE_OUTBOUND_ALLOW_PRIVATE,
@@ -458,6 +461,40 @@ export function resetObjectStorePolicyCacheForTests(): void {
 /** Test-only: forget the memoised OTEL policy so an env change takes effect. */
 export function resetOtelPolicyCacheForTests(): void {
   otelPolicy = null;
+}
+
+let idpPolicy: OutboundPolicy | null = null;
+
+/**
+ * The T4-AUTH identity-provider policy (OIDC discovery, JWKS fetch, token
+ * exchange). A fourth independent switch set again — an install pointed at a
+ * Keycloak on the LAN opens private space for SSO and must not thereby open it
+ * for an alert webhook.
+ *
+ * The stakes here are the highest of any outbound lane: the URL we fetch under
+ * this rule comes from an admin-entered `issuer`, and the response we consume is
+ * trusted enough to mint sessions. So unlike the object-store and metrics lanes
+ * (whose `_ALLOW_PRIVATE` env defaults to false too, but is *meant* to be
+ * switched on for MinIO/GPU hosts), this lane additionally keeps the exact-host
+ * allowlist as the escape hatch: pointing an issuer at the cloud metadata IP is
+ * a credential-theft primitive, `169.254.169.254`, link-local and reserved space
+ * stay refused even when listed (that check runs before allowPrivate in
+ * assertAddressAllowed and is not configurable for any rule).
+ */
+function getIdpPolicy(): OutboundPolicy {
+  idpPolicy ??= {
+    allowPrivate: env.AUTH_IDP_OUTBOUND_ALLOW_PRIVATE,
+    allowHttp: env.AUTH_IDP_OUTBOUND_ALLOW_HTTP,
+    allowlist: env.AUTH_IDP_OUTBOUND_ALLOWLIST.split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  };
+  return idpPolicy;
+}
+
+/** Test-only: forget the memoised IdP policy so an env change takes effect. */
+export function resetIdpPolicyCacheForTests(): void {
+  idpPolicy = null;
 }
 
 /** Test-only: replace the process-wide policy (null restores the env policy). */
@@ -509,6 +546,7 @@ function envPrefixFor(rule: OutboundRule): string {
   if (rule === "objectstore") return "OBJECTSTORE";
   if (rule === "cloud") return "CLOUD_SYNC";
   if (rule === "otel") return "OTEL";
+  if (rule === "idp") return "AUTH_IDP";
   return "ALERT";
 }
 
@@ -602,6 +640,7 @@ export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: Out
     case "webhook":
     case "metrics":
     case "objectstore":
+    case "idp":
       // Generic destination: the address class is still checked (see the tail
       // of this function), but no fixed-host requirement applies.
       break;

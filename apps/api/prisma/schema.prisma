@@ -65,6 +65,14 @@ model User {
   // ── T2-4 compliance ──
   compliancePoliciesCreated CompliancePolicy[] @relation("CompliancePolicyCreator")
   compliancePoliciesUpdated CompliancePolicy[] @relation("CompliancePolicyUpdater")
+  // ── T4-AUTH enterprise auth ──
+  passkeys         Passkey[]
+  externalIdentities ExternalIdentity[]
+  /// Set on first sign-in after the org switches on "MFA required": the moment
+  /// after which this account may not sign in with a password alone. Null means
+  /// "not yet tracked" and is computed lazily, so enabling the policy never
+  /// writes N rows and never lockouts anyone mid-grace-window.
+  mfaDeadlineAt    DateTime?
 
   @@map("user")
 }
@@ -3002,4 +3010,176 @@ model CloudSyncResult {
   @@unique([runId, instanceId])
   @@index([runId, outcome])
   @@map("cloud_sync_result")
+}
+
+// ─── T4-AUTH: enterprise authentication (SSO / SCIM / MFA / passkeys) ───────
+//
+// The SSO half (connections, identities, mappings, SCIM tokens, the policy row)
+// is RackMap-owned. Passkeys are RackMap-owned too: better-auth 1.7.30 ships no
+// passkey/WebAuthn plugin (verified against node_modules), so the ceremony is
+// hand-rolled against node:crypto in lib/webauthn.ts — no new dependency.
+
+/// One OIDC identity provider the instance can sign people in with. The secret
+/// is a vault-sealed envelope blob exactly like NetBoxTarget.tokenEnc: it is
+/// written by the admin, used in memory for one token exchange at a time, and
+/// NEVER returned by any endpoint (DTOs carry `hasSecret` only).
+model IdpConnection {
+  id   Int    @id @default(autoincrement())
+  /// better-auth providerId / URL slug, unique, e.g. "keycloak-main". Appears
+  /// in the sign-in URL; never carries secret material.
+  providerId   String  @unique
+  displayName  String
+  enabled      Boolean @default(true)
+  /// OIDC issuer URL, e.g. https://keycloak.example.com/realms/rackmap .
+  /// Discovery ran against it on save; `requestChecked("idp")` re-checks every
+  /// outbound call to it (see lib/outbound-http.ts).
+  issuer       String
+  clientId     String
+  /// IdP client secret, vault-sealed. Nullable: PKCE public clients have none.
+  secretEnc    String?
+  /// Space-separated scopes; "openid" is always added by the service.
+  scopes       String  @default("openid email profile")
+  /// Claim carrying the stable external subject (default "sub").
+  subjectClaim String  @default("sub")
+  /// Claim carrying group membership for group mapping (e.g. "groups", "roles").
+  groupClaim   String  @default("groups")
+  /// Refresh name/email from assertions on every SSO login (JIT refresh).
+  jitUpdateProfile Boolean @default(true)
+  /// Result of the last admin "test connection" click.
+  lastCheckAt   DateTime?
+  lastCheckOk   Boolean?
+  lastCheckNote String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  externalIdentities ExternalIdentity[]
+  groupMappings      IdpGroupMapping[]
+
+  @@map("idp_connection")
+}
+
+/// Link between an IdP subject and a local user — the row that makes SSO
+/// idempotent and what JIT provisioning writes. `status` supports the
+/// approval flow: with JIT approval required, a fresh identity lands as
+/// "pending" and its user is BANNED (admin-plugin semantics leave it inert)
+/// with `pending`; approval flips both.
+model ExternalIdentity {
+  id     Int @id @default(autoincrement())
+  idpId  Int
+  idp    IdpConnection @relation(fields: [idpId], references: [id], onDelete: Cascade)
+  /// The IdP's stable subject for this person (the configured subjectClaim).
+  externalId String
+  userId String
+  user   User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// pending | active | rejected. "rejected" keeps the audit trail but blocks login.
+  status      String    @default("active")
+  lastLoginAt DateTime?
+  /// Last groups claim seen, JSON array. Preview/audit aid; not authoritative.
+  lastGroupsJson String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@unique([idpId, externalId])
+  @@index([userId])
+  @@map("external_identity")
+}
+
+/// IdP claim value → RackMap role. The governance gate: OFF (free tier) the
+/// mapping engine is not consulted and an SSO user keeps least privilege
+/// ("viewer") forever. A mapping NEVER grants "admin" implicitly — the
+/// `allowSuperAdmin` box must be ticked by a licence-holding admin.
+model IdpGroupMapping {
+  id    Int @id @default(autoincrement())
+  idpId Int
+  idp   IdpConnection @relation(fields: [idpId], references: [id], onDelete: Cascade)
+  /// Exact claim-value match (case-sensitive). "prefix:*" matches by prefix.
+  groupValue String
+  /// One of the RBAC roles: admin | editor | viewer.
+  role String
+  /// Highest precedence wins when several rows match one assertion.
+  precedence Int @default(0)
+  /// Explicit acknowledgement for role="admin". Without it the row is inert.
+  allowSuperAdmin Boolean @default(false)
+  enabled         Boolean @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([idpId, groupValue, role])
+  @@map("idp_group_mapping")
+}
+
+/// Admin-managed SCIM bearer tokens. Only the SHA-256 hash is stored (like the
+/// api-key module); the plaintext is revealed exactly once at creation.
+model ScimToken {
+  id        Int       @id @default(autoincrement())
+  name      String    @unique
+  /// sha256 hex of the raw token. Never the raw token.
+  tokenHash String    @unique
+  /// First chars for the list view ("scim_ab12…"), never enough to use.
+  display   String
+  expiresAt DateTime?
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+  createdBy  String?
+  createdAt   DateTime  @default(now())
+
+  @@map("scim_token")
+}
+
+/// Single-row governance state (like SystemLicense's id=1 pattern). Env vars
+/// provide the INITIAL values on first boot; the admin page edits this row, so
+/// runtime changes need no redeploy. Reads fail open (see docs/auth.md);
+/// feature-writes fail closed on licence.
+model AuthPolicy {
+  id          Int @id @default(1)
+  // ── Enforced SSO (licensed) ──
+  ssoEnforced Boolean @default(false)
+  /// When non-empty, enforcement applies ONLY to accounts at these comma-
+  /// separated email domains. Empty = every non-break-glass account.
+  ssoDomains  String  @default("")
+  // ── JIT provisioning (licensed; env defaults seed this row) ──
+  jitEnabled            Boolean @default(false)
+  jitRequireApproval    Boolean @default(false)
+  /// Role a JIT-created account gets BEFORE any mapping/approval. The code
+  /// clamps anything above "editor" to "editor" as a fool-guard.
+  jitDefaultRole        String  @default("viewer")
+  /// Comma-separated email domains SSO may create accounts for; empty = all.
+  jitAllowedDomains     String  @default("")
+  // ── Group mapping (licensed) ──
+  groupMappingEnabled   Boolean @default(false)
+  // ── SCIM 2.0 server (licensed) ──
+  scimEnabled           Boolean @default(false)
+  // ── MFA policy ──
+  mfaRequired           Boolean @default(false)
+  mfaGraceDays          Int     @default(7)
+  /// When mfaRequired last flipped false→true; the grace window is measured
+  /// from here so a policy enabled last month does not hand out fresh grace.
+  mfaEnabledAt          DateTime?
+  /// Audit attribution for whoever toggled the row last.
+  updatedBy             String?
+  updatedAt             DateTime @updatedAt
+
+  @@map("auth_policy")
+}
+
+/// Hand-rolled WebAuthn credential (T4). `credentialId` is the raw credential
+/// id bytes (base64url). `publicKeyCbor` is the stored COSE key; verification
+/// happens in lib/webauthn.ts against node:crypto only.
+model Passkey {
+  id     Int  @id @default(autoincrement())
+  userId String
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Operator-facing label ("Yubikey 5", "MacBook Touch ID").
+  name        String
+  credentialId String   @unique
+  publicKeyCbor String
+  /// Signature counter for clone detection; 0 when the authenticator omits it.
+  signCount     BigInt   @default(0)
+  transportsJson String?
+  aaguid         String?
+  lastUsedAt     DateTime?
+  createdAt      DateTime @default(now())
+
+  @@index([userId])
+  @@map("passkey")
 }

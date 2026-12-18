@@ -272,6 +272,25 @@ export const statement = {
    *    that it CREATES servers, so it is still not a viewer/editor action.
    */
   cloudSync: ["read", "manage", "run"],
+  /**
+   * T4-AUTH enterprise auth (SSO connections, group mappings, SCIM tokens,
+   * enforced-login + MFA policy). One family, two actions, admin-only on both:
+   *
+   *  - `read` lists IdP connections (with `hasSecret`, never the secret),
+   *    mappings, SCIM tokens (metadata only) and the policy row. It is not
+   *    viewer/editor-visible because a connection's issuer + clientId enumerate
+   *    the identity estate — the same reconnaissance argument as `discovery.read`.
+   *  - `manage` edits all of it. Editing an IdP connection is the power to point
+   *    "who is who" at an authority of your choosing; editing a group mapping is
+   *    the power to hand yourself a role. Both are the privilege-escalation
+   *    primitives of the product, so nothing smaller than admin holds this, and
+   *    every mutation is audited.
+   *
+   * The licence gates live on top of this (see services/auth-policy.service.ts):
+   * governance features fail CLOSED for writes without a licence; reading your
+   * own config always works.
+   */
+  authConfig: ["read", "manage"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -431,6 +450,8 @@ export const admin = ac.newRole({
   // blocks in `statement`. Not granted to editor or viewer at all.
   discovery: ["read", "scan", "promote", "ignore"],
   cloudSync: ["read", "manage", "run"],
+  // T4-AUTH: see the `authConfig` statement — both halves are admin-only.
+  authConfig: ["read", "manage"],
 });
 
 export const roles = { admin, editor, viewer };
