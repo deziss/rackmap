@@ -24,6 +24,8 @@ export const cloudSyncKeys = {
   providers: ["cloud-sync", "providers"] as const,
   configs: ["cloud-sync", "configs"] as const,
   runs: (configId?: number) => ["cloud-sync", "runs", configId ?? "all"] as const,
+  /** Prefix for invalidating every run-list filter variant at once. */
+  runsAll: ["cloud-sync", "runs"] as const,
   results: (runId: number) => ["cloud-sync", "results", runId] as const,
 };
 

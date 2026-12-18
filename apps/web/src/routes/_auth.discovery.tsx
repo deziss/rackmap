@@ -18,7 +18,6 @@ import {
   discoveryKeys,
   fetchDiscoveryLimits,
   fetchDiscoveryResults,
-  fetchDiscoveryScan,
   fetchDiscoveryScans,
   fetchIgnoredAddresses,
   ignoreDiscoveryResults,
@@ -339,7 +338,7 @@ function ResultsPanel({ scanId, scan, canPromote }: { scanId: number; scan: Disc
     mutationFn: (ids: number[]) => promoteDiscoveryResults({ resultIds: ids }),
     onSuccess: (res) => {
       setPicked(new Set());
-      void qc.invalidateQueries({ queryKey: discoveryKeys.results(scanId) });
+      void qc.invalidateQueries({ queryKey: discoveryKeys.resultsOf(scanId) });
       void qc.invalidateQueries({ queryKey: ["servers"] });
       window.alert(
         `Created ${res.created.length} server${res.created.length === 1 ? "" : "s"} with no credential.` +
@@ -351,7 +350,7 @@ function ResultsPanel({ scanId, scan, canPromote }: { scanId: number; scan: Disc
     mutationFn: (ids: number[]) => ignoreDiscoveryResults(ids, "ignored from discovery triage"),
     onSuccess: () => {
       setPicked(new Set());
-      void qc.invalidateQueries({ queryKey: discoveryKeys.results(scanId) });
+      void qc.invalidateQueries({ queryKey: discoveryKeys.resultsOf(scanId) });
       void qc.invalidateQueries({ queryKey: discoveryKeys.ignored });
     },
   });

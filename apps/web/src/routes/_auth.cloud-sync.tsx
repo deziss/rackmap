@@ -271,7 +271,7 @@ function ConfigCard({
     mutationFn: () => syncCloudConfig(cfg.id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: cloudSyncKeys.configs });
-      void qc.invalidateQueries({ queryKey: cloudSyncKeys.runs });
+      void qc.invalidateQueries({ queryKey: cloudSyncKeys.runsAll });
       void qc.invalidateQueries({ queryKey: ["servers"] });
     },
   });

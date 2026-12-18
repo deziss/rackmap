@@ -25,6 +25,8 @@ export const discoveryKeys = {
   scans: ["discovery", "scans"] as const,
   scan: (id: number) => ["discovery", "scan", id] as const,
   results: (scanId: number, reachableOnly: boolean) => ["discovery", "results", scanId, reachableOnly] as const,
+  /** Prefix for invalidating every filter variant of one scan's results. */
+  resultsOf: (scanId: number) => ["discovery", "results", scanId] as const,
   ignored: ["discovery", "ignored"] as const,
 };
 
@@ -71,10 +73,18 @@ export function fetchDiscoveryResults(
   );
 }
 
-export function promoteDiscoveryResults(input: DiscoveryPromoteInput) {
+/**
+ * `username` is required on the wire (the schema defaults it server-side, but the
+ * shared input TYPE requires it) and the triage table has no username field —
+ * a scan cannot prove a login, so the page must not imply a choice it did not
+ * make. It is filled here, in the one place that can say why.
+ */
+export function promoteDiscoveryResults(
+  input: Omit<DiscoveryPromoteInput, "username"> & { username?: string },
+) {
   return apiFetch<DiscoveryPromoteResponse>("/api/v1/discovery/results/promote", {
     method: "POST",
-    body: JSON.stringify(input),
+    body: JSON.stringify({ username: "root", ...input }),
   });
 }
 
