@@ -39,6 +39,7 @@ import {
   PhoneCall,
   MonitorDot,
   Webhook,
+  SendToBack,
   ShieldCheck,
   FileClock,
   ServerCog,
@@ -84,6 +85,7 @@ type NavPath =
   | "/escalation"
   | "/status-pages"
   | "/webhooks"
+  | "/netbox"
   | "/ssh-ca"
   | "/ssh-sessions"
   | "/forecasts"
@@ -149,6 +151,7 @@ const navSections: NavSection[] = [
       { to: "/escalation", label: "Escalation", icon: PhoneCall, permission: "escalationPolicy.read" },
       { to: "/status-pages", label: "Status Pages", icon: MonitorDot, permission: "statusPage.read" },
       { to: "/webhooks", label: "Webhooks", icon: Webhook, permission: "webhook.read" },
+      { to: "/netbox", label: "Publish to NetBox", icon: SendToBack, permission: "netbox.read" },
     ],
   },
   {
