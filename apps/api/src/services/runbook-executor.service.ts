@@ -428,7 +428,9 @@ export async function executeRun(runId: number, opts: ExecuteRunOptions = {}): P
     });
     root.setAttribute(ATTR.concurrencyLimit, run.concurrency);
     if (run.approvedAt) {
-      const waitMs = Math.max(0, (run.startedAt?.getTime() ?? Date.now()) - run.approvedAt.getTime());
+      // Approval wait = request → approval (the human queue). The post-approval
+      // queue time until claim is visible in the span start itself.
+      const waitMs = Math.max(0, run.approvedAt.getTime() - run.createdAt.getTime());
       root.setAttribute(ATTR.approvalWaitMs, waitMs);
       root.addEvent(RunbookEvents.approvalWait, { [ATTR.approvalWaitMs]: waitMs }, run.approvedAt.getTime());
     }
