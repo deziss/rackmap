@@ -24,7 +24,6 @@ import {
   asPolicyCheck,
   closeViolationsForPolicy,
   complianceErrorToHttp,
-  jsonScopeValues,
   scanFleet,
   scanServer,
   toComplianceResultDto,

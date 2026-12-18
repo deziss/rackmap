@@ -50,6 +50,7 @@ import { ContainersTab } from "@/components/containers/containers-tab";
 import { ServerPatchCard } from "@/components/patches/server-patch-card";
 import { ServerGpuCard } from "@/components/gpu/server-gpu-card";
 import { ServerDriftCard } from "@/components/drift/server-drift-card";
+import { ServerComplianceCard } from "@/components/compliance/server-compliance-card";
 import { ServerAccessCard } from "@/components/access-grants/server-access-card";
 import { GrantAccessDialog } from "@/components/access-grants/grant-dialog";
 import { applyCronMonitorChange } from "@/lib/heartbeats-api";
@@ -1191,6 +1192,9 @@ function OverviewTab({
       <ServerPatchCard serverId={server.id} />
 
       {/* Configuration drift and time-boxed access — editor+ only */}
+      {/* Desired-state compliance verdicts for this host (self-gates on compliance.read) */}
+      <ServerComplianceCard serverId={server.id} />
+
       {canManage && <ServerDriftCard serverId={server.id} />}
       {canManage && <ServerAccessCard serverId={server.id} />}
     </div>
