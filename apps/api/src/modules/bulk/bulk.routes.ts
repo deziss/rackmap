@@ -14,6 +14,7 @@ import { getAuditCtx } from "../../lib/audit.js";
 import { can } from "../../lib/permissions.js";
 import { forbidden } from "../../lib/errors.js";
 import { env } from "../../env.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { assertBulkOperationLicensed, bulkOperationAvailability, executeBulk, previewBulkTargets } from "../../services/bulk.service.js";
 
 /**
@@ -116,7 +117,7 @@ export const bulkRoutes = new Hono()
   // caller could not already list.
   .post("/preview", requirePermission({ server: ["read"] }), zValidator("json", BulkPreviewInput), async (c) => {
     const { selection } = c.req.valid("json");
-    return c.json(await previewBulkTargets(selection));
+    return c.json(await previewBulkTargets(selection, env.BULK_MAX_TARGETS, await activeTenantId(c)));
   })
 
   // POST /bulk/execute — the only mutating bulk endpoint.
@@ -131,6 +132,7 @@ export const bulkRoutes = new Hono()
         // Overlap opt-out for `maintenance_window`; same meaning and same
         // permission as POST /maintenance-windows?force=true.
         force: c.req.query("force") === "true",
+        tenantId: await activeTenantId(c),
       }),
     );
   });

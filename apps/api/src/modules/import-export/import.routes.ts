@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { importServers, exportServers, exportServersJson } from "./import.service.js";
 
 const importRoutes = new Hono();
@@ -26,7 +27,7 @@ importRoutes.post("/import", requireSession, requirePermission({ server: ["creat
   const ctx = getAuditCtx(c);
 
   try {
-    const result = await importServers(buffer, file.type, mapping, dryRun, ctx);
+    const result = await importServers(buffer, file.type, mapping, dryRun, ctx, await activeTenantId(c));
     return c.json(result, 200);
   } catch (err: unknown) {
     return c.json({ error: { code: "IMPORT_FAILED", message: (err as Error).message } }, 422);
@@ -43,6 +44,8 @@ importRoutes.get("/export.xlsx", requireSession, async (c) => {
     locationId: c.req.query("locationId"),
     serverTypeId: c.req.query("serverTypeId"),
     status: c.req.query("status"),
+    // MSP: exports honor the active tenant (null/undefined flag-off = unchanged).
+    tenantId: String(await activeTenantId(c) ?? "") || undefined,
   };
 
 
@@ -73,6 +76,8 @@ importRoutes.get("/export.json", requireSession, async (c) => {
     locationId: c.req.query("locationId"),
     serverTypeId: c.req.query("serverTypeId"),
     status: c.req.query("status"),
+    // MSP: exports honor the active tenant (null/undefined flag-off = unchanged).
+    tenantId: String(await activeTenantId(c) ?? "") || undefined,
   };
 
 

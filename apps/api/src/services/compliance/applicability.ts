@@ -19,6 +19,11 @@ import type { ComplianceScope } from "@inv/shared";
 export interface PolicyScope {
   scope: ComplianceScope;
   scopeValues: string[];
+  /**
+   * MSP: when set, the policy applies only to hosts in this tenant, whatever
+   * its scope says. Undefined = flag off = pre-tenancy semantics.
+   */
+  tenantId?: number;
 }
 
 /** Server attributes an applicability decision needs. */
@@ -28,9 +33,12 @@ export interface HostAttributes {
   environment: string | null;
   locationName: string | null;
   tagNames: string[];
+  /** MSP: policies only ever apply within their own tenant. */
+  tenantId: number;
 }
 
 export function appliesToHost(policy: PolicyScope, host: HostAttributes): boolean {
+  if (policy.tenantId !== undefined && host.tenantId !== policy.tenantId) return false;
   switch (policy.scope) {
     case "all":
       return true;
@@ -48,6 +56,7 @@ export const HOST_ATTR_SELECT = {
   id: true,
   hostname: true,
   environment: true,
+  tenantId: true,
   location: { select: { name: true } },
   tags: { select: { tag: { select: { name: true } } } },
 } as const;
@@ -56,6 +65,7 @@ type HostRow = {
   id: number;
   hostname: string;
   environment: string | null;
+  tenantId: number;
   location: { name: string } | null;
   tags: { tag: { name: string } }[];
 };
@@ -65,15 +75,20 @@ export function toHostAttributes(row: HostRow): HostAttributes {
     id: row.id,
     hostname: row.hostname,
     environment: row.environment,
+    tenantId: row.tenantId,
     locationName: row.location?.name ?? null,
     tagNames: row.tags.map((t) => t.tag.name),
   };
 }
 
 /** Every live server with its applicability attributes, ascending by id. */
-export async function loadHostAttributes(serverIds?: number[]): Promise<HostAttributes[]> {
+export async function loadHostAttributes(serverIds?: number[], tenantId: number | null = null): Promise<HostAttributes[]> {
   const rows = await prisma.server.findMany({
-    where: { deletedAt: null, ...(serverIds ? { id: { in: serverIds } } : {}) },
+    where: {
+      deletedAt: null,
+      ...(serverIds ? { id: { in: serverIds } } : {}),
+      ...(tenantId !== null ? { tenantId } : {}),
+    },
     select: HOST_ATTR_SELECT,
     orderBy: { id: "asc" },
   });
@@ -85,8 +100,11 @@ export async function loadHostAttributes(serverIds?: number[]): Promise<HostAttr
  * returns [] and its score is null, rather than "100 % of zero things".
  */
 export async function resolveApplicableServerIds(policy: PolicyScope): Promise<number[]> {
+  // MSP: a policy's inventory universe is its own tenant's. With the flag off
+  // callers leave tenantId unset and this stays the pre-tenancy query.
+  const tenantFilter = policy.tenantId !== undefined ? { tenantId: policy.tenantId } : {};
   if (policy.scope === "all") {
-    const rows = await prisma.server.findMany({ where: { deletedAt: null }, select: { id: true }, orderBy: { id: "asc" } });
+    const rows = await prisma.server.findMany({ where: { deletedAt: null, ...tenantFilter }, select: { id: true }, orderBy: { id: "asc" } });
     return rows.map((r) => r.id);
   }
   if (policy.scopeValues.length === 0) return [];
@@ -97,6 +115,6 @@ export async function resolveApplicableServerIds(policy: PolicyScope): Promise<n
       : policy.scope === "location"
         ? { location: { name: { in: policy.scopeValues } } }
         : { tags: { some: { tag: { name: { in: policy.scopeValues } } } } };
-  const rows = await prisma.server.findMany({ where: { deletedAt: null, ...where }, select: { id: true }, orderBy: { id: "asc" } });
+  const rows = await prisma.server.findMany({ where: { deletedAt: null, ...tenantFilter, ...where }, select: { id: true }, orderBy: { id: "asc" } });
   return rows.map((r) => r.id);
 }

@@ -48,14 +48,19 @@ function rate(b: Bucket): number | null {
   return denom === 0 ? null : b.pass / denom;
 }
 
-export async function fleetScore(): Promise<ComplianceFleetScoreResponse> {
+export async function fleetScore(tenantId: number | null = null): Promise<ComplianceFleetScoreResponse> {
+  // MSP: with a tenant set, policies, hosts and stored verdicts all resolve
+  // within it; with null the queries are the pre-tenancy ones, character for
+  // character.
+  const tf = tenantId !== null ? { tenantId } : {};
   const [policies, hosts, results, openViolations] = await Promise.all([
-    prisma.compliancePolicy.findMany({ where: { deletedAt: null }, orderBy: { id: "asc" } }),
-    loadHostAttributes(),
+    prisma.compliancePolicy.findMany({ where: { deletedAt: null, ...tf }, orderBy: { id: "asc" } }),
+    loadHostAttributes(undefined, tenantId),
     prisma.complianceCheckResult.findMany({
+      where: tenantId !== null ? { server: { tenantId } } : {},
       select: { policyId: true, serverId: true, status: true, checkedAt: true, policy: { select: { enabled: true, deletedAt: true } } },
     }),
-    prisma.complianceViolation.findMany({ where: { resolvedAt: null }, select: { policyId: true, serverId: true } }),
+    prisma.complianceViolation.findMany({ where: { resolvedAt: null, ...(tenantId !== null ? { server: { tenantId } } : {}) }, select: { policyId: true, serverId: true } }),
   ]);
 
   const openBy = {
@@ -75,7 +80,7 @@ export async function fleetScore(): Promise<ComplianceFleetScoreResponse> {
   // Which (policy, host) pairs the policy currently applies to.
   const applicable = new Map<number, Set<number>>();
   for (const p of enabled) {
-    const scope = { scope: p.scope as never, scopeValues: jsonScopeValues(p.scopeValues) };
+    const scope = { scope: p.scope as never, scopeValues: jsonScopeValues(p.scopeValues), ...(tenantId !== null ? { tenantId } : {}) };
     applicable.set(p.id, new Set(hosts.filter((h) => appliesToHost(scope, h)).map((h) => h.id)));
   }
   const applicableCount = new Map<number, number>();

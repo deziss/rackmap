@@ -18,6 +18,7 @@ import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { activeTenantId, isMspEnabled, tenantWhere } from "../../lib/tenant.js";
 import { buildCursorWhere, getNextCursor } from "../../lib/pagination.js";
 import { AppError, conflict, notFound } from "../../lib/errors.js";
 import {
@@ -74,7 +75,7 @@ function assertStorable(row: { checkKind: string; checkArgs: unknown }) {
 export const complianceRoutes = new Hono()
   // GET /compliance/policies
   .get("/policies", requireSession, requirePermission({ compliance: ["read"] }), async (c) => {
-    const rows = await prisma.compliancePolicy.findMany({ where: { deletedAt: null }, orderBy: { id: "asc" } });
+    const rows = await prisma.compliancePolicy.findMany({ where: { deletedAt: null, ...(await tenantWhere(c)) }, orderBy: { id: "asc" } });
     const items: CompliancePolicyDto[] = await Promise.all(rows.map((r) => toPolicyDto(r)));
     const body: CompliancePolicyListResponse = { items };
     return c.json(body);
@@ -83,7 +84,10 @@ export const complianceRoutes = new Hono()
   // POST /compliance/policies — audited
   .post("/policies", requireSession, requirePermission({ compliance: ["manage"] }), zValidator("json", CompliancePolicyCreate), async (c) => {
     const input = c.req.valid("json");
-    const dupe = await prisma.compliancePolicy.findFirst({ where: { name: input.name, deletedAt: null } });
+    const tenant = await activeTenantId(c);
+    const dupe = await prisma.compliancePolicy.findFirst({
+      where: { name: input.name, deletedAt: null, ...(tenant !== null ? { tenantId: tenant } : {}) },
+    });
     if (dupe) throw conflict(`A policy named "${input.name}" already exists`);
     const refs = await userRefs(c);
     const row = await prisma.compliancePolicy.create({
@@ -96,6 +100,7 @@ export const complianceRoutes = new Hono()
         scopeValues: input.scopeValues,
         severity: input.severity,
         enabled: input.enabled,
+        ...(tenant !== null ? { tenantId: tenant } : {}),
         ...refs,
       },
     });
@@ -116,7 +121,10 @@ export const complianceRoutes = new Hono()
     const input = c.req.valid("json");
     const before = await loadLivePolicy(id);
     assertStorable(before);
-    const dupe = await prisma.compliancePolicy.findFirst({ where: { name: input.name, deletedAt: null, NOT: { id } } });
+    const mspOn = await isMspEnabled();
+    const dupe = await prisma.compliancePolicy.findFirst({
+      where: { name: input.name, deletedAt: null, NOT: { id }, ...(mspOn ? { tenantId: before.tenantId } : {}) },
+    });
     if (dupe) throw conflict(`A policy named "${input.name}" already exists`);
     const beforeDto = { name: before.name, description: before.description, checkKind: before.checkKind, checkArgs: before.checkArgs, scope: before.scope, scopeValues: before.scopeValues, severity: before.severity, enabled: before.enabled };
     const row = await prisma.compliancePolicy.update({
@@ -180,7 +188,7 @@ export const complianceRoutes = new Hono()
         ...(q.serverId ? { serverId: q.serverId } : {}),
         ...(q.status ? { status: q.status } : {}),
         policy: { deletedAt: null },
-        server: { deletedAt: null },
+        server: { deletedAt: null, ...(await tenantWhere(c)) },
       },
       orderBy: [{ checkedAt: "desc" }, { id: "desc" }],
       take: q.limit,
@@ -206,7 +214,7 @@ export const complianceRoutes = new Hono()
         ...(q.open === true ? { resolvedAt: null } : {}),
         ...(q.open === false ? { resolvedAt: { not: null } } : {}),
         policy: { deletedAt: null },
-        server: { deletedAt: null },
+        server: { deletedAt: null, ...(await tenantWhere(c)) },
       },
       orderBy: { id: "desc" },
       take: q.limit,
@@ -222,7 +230,7 @@ export const complianceRoutes = new Hono()
   // GET /compliance/score — the honest denominator: score = pass/(pass+fail),
   // coverage = (pass+fail)/applicable; unsupported/unknown in neither side.
   .get("/score", requireSession, requirePermission({ compliance: ["read"] }), async (c) => {
-    const body: ComplianceFleetScoreResponse = await fleetScore();
+    const body: ComplianceFleetScoreResponse = await fleetScore(await activeTenantId(c));
     return c.json(body);
   })
 
@@ -255,7 +263,7 @@ export const complianceRoutes = new Hono()
   // POST /compliance/scan — fleet sweep (all live servers, or chosen ids)
   .post("/scan", requireSession, requirePermission({ compliance: ["scan"] }), zValidator("json", ComplianceFleetScan), async (c) => {
     const input = c.req.valid("json");
-    const r = await scanFleet(input.serverIds);
+    const r = await scanFleet(input.serverIds, { tenantId: await activeTenantId(c) });
     const body: ComplianceFleetScanResponse = {
       scanned: r.scanned,
       failed: r.failed,
@@ -285,7 +293,7 @@ export const complianceRoutes = new Hono()
         ...(q.serverId ? { serverId: q.serverId } : {}),
         ...(q.status ? { status: q.status } : {}),
         policy: { deletedAt: null },
-        server: { deletedAt: null },
+        server: { deletedAt: null, ...(await tenantWhere(c)) },
       },
       orderBy: [{ checkedAt: "desc" }, { id: "desc" } ],
       take: 50_000,

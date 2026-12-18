@@ -245,8 +245,11 @@ describe("scanServer", () => {
 
 describe("applicability", () => {
   it("scope=all ignores scopeValues; a non-all scope with no values applies to nothing", async () => {
-    const host = { id: 1, hostname: "h", environment: "on-premise", locationName: null, tagNames: ["web"] };
+    const host = { id: 1, hostname: "h", environment: "on-premise", locationName: null, tagNames: ["web"], tenantId: 1 };
     expect(appliesToHost({ scope: "all", scopeValues: ["x"] }, host)).toBe(true);
+    // T4-MSP: a tenant-scoped policy never applies to another tenant's host.
+    expect(appliesToHost({ scope: "all", scopeValues: [], tenantId: 2 }, host)).toBe(false);
+    expect(appliesToHost({ scope: "tag", scopeValues: ["web"], tenantId: 1 }, host)).toBe(true);
     expect(appliesToHost({ scope: "tag", scopeValues: [] }, host)).toBe(false);
     expect(appliesToHost({ scope: "tag", scopeValues: ["web"] }, host)).toBe(true);
     expect(appliesToHost({ scope: "environment", scopeValues: ["on-premise"] }, host)).toBe(true);
@@ -254,7 +257,7 @@ describe("applicability", () => {
   });
 
   it("every scope matches on the live attribute and refuses when it is null", async () => {
-    const full = { id: 2, hostname: "h2", environment: "cloud", locationName: "DC1", tagNames: ["web", "prod"] };
+    const full = { id: 2, hostname: "h2", environment: "cloud", locationName: "DC1", tagNames: ["web", "prod"], tenantId: 1 };
     expect(appliesToHost({ scope: "environment", scopeValues: ["cloud"] }, full)).toBe(true);
     expect(appliesToHost({ scope: "environment", scopeValues: ["on-premise"] }, full)).toBe(false);
     expect(appliesToHost({ scope: "location", scopeValues: ["DC1"] }, full)).toBe(true);
@@ -262,7 +265,7 @@ describe("applicability", () => {
     expect(appliesToHost({ scope: "tag", scopeValues: ["prod", "other"] }, full)).toBe(true);
     expect(appliesToHost({ scope: "tag", scopeValues: ["qa"] }, full)).toBe(false);
     // A host with no environment/location set can never satisfy those scopes.
-    const bare = { id: 3, hostname: "h3", environment: null, locationName: null, tagNames: [] };
+    const bare = { id: 3, hostname: "h3", environment: null, locationName: null, tagNames: [], tenantId: 1 };
     for (const scope of ["environment", "location", "tag"] as const) {
       expect(appliesToHost({ scope, scopeValues: ["anything", ""] }, bare)).toBe(false);
     }

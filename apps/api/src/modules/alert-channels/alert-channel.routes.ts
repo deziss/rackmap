@@ -10,6 +10,7 @@ import {
   type AlertChannelDto,
 } from "@inv/shared";
 import { requireSession } from "../../middleware/session.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { callerIdentity, rateLimit } from "../../middleware/rate-limit.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
@@ -66,14 +67,14 @@ export const alertChannelRoutes = new Hono()
 
   // GET /alert-channels — list (masked)
   .get("/", requirePermission({ alertChannel: ["read"] }), async (c) => {
-    return c.json(await listChannels());
+    return c.json(await listChannels(await activeTenantId(c)));
   })
 
   // POST /alert-channels — create
   .post("/", requirePermission({ alertChannel: ["manage"] }), zValidator("json", AlertChannelCreateInput), async (c) => {
     const input = c.req.valid("json");
     const user = c.get("user");
-    const created = await createChannel(input, user?.id ?? null);
+    const created = await createChannel(input, user?.id ?? null, await activeTenantId(c));
     await writeAuditDirect({
       ctx: getAuditCtx(c),
       category: "data",

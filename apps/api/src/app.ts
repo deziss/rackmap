@@ -72,7 +72,12 @@ import { objectStoreRoutes, objectStoreBackupRoutes } from "./modules/object-sto
 
 import { otelRoutes } from "./modules/otel/otel.routes.js";
 import { tenantRoutes, tenantPublicLogoRoutes } from "./modules/tenants/tenant.routes.js";
-import { captureRequestedTenant } from "./lib/tenant.js";
+import { captureRequestedTenant, scopedRowGuard } from "./lib/tenant.js";
+
+/** One-column existence probe used by the /api/v1/* tenant row guards. */
+function dbRow<T extends { findFirst: (a: any) => Promise<any> }>(model: T, id: number) {
+  return model.findFirst({ where: { id }, select: { tenantId: true } });
+}
 
 export function createApp() {
   const app = new Hono();
@@ -193,6 +198,60 @@ export function createApp() {
   // this reads one env var and touches nothing. Public surfaces are mounted
   // above and are never wrapped by this.
   app.use("/api/v1/*", captureRequestedTenant);
+
+  // T4-MSP: row-level tenant guards at the middleware layer. Hono runs every
+  // middleware whose pattern matches a request BEFORE the matched handler,
+  // so `app.use("/api/v1/servers/:id/*", ...)` covers servers/:id and every
+  // sub-path under it (ssh, metrics, bulk-targets, BMC, maintenance ...),
+  // including the other Hono instances mounted at the same prefix. One row
+  // read per request, ONLY when MSP is on; cross-tenant ids answer 404 there,
+  // indistinguishable from non-existent rows. Flag-off: next(), untouched.
+  const mspGuard = {
+    server: scopedRowGuard((id) => dbRow(prisma.server, id), "Server"),
+    serverId: scopedRowGuard((id) => dbRow(prisma.server, id), "Server", "serverId"),
+    rack: scopedRowGuard((id) => dbRow(prisma.rack, id), "Rack"),
+    location: scopedRowGuard((id) => dbRow(prisma.location, id), "Lookup entry"),
+    alertChannel: scopedRowGuard((id) => dbRow(prisma.alertChannel, id), "Alert channel"),
+    window: scopedRowGuard((id) => dbRow(prisma.maintenanceWindow, id), "Maintenance window"),
+    runbook: scopedRowGuard((id) => dbRow(prisma.runbook, id), "Runbook"),
+    runbookRun: scopedRowGuard((id) => dbRow(prisma.runbookRun, id), "Run"),
+    scan: scopedRowGuard((id) => dbRow(prisma.discoveryScan, id), "Scan"),
+    config: scopedRowGuard((id) => dbRow(prisma.cloudSyncConfig, id), "Cloud config"),
+    policy: scopedRowGuard((id) => dbRow(prisma.compliancePolicy, id), "Policy"),
+    statusPage: scopedRowGuard((id) => dbRow(prisma.statusPage, id), "Status page"),
+    bmcCredential: scopedRowGuard((id) => dbRow(prisma.bmcCredential, id), "BMC credential"),
+    service: scopedRowGuard((id) => dbRow(prisma.service, id), "Service"),
+    heartbeat: scopedRowGuard((id) => dbRow(prisma.heartbeat, id), "Heartbeat"),
+  };
+  app.use("/api/v1/servers/:id/*", mspGuard.server);
+  app.use("/api/v1/servers/:id", mspGuard.server);
+  app.use("/api/v1/racks/:id/*", mspGuard.rack);
+  app.use("/api/v1/racks/:id", mspGuard.rack);
+  app.use("/api/v1/services/:id/*", mspGuard.service);
+  app.use("/api/v1/services/:id", mspGuard.service);
+  app.use("/api/v1/lookups/locations/:id/*", mspGuard.location);
+  app.use("/api/v1/lookups/locations/:id", mspGuard.location);
+  app.use("/api/v1/alert-channels/:id/*", mspGuard.alertChannel);
+  app.use("/api/v1/alert-channels/:id", mspGuard.alertChannel);
+  app.use("/api/v1/maintenance-windows/:id/*", mspGuard.window);
+  app.use("/api/v1/maintenance-windows/:id", mspGuard.window);
+  app.use("/api/v1/runbooks/:id/*", mspGuard.runbook);
+  app.use("/api/v1/runbooks/:id", mspGuard.runbook);
+  app.use("/api/v1/runbook-runs/:id/*", mspGuard.runbookRun);
+  app.use("/api/v1/runbook-runs/:id", mspGuard.runbookRun);
+  app.use("/api/v1/discovery/scans/:id/*", mspGuard.scan);
+  app.use("/api/v1/discovery/scans/:id", mspGuard.scan);
+  app.use("/api/v1/cloud-sync/configs/:id/*", mspGuard.config);
+  app.use("/api/v1/cloud-sync/configs/:id", mspGuard.config);
+  app.use("/api/v1/compliance/policies/:id/*", mspGuard.policy);
+  app.use("/api/v1/compliance/policies/:id", mspGuard.policy);
+  app.use("/api/v1/compliance/scan/:serverId", mspGuard.serverId);
+  app.use("/api/v1/status-pages/:id/*", mspGuard.statusPage);
+  app.use("/api/v1/status-pages/:id", mspGuard.statusPage);
+  app.use("/api/v1/bmc-credentials/:id/*", mspGuard.bmcCredential);
+  app.use("/api/v1/bmc-credentials/:id", mspGuard.bmcCredential);
+  app.use("/api/v1/heartbeats/:id/*", mspGuard.heartbeat);
+  app.use("/api/v1/heartbeats/:id", mspGuard.heartbeat);
 
   // Authenticated app routes
   app.route("/api/v1/metrics", metricsExportRoutes);

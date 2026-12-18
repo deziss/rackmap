@@ -128,6 +128,7 @@ interface OccRow {
     suppressAlerts: boolean;
     suppressDependents: boolean;
     showOnStatusPages: boolean;
+    tenantId: number;
   };
   targets: { kind: string; targetId: number }[];
 }
@@ -172,6 +173,7 @@ export async function loadCoverage(at: Date = new Date(), opts: { force?: boolea
           suppressAlerts: true,
           suppressDependents: true,
           showOnStatusPages: true,
+          tenantId: true,
         },
       },
       targets: { select: { kind: true, targetId: true } },
@@ -184,6 +186,33 @@ export async function loadCoverage(at: Date = new Date(), opts: { force?: boolea
   const dependentHosts = new Map<string, HostSpan[]>();
   const banners: BannerRow[] = [];
   let globalSpan: CoverageSpan | null = null;
+  // One env read; keeps every tenant rule below at zero cost when off.
+  const { isMspEnabled, DEFAULT_TENANT_ID } = await import("../../lib/tenant.js");
+  const mspOn = await isMspEnabled();
+  // Lazily-filled per-tenant id lists, only fetched if a scoped "all"
+  // occurrence (non-default tenant) actually exists.
+  let tenantIdsLoaded = false;
+  const tenantServerIds = new Map<number, number[]>();
+  const tenantServiceIds = new Map<number, number[]>();
+  const serverTenantById = new Map<number, number>();
+  const serviceTenantById = new Map<number, number>();
+  const ensureTenantIdsLoaded = async () => {
+    if (tenantIdsLoaded || !mspOn) return;
+    tenantIdsLoaded = true;
+    // Loaded whenever MSP is on: tag names are a shared vocabulary, windows
+    // may only silence tag-wearing rows inside their OWN tenant, and a target
+    // that moved tenants stops being covered. Two light indexed queries,
+    // memoized with the coverage map itself.
+    const [srvs, svcs] = await Promise.all([
+      prisma.server.findMany({ where: { deletedAt: null }, select: { id: true, tenantId: true } }),
+      prisma.service.findMany({ where: { deletedAt: null }, select: { id: true, tenantId: true } }),
+    ]);
+    for (const sv of srvs) pushList(tenantServerIds, sv.tenantId, sv.id);
+    for (const sv of svcs) pushList(tenantServiceIds, sv.tenantId, sv.id);
+    for (const sv of srvs) serverTenantById.set(sv.id, sv.tenantId);
+    for (const sv of svcs) serviceTenantById.set(sv.id, sv.tenantId);
+  };
+  await ensureTenantIdsLoaded();
 
   const spanOf = (r: OccRow): CoverageSpan => ({
     startsAt: r.startsAt,
@@ -223,7 +252,10 @@ export async function loadCoverage(at: Date = new Date(), opts: { force?: boolea
     if (!r.window.suppressAlerts || !r.window.suppressDependents) continue;
     for (const t of r.targets) {
       if (t.kind === "server") hostIds.add(t.targetId);
-      else if (t.kind === "tag") for (const id of serverIdsByTag.get(t.targetId) ?? []) hostIds.add(id);
+      else if (t.kind === "tag")
+        for (const id of serverIdsByTag.get(t.targetId) ?? []) {
+          if (!mspOn || serverTenantById.get(id) === r.window.tenantId) hostIds.add(id);
+        }
     }
   }
   if (hostIds.size > 0) {
@@ -242,18 +274,40 @@ export async function loadCoverage(at: Date = new Date(), opts: { force?: boolea
 
     for (const t of r.targets) {
       if (t.kind === "all") {
+        // T4-MSP: a NON-default tenant's scope:"all" window covers that
+        // tenant's rows only — expanded to explicit ids here instead of
+        // becoming a globalSpan. A scope:"all" window in the DEFAULT tenant
+        // still spans the whole instance: it is the MSP declaring a maintenance
+        // night for the box itself. Flag-off: unchanged global semantics.
+        if (mspOn && r.window.tenantId !== DEFAULT_TENANT_ID) {
+          targetServerIds = targetServerIds.concat(tenantServerIds.get(r.window.tenantId) ?? []);
+          targetServiceIds = targetServiceIds.concat(tenantServiceIds.get(r.window.tenantId) ?? []);
+          continue;
+        }
         coversEverything = true;
         continue;
       }
       if (t.kind === "tag") {
-        targetServerIds = targetServerIds.concat(serverIdsByTag.get(t.targetId) ?? []);
-        targetServiceIds = targetServiceIds.concat(serviceIdsByTag.get(t.targetId) ?? []);
+        // MSP: tags are shared names, so a tag window silences only the rows
+        // in the WINDOW's tenant. Flag-off: mspOn false, expansion unchanged.
+        const sameserver = (id: number) => serverTenantById.get(id) === r.window.tenantId;
+        const sameSvc = (id: number) => serviceTenantById.get(id) === r.window.tenantId;
+        targetServerIds = targetServerIds.concat(
+          mspOn ? (serverIdsByTag.get(t.targetId) ?? []).filter(sameserver) : (serverIdsByTag.get(t.targetId) ?? []),
+        );
+        targetServiceIds = targetServiceIds.concat(
+          mspOn ? (serviceIdsByTag.get(t.targetId) ?? []).filter(sameSvc) : (serviceIdsByTag.get(t.targetId) ?? []),
+        );
         continue;
       }
       // The row's own kind is authoritative ("server" and "service" are both
-      // plain ids, so scope alone cannot tell them apart).
-      if (t.kind === "server") targetServerIds.push(t.targetId);
-      else if (t.kind === "service") targetServiceIds.push(t.targetId);
+      // plain ids, so scope alone cannot tell them apart). MSP: a target that
+      // moved out of the window's tenant stops being covered by it.
+      if (t.kind === "server") {
+        if (!mspOn || serverTenantById.get(t.targetId) === r.window.tenantId) targetServerIds.push(t.targetId);
+      } else if (t.kind === "service") {
+        if (!mspOn || serviceTenantById.get(t.targetId) === r.window.tenantId) targetServiceIds.push(t.targetId);
+      }
     }
     targetServerIds = [...new Set(targetServerIds)];
     targetServiceIds = [...new Set(targetServiceIds)];

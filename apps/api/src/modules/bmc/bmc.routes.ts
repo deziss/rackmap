@@ -11,6 +11,7 @@ import {
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx } from "../../lib/audit.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { AppError } from "../../lib/errors.js";
 import { currentVaultSessionToken } from "../../lib/vault-context.js";
 import { rateLimit } from "../../middleware/rate-limit.js";
@@ -226,12 +227,12 @@ export const serverBmcRoutes = new Hono()
  */
 export const bmcCredentialRoutes = new Hono()
   .get("/", requireSession, requirePermission({ bmc: ["read"] }), async (c) => {
-    return c.json(await listBmcCredentials());
+    return c.json(await listBmcCredentials(await activeTenantId(c)));
   })
 
   .post("/", requireSession, requirePermission({ bmc: ["manage"] }), zValidator("json", BmcCredentialCreateInput), async (c) => {
     try {
-      return c.json(await createBmcCredential(c.req.valid("json"), getAuditCtx(c), currentVaultSessionToken()), 201);
+      return c.json(await createBmcCredential(c.req.valid("json"), getAuditCtx(c), currentVaultSessionToken(), await activeTenantId(c)), 201);
     } catch (err) {
       return hostFailure(c, err);
     }

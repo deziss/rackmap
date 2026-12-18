@@ -14,6 +14,7 @@ import {
 } from "@inv/shared";
 import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
+import { activeTenantId, tenantWhere } from "../../lib/tenant.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
 import { notFound } from "../../lib/errors.js";
@@ -115,6 +116,7 @@ export const maintenanceWindowRoutes = new Hono()
     const q = c.req.valid("query");
     const rows = await prisma.maintenanceWindow.findMany({
       where: {
+        ...(await tenantWhere(c)),
         ...(q.enabled ? { enabled: q.enabled === "true" } : {}),
         ...(q.scope ? { scope: q.scope } : {}),
       },
@@ -209,7 +211,7 @@ export const maintenanceWindowRoutes = new Hono()
     async (c) => {
       const body = c.req.valid("json");
       const force = c.req.query("force") === "true";
-      const window = await createMaintenanceWindow(toWriteInput(body), getAuditCtx(c), { force });
+      const window = await createMaintenanceWindow(toWriteInput(body), getAuditCtx(c), { force, tenantId: await activeTenantId(c) });
       return c.json(await toWindowDto(window), 201);
     },
   )
@@ -249,6 +251,11 @@ export const maintenanceWindowRoutes = new Hono()
       });
       assertWindowInput(merged);
       await assertTargetsResolve(merged);
+      {
+        const { assertTenantTargets } = await import("../../services/maintenance/windows.service.js");
+        const t = await activeTenantId(c);
+        if (t !== null) await assertTenantTargets(merged, t);
+      }
       if (merged.scope !== "all" && (body.targets || body.startsAt || body.endsAt || body.kind)) {
         await assertNoWindowOverlap(merged, id);
       }

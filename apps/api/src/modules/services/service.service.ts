@@ -48,12 +48,13 @@ function toDto(raw: { passwordEnc: string | null; authTokenEnc?: string | null; 
   };
 }
 
-export async function listServices(query: ServiceListQuery, isAdmin: boolean) {
+export async function listServices(query: ServiceListQuery, isAdmin: boolean, tenantId: number | null = null) {
   const { cursor, limit = 50, sortBy, sortDir, q, tagId, lastStatus, includeDeleted, page } = query;
   const pageNum = page ? Math.max(1, page) : undefined;
   const showDeleted = isAdmin && includeDeleted;
 
   const where = {
+    ...(tenantId !== null ? { tenantId } : {}),
     ...(showDeleted ? {} : { deletedAt: null }),
     ...(q ? {
       OR: [
@@ -115,12 +116,13 @@ export async function getService(id: number) {
   return toDto(service);
 }
 
-export async function createService(input: ServiceCreateInput, ctx: AuditCtx = {}) {
+export async function createService(input: ServiceCreateInput, ctx: AuditCtx = {}, tenantId: number | null = null) {
   const { password, authToken, tagIds, ...data } = input;
   const service = await prisma.$transaction(async (tx) => {
     const s = await tx.service.create({
       data: {
         ...data,
+        ...(tenantId !== null ? { tenantId } : {}),
         // Nothing to upgrade on create: there is no stored row yet and encryptSecret already
         // emits the current envelope for both columns.
         passwordEnc: password ? encryptSecret(password) : null,

@@ -56,7 +56,7 @@ export function parseStoredSelector(raw: unknown): RunbookTargetSelector {
 
 export async function resolveTargets(
   selector: RunbookTargetSelector,
-  opts: { maxTargets?: number } = {},
+  opts: { maxTargets?: number; tenantId?: number | null } = {},
 ): Promise<ResolvedTargets> {
   if (isEmptyRunbookSelector(selector)) throw emptySelectorError();
   const maxTargets = opts.maxTargets ?? env.RUNBOOK_MAX_TARGETS;
@@ -72,6 +72,9 @@ export async function resolveTargets(
 
   const where: Prisma.ServerWhereInput = {
     deletedAt: null,
+    // MSP: a runbook only ever targets servers in its own tenant. Null/undefined
+    // (flag off) leaves the query exactly as it was pre-tenancy.
+    ...(opts.tenantId != null ? { tenantId: opts.tenantId } : {}),
     // Never empty: isEmptyRunbookSelector() above guarantees at least one branch.
     OR: anyOf,
     ...(selector.excludeServerIds.length ? { id: { notIn: selector.excludeServerIds } } : {}),

@@ -98,6 +98,7 @@ export const STATUS_PAGE_SELECT = {
   showHeartbeats: true,
   historyDays: true,
   enabled: true,
+  tenantId: true,
   createdAt: true,
   updatedAt: true,
   components: { orderBy: { position: "asc" }, select: { id: true, kind: true, serverId: true, serviceId: true, heartbeatId: true, displayName: true, description: true, position: true, hidden: true } },

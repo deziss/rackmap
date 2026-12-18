@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { requireSession } from "../../middleware/session.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { revealPasswordResourceLimit, revealPasswordUserLimit } from "../../middleware/rate-limit.js";
 import { getAuditCtx } from "../../lib/audit.js";
@@ -28,7 +29,7 @@ export const serviceRoutes = new Hono()
     const user = c.get("user");
     const query = c.req.valid("query");
     const isAdmin = user.role === "admin";
-    return c.json(await listServices(query, isAdmin));
+    return c.json(await listServices(query, isAdmin, await activeTenantId(c)));
   })
 
   .post(
@@ -37,7 +38,7 @@ export const serviceRoutes = new Hono()
     zValidator("json", ServiceCreateInput),
     async (c) => {
       const input = c.req.valid("json");
-      const dto = await createService(input, getAuditCtx(c));
+      const dto = await createService(input, getAuditCtx(c), await activeTenantId(c));
       return c.json(dto, 201);
     },
   )

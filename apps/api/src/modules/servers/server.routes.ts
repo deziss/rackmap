@@ -5,6 +5,7 @@ import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { revealPasswordResourceLimit, revealPasswordUserLimit } from "../../middleware/rate-limit.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { notFound } from "../../lib/errors.js";
 import { can } from "../../lib/permissions.js";
 import { ServerCreateInput, ServerUpdateInput, ServerListQuery } from "@inv/shared";
@@ -74,7 +75,7 @@ export const serverRoutes = new Hono()
     const user = c.get("user");
     const query = c.req.valid("query");
     const isAdmin = user.role === "admin";
-    return c.json(await listServers(query, isAdmin));
+    return c.json(await listServers(query, isAdmin, await activeTenantId(c)));
   })
 
   // POST /servers
@@ -86,7 +87,7 @@ export const serverRoutes = new Hono()
       await assertCanAddServer();
       const input = c.req.valid("json");
       const token = getSessionToken(c);
-      const dto = await createServer(input, getAuditCtx(c), token);
+      const dto = await createServer(input, getAuditCtx(c), token, await activeTenantId(c));
       return c.json(dto, 201);
     },
   )

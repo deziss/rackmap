@@ -4,6 +4,7 @@ import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { forbidden, notFound, AppError } from "./errors.js";
 import { writeAuditDirect } from "./audit.js";
+import { authenticate } from "../middleware/session.js";
 import { getLicenseStatus } from "../services/license.service.js";
 import type { TenantBranding } from "@inv/shared";
 import { DEFAULT_TENANT_SLUG } from "@inv/shared";
@@ -188,7 +189,9 @@ export async function activeTenantId(c: Context): Promise<number | null> {
   if (!user) {
     // Public/unauthenticated surfaces never scope here (public status pages
     // resolve tenancy from the page row itself, see status-page.service).
-    c.set("resolvedTenantId", null);
+    // Deliberately NOT cached: a global middleware can run this before
+    // requireSession has populated the user; caching null would then pin the
+    // whole request to "unscoped" for every later decision.
     return null;
   }
 
@@ -235,6 +238,41 @@ export async function assertRowTenant(
   if (t === null) return; // flag off: no scoping exists
   if (!row) throw notFound(entity);
   if (row.tenantId !== t) throw notFound(entity);
+}
+
+/**
+ * Route-level middleware factory: guards EVERY `/:id/...` path under a
+ * scoped mount with one row fetch. Mounted AFTER requireSession inside each
+ * scoped module, so `c.get("user")` exists. Flag-off this is a boolean check
+ * and `next()` — no query, no decision, byte-identical behaviour.
+ *
+ * Cross-tenant ids answer 404 with the module's own entity wording, exactly
+ * what the route's own notFound would have produced for a missing row: the
+ * response cannot distinguish "not yours" from "does not exist".
+ */
+export function scopedRowGuard(
+  fetch: (id: number) => Promise<{ tenantId: number | null } | null>,
+  entity = "Resource",
+  paramName = "id",
+) {
+  return async (c: Context, next: () => Promise<void>) => {
+    if (!(await isMspEnabled())) return next();
+    const raw = c.req.param(paramName);
+    if (raw === undefined) return next(); // collection path, nothing to guard
+    const id = Number(raw);
+    if (!Number.isInteger(id) || id < 1) return next(); // route validators will 400
+    // Guards run at mount level, possibly before requireSession — resolve the
+    // caller first (same 401/403 semantics; apiKeyAuth callers are a no-op).
+    const err = await authenticate(c);
+    if (err) return err;
+    const row = await fetch(id);
+    // Only guard EXISTING rows. A missing row falls through so the route's
+    // own authz runs first — exactly the pre-tenancy ordering (a caller
+    // without read permission on a missing id still gets 403 before 404).
+    // Cross-tenant rows answer 404 here in every case.
+    if (row) await assertRowTenant(c, row, entity);
+    return next();
+  };
 }
 
 /**

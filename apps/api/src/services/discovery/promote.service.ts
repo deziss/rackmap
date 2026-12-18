@@ -85,9 +85,9 @@ export function toScanDto(row: {
   };
 }
 
-export async function listScans(limit: number, cursor?: number): Promise<DiscoveryScanListResponse> {
+export async function listScans(limit: number, cursor?: number, tenantId: number | null = null): Promise<DiscoveryScanListResponse> {
   const rows = await prisma.discoveryScan.findMany({
-    where: buildCursorWhere(cursor),
+    where: { ...buildCursorWhere(cursor), ...(tenantId !== null ? { tenantId } : {}) },
     orderBy: { id: "desc" },
     take: limit,
   });
@@ -193,15 +193,19 @@ export interface PromoteOptions extends DiscoveryPromoteInput {}
 export async function promoteResults(
   input: PromoteOptions,
   ctx: AuditCtx,
+  tenantId: number | null = null,
 ): Promise<DiscoveryPromoteResponse> {
   const rows = await prisma.discoveryResult.findMany({
-    where: { id: { in: input.resultIds } },
+    where: { id: { in: input.resultIds }, ...(tenantId !== null ? { tenantId } : {}) },
     include: { scan: { select: { id: true, cidr: true, status: true } } },
   });
   const byId = new Map(rows.map((r) => [r.id, r]));
 
   if (input.locationId != null) {
-    const loc = await prisma.location.findFirst({ where: { id: input.locationId }, select: { id: true } });
+    const loc = await prisma.location.findFirst({
+      where: { id: input.locationId, ...(tenantId !== null ? { tenantId } : {}) },
+      select: { id: true },
+    });
     if (!loc) throw validationError("locationId does not reference an existing location");
   }
 
@@ -226,7 +230,9 @@ export async function promoteResults(
       continue;
     }
     const live = await prisma.server.findFirst({
-      where: { deletedAt: null, ip: row.address },
+      // MSP: "already in inventory" is a per-tenant question — two clients may
+      // legitimately run hosts at the same address in different VPN spaces.
+      where: { deletedAt: null, ip: row.address, ...(tenantId !== null ? { tenantId } : {}) },
       select: { id: true, hostname: true },
     });
     if (live) {
@@ -259,6 +265,7 @@ export async function promoteResults(
           locationId: input.locationId ?? null,
           createdBy: ctx.actorEmail ?? null,
           updatedByEmail: ctx.actorEmail ?? null,
+          ...(tenantId !== null ? { tenantId } : {}),
           remark: `Promoted from discovery scan #${row.scan.id} (${row.scan.cidr}) at ${row.port}/tcp${row.sshBanner ? `; banner ${row.sshBanner}` : ""}`.slice(0, 2000),
         },
         select: { id: true, hostname: true },
@@ -306,9 +313,10 @@ export async function promoteResults(
 export async function ignoreResults(
   input: { resultIds: number[]; reason?: string },
   ctx: AuditCtx,
+  tenantId: number | null = null,
 ): Promise<{ ignored: number }> {
   const rows = await prisma.discoveryResult.findMany({
-    where: { id: { in: input.resultIds } },
+    where: { id: { in: input.resultIds }, ...(tenantId !== null ? { tenantId } : {}) },
     select: { id: true, address: true, port: true, promotionState: true },
   });
   if (rows.length === 0) throw notFound("Discovery result");

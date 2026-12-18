@@ -14,6 +14,7 @@ import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { notFound, validationError } from "../../lib/errors.js";
 import { writeAuditDirect, type AuditCtx } from "../../lib/audit.js";
+import { isMspEnabled } from "../../lib/tenant.js";
 import { decryptPasswordWithVault, encryptPasswordWithVault } from "../vault.service.js";
 import { bmcPowerRequestType, consumeBmcPowerApproval, isBmcPowerRequestType } from "../../lib/bmc-approval.js";
 import type { BmcCallOpts, BmcProviderAdapter, BmcTarget } from "./types.js";
@@ -420,15 +421,16 @@ function credentialAuditView(row: {
   };
 }
 
-export async function listBmcCredentials(): Promise<{ items: BmcCredentialDto[] }> {
+export async function listBmcCredentials(tenantId: number | null = null): Promise<{ items: BmcCredentialDto[] }> {
   const rows = await prisma.bmcCredential.findMany({
+    where: tenantId !== null ? { tenantId } : {},
     orderBy: { name: "asc" },
     select: { ...credSelect, _count: { select: { servers: true } } },
   });
   return { items: rows.map((r) => credentialDto({ ...r, serverCount: r._count.servers })) };
 }
 
-export async function createBmcCredential(input: BmcCredentialCreateInput, ctx: AuditCtx, sessionToken?: string): Promise<BmcCredentialDto> {
+export async function createBmcCredential(input: BmcCredentialCreateInput, ctx: AuditCtx, sessionToken?: string, tenantId: number | null = null): Promise<BmcCredentialDto> {
   const created = await prisma.bmcCredential.create({
     data: {
       name: input.name,
@@ -442,6 +444,7 @@ export async function createBmcCredential(input: BmcCredentialCreateInput, ctx: 
       // TLS settings have no meaning for IPMI; storing them would suggest they do.
       tlsMode: input.provider === "redfish" ? (input.tlsMode ?? null) : null,
       redfishSystemId: input.provider === "redfish" ? (input.redfishSystemId ?? null) : null,
+      ...(tenantId !== null ? { tenantId } : {}),
     },
     select: credSelect,
   });
@@ -567,14 +570,19 @@ export async function setServerBmc(
 ): Promise<{ bmcAddress: string | null; bmcCredentialId: number | null }> {
   const server = await prisma.server.findFirst({
     where: { id: serverId, deletedAt: null },
-    select: { id: true, hostname: true, bmcAddress: true, bmcCredentialId: true },
+    select: { id: true, hostname: true, tenantId: true, bmcAddress: true, bmcCredentialId: true },
   });
   if (!server) throw notFound("Server");
 
+  const mspOn = await isMspEnabled();
   const credentialId = input.bmcCredentialId ?? null;
   if (credentialId !== null) {
-    const cred = await prisma.bmcCredential.findUnique({ where: { id: credentialId }, select: { id: true, provider: true } });
-    if (!cred) throw validationError("That BMC credential does not exist.");
+    const cred = await prisma.bmcCredential.findUnique({ where: { id: credentialId }, select: { id: true, provider: true, tenantId: true } });
+    // MSP: another client's credential does not exist as far as this server is
+    // concerned (same wording as a missing row).
+    if (!cred || (mspOn && cred.tenantId !== server.tenantId)) {
+      throw validationError("That BMC credential does not exist.");
+    }
   }
   if (input.bmcAddress !== null && credentialId === null && server.bmcCredentialId === null) {
     throw validationError("An address and a credential are both needed to enable out-of-band management. Choose a credential.");

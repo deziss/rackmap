@@ -52,6 +52,7 @@ import { writeAuditDirect, redact, type AuditCtx } from "../../lib/audit.js";
 import { conflict, notFound, validationError } from "../../lib/errors.js";
 import { buildCursorWhere, getNextCursor } from "../../lib/pagination.js";
 import { acquireJobLock, releaseJobLock } from "../job-lock.service.js";
+import { isMspEnabled } from "../../lib/tenant.js";
 import {
   CloudApiError,
   getAdapter,
@@ -186,6 +187,7 @@ function validateEndpointOverride(value: string | null | undefined): string | nu
 export async function createConfig(
   input: CloudSyncConfigCreateInput,
   ctx: AuditCtx,
+  tenantId: number | null = null,
 ): Promise<CloudSyncConfigDto> {
   assertProviderSupported(input.provider);
   const adapter = getAdapter(input.provider);
@@ -195,7 +197,10 @@ export async function createConfig(
     throw validationError(`${input.provider} credentials need: ${adapter.requiredCredentialKeys.join(", ")} (missing ${missing.join(", ")})`);
   }
   const name = input.name.trim();
-  const dupe = await prisma.cloudSyncConfig.findFirst({ where: { name: { equals: name, mode: "insensitive" } }, select: { id: true } });
+  const dupe = await prisma.cloudSyncConfig.findFirst({
+    where: { name: { equals: name, mode: "insensitive" }, ...(tenantId !== null ? { tenantId } : {}) },
+    select: { id: true },
+  });
   if (dupe) throw conflict(`A cloud sync config named "${name}" already exists`);
 
   const cloudProviderId = await resolveCloudProviderId(input.cloudProviderName ?? input.provider);
@@ -208,6 +213,7 @@ export async function createConfig(
       enabled: input.enabled ?? true,
       credentialEnc: seal(credential),
       endpointOverride: validateEndpointOverride(input.endpointOverride),
+      ...(tenantId !== null ? { tenantId } : {}),
     },
     select: configSelect,
   });
@@ -269,7 +275,11 @@ export async function updateConfig(
   const name = input.name !== undefined ? input.name.trim() : existing.name;
   if (name !== existing.name) {
     const dupe = await prisma.cloudSyncConfig.findFirst({
-      where: { name: { equals: name, mode: "insensitive" }, id: { not: id } },
+      where: {
+        name: { equals: name, mode: "insensitive" },
+        id: { not: id },
+        ...(existing.tenantId !== null ? { tenantId: existing.tenantId } : {}),
+      },
       select: { id: true },
     });
     if (dupe) throw conflict(`A cloud sync config named "${name}" already exists`);
@@ -356,6 +366,7 @@ const configSelect = {
   enabled: true,
   credentialEnc: true,
   endpointOverride: true,
+  tenantId: true,
   lastRunAt: true,
   lastRunStatus: true,
   lastRunSummary: true,
@@ -413,8 +424,12 @@ function toConfigDto(row: {
 
 const asInt = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : 0);
 
-export async function listConfigs(): Promise<CloudSyncConfigDto[]> {
-  const rows = await prisma.cloudSyncConfig.findMany({ orderBy: { name: "asc" }, select: configSelect });
+export async function listConfigs(tenantId: number | null = null): Promise<CloudSyncConfigDto[]> {
+  const rows = await prisma.cloudSyncConfig.findMany({
+    where: tenantId !== null ? { tenantId } : {},
+    orderBy: { name: "asc" },
+    select: configSelect,
+  });
   return rows.map((r) => toConfigDto(r));
 }
 
@@ -554,7 +569,7 @@ function desiredFields(inst: CloudInstance, providerName: string | null): Record
  *   4. otherwise create, flagged `cloudSyncManaged`.
  */
 async function upsertInstance(
-  config: { id: number; provider: string; cloudProviderId: number | null; name: string },
+  config: { id: number; provider: string; cloudProviderId: number | null; name: string; tenantId: number },
   inst: CloudInstance,
   providerName: string | null,
   ctx: AuditCtx,
@@ -567,11 +582,14 @@ async function upsertInstance(
   }
 
   const desired = desiredFields(inst, providerName);
+  const mspOn = await isMspEnabled();
+  const tenantFilter = mspOn ? { tenantId: config.tenantId } : {};
   const existing = await prisma.server.findFirst({
     where: {
       cloudProviderId: config.cloudProviderId,
       cloudProviderKey: inst.instanceId,
       deletedAt: null,
+      ...tenantFilter,
     },
     select: { id: true, hostname: true, ip: true, remark: true, cloudSyncManaged: true },
   });
@@ -610,7 +628,7 @@ async function upsertInstance(
   // Address collision: same machine, added by hand before this config existed.
   if (inst.address) {
     const byIp = await prisma.server.findFirst({
-      where: { ip: inst.address, deletedAt: null },
+      where: { ip: inst.address, deletedAt: null, ...tenantFilter },
       select: { id: true, hostname: true },
     });
     if (byIp) {
@@ -638,6 +656,7 @@ async function upsertInstance(
       cloudSyncManaged: true,
       createdBy: ctx.actorEmail ?? null,
       updatedByEmail: ctx.actorEmail ?? null,
+      ...(mspOn ? { tenantId: config.tenantId } : {}),
       remark: desired.remark,
     },
     select: { id: true, hostname: true },
@@ -708,7 +727,7 @@ export async function runSync(
       let decision: UpsertDecision;
       try {
         decision = await upsertInstance(
-          { id: config.id, provider: config.provider, cloudProviderId: config.cloudProviderId, name: config.name },
+          { id: config.id, provider: config.provider, cloudProviderId: config.cloudProviderId, name: config.name, tenantId: config.tenantId },
           inst,
           providerName,
           ctx,
@@ -870,9 +889,14 @@ export async function listRuns(
   limit: number,
   cursor: number | undefined,
   configId?: number,
+  tenantId: number | null = null,
 ): Promise<CloudSyncRunListResponse> {
   const rows = await prisma.cloudSyncRun.findMany({
-    where: { ...buildCursorWhere(cursor), ...(configId ? { configId } : {}) },
+    where: {
+      ...buildCursorWhere(cursor),
+      ...(configId ? { configId } : {}),
+      ...(tenantId !== null ? { config: { tenantId } } : {}),
+    },
     orderBy: { id: "desc" },
     take: limit,
   });
@@ -880,17 +904,23 @@ export async function listRuns(
   return { items, nextCursor: getNextCursor(items, limit) };
 }
 
-export async function getRun(id: number): Promise<CloudSyncRunDto> {
-  const row = await prisma.cloudSyncRun.findUnique({ where: { id } });
+export async function getRun(id: number, tenantId: number | null = null): Promise<CloudSyncRunDto> {
+  // CloudSyncRun has no tenantId column of its own; it belongs to its config.
+  const row = await prisma.cloudSyncRun.findFirst({
+    where: { id, ...(tenantId !== null ? { config: { tenantId } } : {}) },
+  });
   if (!row) throw notFound("Cloud sync run");
   return toRunDto(row);
 }
 
 export async function listRunResults(
   runId: number,
-  opts: { limit: number; cursor?: number; outcome?: string },
+  opts: { limit: number; cursor?: number; outcome?: string; tenantId?: number | null },
 ): Promise<CloudSyncResultListResponse> {
-  const run = await prisma.cloudSyncRun.findUnique({ where: { id: runId }, select: { id: true } });
+  const run = await prisma.cloudSyncRun.findFirst({
+    where: { id: runId, ...(opts.tenantId != null ? { config: { tenantId: opts.tenantId } } : {}) },
+    select: { id: true },
+  });
   if (!run) throw notFound("Cloud sync run");
   const rows = await prisma.cloudSyncResult.findMany({
     where: { runId, ...buildCursorWhere(opts.cursor), ...(opts.outcome ? { outcome: opts.outcome } : {}) },

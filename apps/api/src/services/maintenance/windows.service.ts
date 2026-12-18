@@ -148,17 +148,40 @@ export async function assertNoWindowOverlap(input: WindowWriteInput, exceptWindo
  * `force` skips only the overlap guard — the same meaning it has on
  * `POST /maintenance-windows?force=true`.
  */
+/**
+ * T4-MSP: server/service window targets must belong to the window's tenant,
+ * so one client cannot silence another client's alerting. Tags stay global
+ * (instance labelling), and the coverage layer filters tag expansion by the
+ * window's tenant anyway — a tag that catches foreign hosts simply covers
+ * nothing foreign (see services/maintenance/store.ts).
+ */
+export async function assertTenantTargets(input: WindowWriteInput, tenantId: number): Promise<void> {
+  if (input.scope === "all" || input.targets.length === 0) return;
+  const serverIds = [...new Set(input.targets.filter((t) => t.kind === "server").map((t) => t.targetId))];
+  const serviceIds = [...new Set(input.targets.filter((t) => t.kind === "service").map((t) => t.targetId))];
+  if (serverIds.length === 0 && serviceIds.length === 0) return;
+  const [srv, svc] = await Promise.all([
+    serverIds.length ? prisma.server.count({ where: { id: { in: serverIds }, tenantId } }) : 0,
+    serviceIds.length ? prisma.service.count({ where: { id: { in: serviceIds }, tenantId } }) : 0,
+  ]);
+  if (srv !== serverIds.length || svc !== serviceIds.length) {
+    throw validationError("One or more selected servers/services no longer exist");
+  }
+}
+
 export async function createMaintenanceWindow(
   input: WindowWriteInput,
   ctx: AuditCtx = {},
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; tenantId?: number | null } = {},
 ): Promise<WindowRow> {
   assertWindowInput(input);
   await assertTargetsResolve(input);
+  if (opts.tenantId != null) await assertTenantTargets(input, opts.tenantId);
   if (!opts.force) await assertNoWindowOverlap(input);
 
   const window = await prisma.maintenanceWindow.create({
     data: {
+      ...(opts.tenantId != null ? { tenantId: opts.tenantId } : {}),
       name: input.name,
       description: input.description,
       kind: input.kind,

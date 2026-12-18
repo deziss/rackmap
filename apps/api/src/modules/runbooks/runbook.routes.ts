@@ -9,6 +9,7 @@ import {
 } from "@inv/shared";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { callerOf, runRequestLimit } from "./runbook.context.js";
 import {
   createRunbook,
@@ -36,12 +37,12 @@ export const runbookRoutes = new Hono()
 
   // GET /runbooks — with each one's last run status
   .get("/", requirePermission({ runbook: ["read"] }), async (c) => {
-    return c.json({ items: await listRunbooks() });
+    return c.json({ items: await listRunbooks(await activeTenantId(c)) });
   })
 
   // POST /runbooks
   .post("/", requirePermission({ runbook: ["create"] }), zValidator("json", RunbookCreateInput), async (c) => {
-    return c.json(await createRunbook(c.req.valid("json"), callerOf(c)), 201);
+    return c.json(await createRunbook(c.req.valid("json"), callerOf(c), await activeTenantId(c)), 201);
   })
 
   // GET /runbooks/:id

@@ -3,6 +3,7 @@ import type { AlertEventType, AlertSeverity } from "@inv/shared";
 import { hasScopeFilters, matchesFilters, parseFilters, resolveEventScope, type EventScope } from "./filters.js";
 import { getLicensedChannelIds, isLicensed, UNLICENSED_REASON } from "./license.js";
 import { kickDispatcher } from "./dispatcher.js";
+import { DEFAULT_TENANT_ID, isMspEnabled } from "../../lib/tenant.js";
 import { decideEventSuppression, eventIsSuppressible, suppressionReason } from "../webhooks/suppression.js";
 import { queueEventDeliveries } from "../webhooks/bus.js";
 import { kickWebhookDispatcher } from "../webhooks/dispatcher.js";
@@ -76,9 +77,44 @@ function stripNul(v: unknown): unknown {
   return v;
 }
 
+/**
+ * Tenant an alert event belongs to: its subject's tenant (server, else
+ * service, else heartbeat), else the default tenant (instance-wide events:
+ * webhook tests, env probes). Subjects predating tenancy live in the default
+ * tenant, so flag-off nothing changes. Runbook-run subjects inherit via the
+ * run's own stamp (set at creation from its runbook).
+ */
+export async function resolveEventTenant(e: {
+  serverId?: number | null;
+  serviceId?: number | null;
+  heartbeatId?: number | null;
+  runbookRunId?: number | null;
+}): Promise<number> {
+  if (e.serverId) {
+    const r = await prisma.server.findUnique({ where: { id: e.serverId }, select: { tenantId: true } });
+    if (r) return r.tenantId;
+  }
+  if (e.serviceId) {
+    const r = await prisma.service.findUnique({ where: { id: e.serviceId }, select: { tenantId: true } });
+    if (r) return r.tenantId;
+  }
+  if (e.heartbeatId) {
+    const r = await prisma.heartbeat.findUnique({ where: { id: e.heartbeatId }, select: { tenantId: true } });
+    if (r) return r.tenantId;
+  }
+  if (e.runbookRunId) {
+    const r = await prisma.runbookRun.findUnique({ where: { id: e.runbookRunId }, select: { runbook: { select: { tenantId: true } } } });
+    if (r) return r.runbook.tenantId;
+  }
+  return DEFAULT_TENANT_ID;
+}
+
 export async function emitAlert(e: AlertEventInput): Promise<{ eventId: number; queued: number }> {
+  const mspOn = await isMspEnabled();
+  const eventTenantId = mspOn ? await resolveEventTenant(e) : DEFAULT_TENANT_ID;
   const event = await prisma.alertEvent.create({
     data: {
+      tenantId: eventTenantId,
       type: e.type,
       severity: e.severity,
       action: e.action ?? "info",
@@ -97,7 +133,19 @@ export async function emitAlert(e: AlertEventInput): Promise<{ eventId: number; 
   let webhookQueued = 0;
   try {
     const channels = await prisma.alertChannel.findMany({
-      where: { enabled: true, events: { has: e.type } },
+      // T4-MSP: a tenant's alert reaches its OWN channels, plus env-managed
+      // instance-wide channels (which live in the default tenant). One
+      // client's host outage never rings another client's pager — the event
+      // title carries hostname/IP, so crossing is a leak, not a feature.
+      where: {
+        enabled: true,
+        events: { has: e.type },
+        ...(mspOn
+          ? eventTenantId === DEFAULT_TENANT_ID
+            ? { OR: [{ tenantId: DEFAULT_TENANT_ID }] }
+            : { OR: [{ tenantId: eventTenantId }, { tenantId: DEFAULT_TENANT_ID, managedBy: "env" }] }
+          : {}),
+      },
       select: { id: true, filters: true },
       orderBy: { id: "asc" },
     });

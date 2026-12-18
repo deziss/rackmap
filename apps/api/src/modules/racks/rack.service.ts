@@ -190,9 +190,10 @@ function toDto(row: RackRow, cap: Capacity) {
   };
 }
 
-export async function listRacks(query: RackListQuery) {
+export async function listRacks(query: RackListQuery, tenantId: number | null = null) {
   const { cursor, limit = 50, q, locationId } = query;
   const where = {
+    ...(tenantId !== null ? { tenantId } : {}),
     ...(q ? { OR: [{ name: { contains: q } }, { code: { contains: q } }] } : {}),
     ...(locationId ? { locationId } : {}),
     ...(cursor ? { id: { lt: cursor } } : {}),
@@ -214,13 +215,20 @@ export async function getRack(id: number) {
   return toDto(row, caps.get(row.id)!);
 }
 
-export async function createRack(input: RackCreateInput) {
+export async function createRack(input: RackCreateInput, tenantId: number | null = null) {
   const location = await prisma.location.findUnique({ where: { id: input.locationId } });
   if (!location) throw validationError(`Location ${input.locationId} does not exist`);
+  // A rack lives where its location lives: under tenancy the location must be
+  // in the active tenant, and the rack inherits the location's tenantId (so
+  // rack.tenantId === location.tenantId is an invariant, not a coincidence).
+  if (tenantId !== null && location.tenantId !== tenantId) {
+    throw validationError(`Location ${input.locationId} does not exist`);
+  }
   const dup = await prisma.rack.findFirst({ where: { locationId: input.locationId, name: input.name } });
   if (dup) throw conflict(`Rack "${input.name}" already exists in ${location.name}`);
   const row: RackRow = await prisma.rack.create({
     data: {
+      ...(tenantId !== null ? { tenantId } : {}),
       name: input.name,
       code: input.code ?? null,
       locationId: input.locationId,
