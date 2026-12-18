@@ -8,6 +8,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **T4-I18N: the UI speaks four languages, in the user's own words.** A
+  hand-rolled layer — no `i18next`, no `react-intl`, no new web runtime
+  dependency — because the whole requirement is "static strings, one fallback
+  language, plural counts", and that is ~120 lines of engine.
+  - **One engine on both sides** (`packages/shared/src/i18n.ts`):
+    `createTranslate(resources, { locale, fallback, debug })` resolves
+    `key_<plural>` then falls back to English and finally to the key itself,
+    interpolates `{vars}`, and `validateTranslations()` asserts every shipped
+    locale carries every English key with the same placeholder **set** (order
+    free — Hindi front-places `{total}`, which the first, sequence-based
+    comparison wrongly rejected).
+  - **`User.locale`** (migration `20261221000000_i18n_user_locale`), returned by
+    `GET /me` and set by `PATCH /me/locale`; `null` means "follow the browser".
+    The API validates against `SUPPORTED_LOCALES`, so a stale client cannot
+    persist a locale the UI cannot render.
+  - **Resolution order** is localStorage echo (instant on reload, no flash of
+    English) -> profile preference (follows the user across devices) ->
+    `navigator.language` with region folding (`de-AT` -> `de`) -> `en`. All of
+    it sits behind a `Browser` seam object, which is why locale resolution is
+    unit-tested under plain `node` with no jsdom anywhere in the tree.
+  - **`LangProvider` + `t()` + a switcher** in the sidebar footer and, newly,
+    a **Settings -> Profile tab**; switching writes the echo, patches the profile
+    and updates the `me` cache so the next mount agrees without a refetch.
+  - **`en`, `de`, `fr`, `hi` resources** (~490 keys each, parity-enforced).
+    Every English value is the pre-extraction JSX text character for character,
+    which is what makes the English UI still pixel-identical; the Playwright
+    project now pins `locale: "en-US"` so a CI box with a non-English ICU
+    default cannot flake the assertions.
+  - **Extraction, area by area** (one commit per area, so a bad string is
+    revertible without losing the rest): sidebar+footer, login/register,
+    dashboard, servers list, server-detail header and tabs, runbooks and run
+    detail, settings (all tabs), alert channels, public + admin status pages.
+  - **`Intl` formatting** (`fmtDateTime` / `fmtDate` / `fmtTime` / `fmtNumber` /
+    `fmtPercent` / `fmtBytes` / `fmtRelativeTime`). A date is a place where
+    `de` differs from `en` without anyone noticing for months, so the user-facing
+    `toLocaleString()` calls were replaced rather than left as a TODO.
+  - **`?debugi18n=1`** renders `[missing:<locale>:<key>]` for any unresolved key
+    — a translator can screenshot a page and report markers verbatim instead of
+    describing "there's English text here".
+  - See `docs/i18n.md` for the add-a-language recipe and the conventions
+    (key shape, `_one`/`_other`, placeholder parity, exactness rule).
+  - **Known limitations (deliberate, not silent):** the long tail is still
+    English — server-form dialog, import wizard, saved views, bulk action bar,
+    runbook editor and run dialog, server-detail deep tab bodies (metric charts,
+    log viewer), vault-form prose, licensing, status-history card, BMC and
+    object-storage sections, delivery log, quiet-hours dialog, users/audit/rack/
+    service pages, pagination and checkout. All four locales are bundled eagerly
+    into one chunk (each is ~20 kB; lazy per-locale loading is deferred until the
+    resource set grows), and only English ships a `one`/`other` plural split —
+    the engine exposes the hook for `de`/`fr`/`hi` plural rules but no non-English
+    locale uses it yet.
+  - **Tests:** 41 new API tests (engine semantics, plural resolution, placeholder
+    parity, `User.locale` round-trip and validation) and 37 web tests (fake-`Browser`
+    resolution matrix, `Intl` output per locale, resource parity, and a guard that
+    every literal `t("…")` in the source tree exists in `en.json` — it fails the
+    build on a typo, which is the failure mode a translation layer actually
+    suffers).
+
 - **T3-A: Publish to NetBox.** RackMap becomes the collection layer for a NetBox
   CMDB: it PUSHES what it already knows (locations, racks, servers, their IPs,
   tags and services) into NetBox and never reads edits back. Push-only is a
