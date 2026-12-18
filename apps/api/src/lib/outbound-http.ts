@@ -42,8 +42,13 @@ import { env } from "../env.js";
  * rule in this file, which is the opposite of what you would expect — a BMC is
  * private by nature — and that is exactly why it gets its own rule instead of a
  * relaxation of an existing one. See `getBmcPolicy` for the reasoning.
+ *
+ * `netbox` is the CMDB publish rule (T3-A). Same shape as `bmc` — allowlist-only,
+ * no blanket private switch — but a self-hosted NetBox normally lives on a
+ * private network, so the allowlist is expected to contain RFC1918 CIDRs.
+ * See `getNetBoxPolicy`.
  */
-export type OutboundRule = "slack" | "teams" | "discord" | "pagerduty" | "telegram" | "webhook" | "metrics" | "bmc";
+export type OutboundRule = "slack" | "teams" | "discord" | "pagerduty" | "telegram" | "webhook" | "metrics" | "bmc" | "netbox";
 
 export interface ResolvedAddress {
   address: string;
@@ -247,9 +252,42 @@ function getBmcPolicy(): OutboundPolicy {
   return bmcPolicy;
 }
 
+let netboxPolicy: OutboundPolicy | null = null;
+
+/**
+ * The NetBox publish policy (T3-A). Follows the BMC precedent exactly:
+ *
+ *  1. **Allowlist-only, empty by default.** A NetBox base URL must match an
+ *     entry in `NETBOX_ALLOWED_CIDRS` (hostname, `*.suffix`, IP or CIDR) or the
+ *     request is refused before a packet is sent. There is deliberately NO
+ *     allow-everything-private switch: a target's URL is editable by anyone with
+ *     `netbox.manage`, and each request carries a CMDB write token — a blanket
+ *     "private is fine" would turn that permission into an internal port scanner
+ *     with a stolen login attached. The difference from BMC is only in the
+ *     expected *contents*: self-hosted NetBoxes live on private networks, so
+ *     operators put their DC's RFC1918 CIDRs here.
+ *  2. **https by default.** The token rides in a header on every call. Plain
+ *     http needs `NETBOX_ALLOW_HTTP=true` AND the destination allowlisted —
+ *     both, for a lab box, never either alone.
+ *  3. **Unchanged relaxations: none.** link-local / metadata / reserved
+ *     addresses (169.254.169.254, fd00:ec2::254, …) are refused even when
+ *     allowlisted; redirects are never followed; DNS answers are all checked and
+ *     the socket pinned; responses are size-capped.
+ */
+function getNetBoxPolicy(): OutboundPolicy {
+  netboxPolicy ??= {
+    allowPrivate: false,
+    allowHttp: env.NETBOX_ALLOW_HTTP,
+    allowlist: env.NETBOX_ALLOWED_CIDRS.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean),
+    tlsVerify: !env.NETBOX_TLS_INSECURE,
+  };
+  return netboxPolicy;
+}
+
 export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolicy {
   if (policyOverride) return policyOverride;
   if (rule === "bmc") return getBmcPolicy();
+  if (rule === "netbox") return getNetBoxPolicy();
   if (rule === "metrics") {
     metricsPolicy ??= {
       allowPrivate: env.INFERENCE_OUTBOUND_ALLOW_PRIVATE,
@@ -273,6 +311,11 @@ export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolic
 /** Test-only: forget the memoised BMC policy so an env change takes effect. */
 export function resetBmcPolicyCacheForTests(): void {
   bmcPolicy = null;
+}
+
+/** Test-only: forget the memoised NetBox policy so an env change takes effect. */
+export function resetNetBoxPolicyCacheForTests(): void {
+  netboxPolicy = null;
 }
 
 /** Test-only: replace the process-wide policy (null restores the env policy). */
@@ -314,7 +357,14 @@ function addressAllowlisted(address: string, policy: OutboundPolicy): boolean {
 
 /** Which env-var family to name in a refusal, per rule. */
 function envPrefixFor(rule: OutboundRule): string {
-  return rule === "metrics" ? "INFERENCE" : rule === "bmc" ? "BMC" : "ALERT";
+  if (rule === "metrics") return "INFERENCE";
+  if (rule === "bmc") return "BMC";
+  // The var is NETBOX_ALLOWED_CIDRS, not NETBOX_OUTBOUND_ALLOWLIST; assertAddressAllowed
+  // appends "_OUTBOUND_ALLOW_PRIVATE", a switch NetBox deliberately does not have,
+  // so the netbox lane throws its own message in checkOutboundUrl before this is
+  // ever reached for a non-allowlisted address.
+  if (rule === "netbox") return "NETBOX";
+  return "ALERT";
 }
 
 function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {
@@ -416,6 +466,20 @@ export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: Out
       const covered = allowlisted || (net.isIP(host) && addressAllowlisted(host, policy));
       if (!covered) {
         throw new OutboundBlockedError("This BMC address is not on BMC_OUTBOUND_ALLOWLIST, so RackMap will not contact it");
+      }
+      break;
+    }
+    case "netbox": {
+      // The T3-A rule: allowlist-only whatever the address class (the BMC
+      // precedent), https unless the operator explicitly opened http for a lab
+      // box (policy.allowHttp = NETBOX_ALLOW_HTTP), and the token is attached
+      // ONLY after these checks pass. See getNetBoxPolicy.
+      const covered = allowlisted || (net.isIP(host) && addressAllowlisted(host, policy));
+      if (!covered) {
+        throw new OutboundBlockedError("This NetBox address is not on NETBOX_ALLOWED_CIDRS, so RackMap will not contact it");
+      }
+      if (!https && !policy.allowHttp) {
+        throw new OutboundBlockedError("NetBox URLs must use https; the API token would travel in plaintext. Set NETBOX_ALLOW_HTTP=true only for an isolated lab instance.");
       }
       break;
     }
@@ -536,10 +600,11 @@ function warnInsecureTlsOnce(): void {
   if (insecureWarned) return;
   insecureWarned = true;
   console.warn(
-    "[bmc] TLS certificate verification is DISABLED for Redfish connections. A " +
-      "machine between RackMap and a BMC could capture the BMC password and issue " +
-      "power actions. Set the credential's tlsMode back to \"secure\" (preferred) or " +
-      "unset BMC_TLS_INSECURE_DEFAULT.",
+    "[bmc/netbox] TLS certificate verification is DISABLED for Redfish and/or " +
+      "NetBox connections. A machine between RackMap and the target could " +
+      "capture the BMC password or the NetBox API token and impersonate the " +
+      "target. Set the credential's tlsMode back to \"secure\" (preferred) or " +
+      "unset BMC_TLS_INSECURE_DEFAULT / NETBOX_TLS_INSECURE.",
   );
 }
 
@@ -555,18 +620,19 @@ export function resetInsecureTlsWarningForTests(): void {
  * or OutboundNetworkError (wire). Redirects are never followed — a 3xx comes
  * back as a status for the caller to refuse.
  */
-async function sendRequest(rawUrl: string, method: "GET" | "POST", body: string | null, opts: OutboundRequestOptions): Promise<OutboundResponse> {
+async function sendRequest(rawUrl: string, method: "GET" | "POST" | "PATCH", body: string | null, opts: OutboundRequestOptions): Promise<OutboundResponse> {
   const policy = opts.policy ?? getOutboundPolicy(opts.rule);
   const { url, host, pinned } = await assertAllowedOutboundUrl(rawUrl, opts.rule, policy);
-  const timeoutMs = opts.timeoutMs ?? (opts.rule === "bmc" ? env.BMC_REDFISH_TIMEOUT_MS : env.ALERT_OUTBOUND_TIMEOUT_MS);
+  const timeoutMs = opts.timeoutMs ?? (opts.rule === "bmc" ? env.BMC_REDFISH_TIMEOUT_MS : opts.rule === "netbox" ? env.NETBOX_TIMEOUT_MS : env.ALERT_OUTBOUND_TIMEOUT_MS);
   const maxBytes = opts.maxResponseBytes ?? 4096;
   const isHttps = url.protocol === "https:";
   const transport = isHttps ? https : http;
 
   // TLS verification. Verified unless the policy explicitly turns it off, and
-  // only ever for the `bmc` rule: no other purpose can opt out even with an
-  // injected policy, so relaxing BMC TLS cannot leak into alert delivery.
-  const insecureAllowed = opts.rule === "bmc" && policy.tlsVerify === false;
+  // only ever for the `bmc` and `netbox` rules: no other purpose can opt out
+  // even with an injected policy, so relaxing their TLS cannot leak into alert
+  // delivery.
+  const insecureAllowed = (opts.rule === "bmc" || opts.rule === "netbox") && policy.tlsVerify === false;
   if (insecureAllowed) {
     // Loud, and once per process: this is a real downgrade, not a tuning knob.
     warnInsecureTlsOnce();
@@ -655,6 +721,14 @@ async function sendRequest(rawUrl: string, method: "GET" | "POST", body: string 
  */
 export async function postJson(rawUrl: string, body: string, opts: PostJsonOptions): Promise<OutboundResponse> {
   return sendRequest(rawUrl, "POST", body, opts);
+}
+
+/**
+ * PATCH a JSON body. NetBox's update semantics are PATCH-per-object (T3-A);
+ * same guard, same caps, same refusal of metadata addresses.
+ */
+export async function patchJson(rawUrl: string, body: string, opts: PostJsonOptions): Promise<OutboundResponse> {
+  return sendRequest(rawUrl, "PATCH", body, opts);
 }
 
 /**
