@@ -386,6 +386,9 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **Patch management** — a nightly fleet scan (apt, dnf, yum, zypper) of pending and security updates, reboot-required hosts, and running vs installed kernel, with "scan now" and admin-only apply (security-only or all; never reboots)
 - **Container / workload inventory** — a read-only SSH probe asks each host's own runtime (`docker ps`/`inspect`, `podman ps`, or `crictl` where present) what it is running: name, image, state, health, restarts, ports, mounts, and the compose project from labels. A Containers tab per server and a fleet view answer "what runs on this box" and "which box runs this image". Zero rows come with the probe's own reason ("docker not found", "permission denied — is the SSH user in the docker group?"), never a plausible-looking zero. It stores current state plus a bounded change log (added/removed/restarted) — no time series; periodic sweeps are opt-in (`CONTAINER_SCAN_ENABLED`, default off). Kubernetes orchestration is explicitly out of scope; a K8s node is inventoried as its CRI runtime reports it.
 - **Drift detection** — nightly snapshots of accounts, privileged group members, sudoers rules, crontabs, listening ports, enabled units, and authorized SSH keys, compared with an accepted baseline; a new root key, sudoers rule, uid-0 account or privileged member is flagged critical
+- **Compliance policies (desired state)** — where drift answers *"what changed on this host?"*, compliance answers *"what must be true on every applicable host, and who is violating it right now?"*. A policy asserts exactly one thing from a **closed** set — `sshd PermitRootLogin`/`PasswordAuthentication`/`PermitEmptyPasswords`/`X11Forwarding` = a specific value, NTP synchronised, or the host timezone equals an IANA zone — applied to every server, or those matching a tag, environment or location. You choose what must hold; you can never type a command, because each kind maps to a fixed read-only probe (`sshd -T`, falling back to `/etc/ssh/sshd_config`; `timedatectl`, `chronyc`, `ntpq`, `readlink /etc/localtime`). One SSH exec per host evaluates every applicable policy, one verdict is stored per (policy, host), and a transition into `fail` opens exactly one violation that only a genuinely passing scan closes.
+- **The part that makes the score trustworthy** — a verdict is `pass`, `fail`, `unsupported` or `unknown`, and the fleet score is `pass / (pass + fail)`: a host the probe cannot read (`no sshd -T` and no readable `sshd_config`, no time daemon, a value the engine refuses to interpret) is **never** counted as passing, and a host that did not answer is not counted as failing either. Both instead lower **coverage**, which is shown next to the score everywhere — 92 % at 40 % coverage is not a result, and the UI refuses to present it as one. A score with nothing judgeable is `—`, never 0 % or 100 %
+- **Evidence pack** — `GET /api/v1/compliance/evidence.csv` exports every stored verdict with its policy, host, the exact fixed command, whether the raw capture was truncated, and the engine's one-line reading of it. `unsupported` and `unknown` are their own rows, never blank-or-pass rows. The export is audited like any other data export, so "who handed which version of the report to the auditor, when" is in the log
 - **Time-boxed access** — temporary OS accounts and SSH keys that RackMap locks, deletes, or removes at expiry, with the expiry also enforced on the host (`chage`, and `expiry-time` on OpenSSH 8.2+)
 - **Automated system updates** — check, enable, disable, or remove `unattended-upgrades` per server
 
@@ -698,6 +701,8 @@ Alert channels (Slack, Teams, Discord, PagerDuty, Telegram, email, webhooks) are
 | `CONTAINER_SCAN_CONCURRENCY` | `5` | Hosts probed at a time (1–50) |
 | `DRIFT_SCAN_CRON` | `30 3 * * *` | Nightly configuration snapshot for drift detection |
 | `DRIFT_SNAPSHOT_KEEP` | `30` | Snapshots kept per server (minimum 2) |
+| `COMPLIANCE_SCAN_ENABLED` | `false` | Optional scheduled compliance fleet sweep. Off by default: each sweep is a fresh read-only SSH exec per host, and a compliance score only pays for it when someone reads it. Manual "Scan now" always works |
+| `COMPLIANCE_SCAN_CRON` | `0 4 * * *` | 5-field cron for that sweep, under the `compliance:scan` job lock |
 | `ACCESS_EXPIRY_SWEEP_INTERVAL_MS` | `60000` | How often expired access grants are revoked on their hosts |
 | `PROMETHEUS_SD_DEFAULT_PORT` | `9100` | Scrape port advertised by `/api/v1/prometheus/sd` (node_exporter) |
 
@@ -895,6 +900,9 @@ by the API; the UI hides what you cannot do.
 | Reports: create/edit/delete recipients & schedules | ✓ | — | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |
 | Drift: accept a new baseline | ✓ | — | — |
+| Compliance (`compliance.read` / `compliance.scan`): policies, verdicts, score, evidence CSV, scan now | ✓ | ✓ | — |
+| Compliance (`compliance.manage`): create, edit, enable or disable a policy | ✓ | — | — |
+| Compliance (`compliance.delete`): delete a policy (closes its open violations) | ✓ | — | — |
 | Access grants: create; extend or revoke your own | ✓ | ✓ ¹ | — |
 | Access grants: extend or revoke anyone's | ✓ | — | — |
 | Heartbeats: view | ✓ | ✓ | ✓ |
@@ -1109,6 +1117,20 @@ GET    /api/v1/drift/events | /api/v1/drift/summary
 POST   /api/v1/drift/events/:id/acknowledge
 GET    /api/v1/servers/:id/drift
 POST   /api/v1/servers/:id/drift/{scan,baseline}
+
+# Compliance policies (compliance:read to read; :scan to probe; :manage writes policy; :delete is admin)
+GET    /api/v1/compliance/policies
+POST   /api/v1/compliance/policies                   Closed check kinds only; shell is not expressible (audited)
+PUT    /api/v1/compliance/policies/:id               Disabling closes that policy's open violations (audited)
+DELETE /api/v1/compliance/policies/:id               Soft delete; stored evidence survives (audited)
+GET    /api/v1/compliance/results                    Latest verdict per (policy, host), with evidence
+GET    /api/v1/compliance/violations                 ?open=true|false
+GET    /api/v1/compliance/score                      pass/(pass+fail) + coverage, per policy and per host
+POST   /api/v1/compliance/scan/:serverId             Read-only probe now (audited)
+POST   /api/v1/compliance/scan                       Fleet sweep, optionally {serverIds} (audited)
+GET    /api/v1/compliance/evidence.csv               The evidence pack: unsupported/unknown are their own rows (audited)
+GET    /api/v1/servers/:id/compliance                One host's verdicts, violations and score
+POST   /api/v1/servers/:id/compliance/scan           Same probe from the server page (audited)
 
 # Access grants (editor+, Pro; root or privileged targets need admin)
 GET    /api/v1/access-grants[/:id]
@@ -1619,6 +1641,7 @@ functional without it — the Free Community Edition is the default when no lice
 | **GPU fleet mode** (`/api/v1/gpu/*`) | — | ✓ | ✓ | ✓ |
 | **Forecasts** (`/api/v1/forecasts/*`) | — | ✓ | ✓ | ✓ |
 | **Scheduled reports** (`/api/v1/reports/*`) | — | ✓ | ✓ | ✓ |
+| **Compliance policies + evidence pack** (`/api/v1/compliance/*`) | — | ✓ | ✓ | ✓ |
 
 ¹ Free allows one channel of type Slack, Discord, Telegram, email, or webhook, without filters or custom templates,
 plus the legacy `NOTIFY_*` channels and per-user email preferences. Pro adds unlimited channels, Microsoft Teams,

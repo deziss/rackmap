@@ -33,6 +33,7 @@ import {
   Container,
   Cpu,
   GitCompareArrows,
+  Scale,
   TimerReset,
   Wrench,
   PhoneCall,
@@ -76,6 +77,7 @@ type NavPath =
   | "/patches"
   | "/containers"
   | "/drift"
+  | "/compliance"
   | "/access-grants"
   | "/gpu"
   | "/maintenance"
@@ -132,6 +134,7 @@ const navSections: NavSection[] = [
       { to: "/patches", label: "Patches", icon: PackageCheck, roles: ["admin", "editor"] },
       { to: "/containers", label: "Containers", icon: Container, permission: "container.read" },
       { to: "/drift", label: "Drift", icon: GitCompareArrows, roles: ["admin", "editor"] },
+      { to: "/compliance", label: "Compliance", icon: Scale, permission: "compliance.read" },
       { to: "/gpu", label: "GPU Fleet", icon: Cpu },
       // Permission-gated rather than role-gated, so this entry and the page's own
       // forecast:read check can never disagree (see NavItem.permission).

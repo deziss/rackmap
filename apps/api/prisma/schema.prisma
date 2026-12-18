@@ -62,6 +62,9 @@ model User {
   webhookSourcesCreated  WebhookSource[]      @relation("WebhookSourceCreator")
   // ── T2-5 scheduled reports ──
   reportsCreated         ReportDefinition[]   @relation("ReportDefinitionCreator")
+  // ── T2-4 compliance ──
+  compliancePoliciesCreated CompliancePolicy[] @relation("CompliancePolicyCreator")
+  compliancePoliciesUpdated CompliancePolicy[] @relation("CompliancePolicyUpdater")
 
   @@map("user")
 }
@@ -335,6 +338,9 @@ model Server {
   diskMetricSamples DiskMetricSample[]
   loadMetricSamples LoadMetricSample[]
   forecasts         ServerForecast[]
+  // ── T2-4 compliance ──
+  complianceResults    ComplianceCheckResult[]
+  complianceViolations ComplianceViolation[]
   // ── T1-2 SSH CA / session governance ──
   sshCertificates    SshUserCertificate[] @relation("SshCertServer")
   sshSessions        SshSessionRecord[]   @relation("SshSessionServer")
@@ -2374,4 +2380,119 @@ model ReportArtifact {
   @@index([runId])
   @@index([createdAt])
   @@map("report_artifact")
+}
+
+// ─── Compliance policies / desired state (T2-4) ─────────────────────────────
+
+/// One desired-state check plus the slice of the fleet it applies to. Unlike a
+/// drift snapshot ("what changed on this host"), a policy asserts "what must be
+/// true" — PermitRootLogin no, NTP synchronized, timezone Asia/Kolkata — and is
+/// evaluated fleet-wide by the compliance check engine. The CLOSED set of check
+/// kinds lives in packages/shared/src/schemas/compliance.ts; arbitrary shell is
+/// never stored here.
+///
+/// Soft-deleted (deletedAt) rather than removed: a compliance verdict is audit
+/// evidence, and deleting the policy that produced last quarter's evidence must
+/// not erase the evidence. Disablement (enabled=false) is the ordinary "stop
+/// checking this" control.
+model CompliancePolicy {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  description String?
+  /// Closed check set: "sshd_option" | "ntp_synchronized" | "timezone"
+  checkKind   String
+  /// Per-kind configuration, validated with a per-kind discriminated zod schema
+  /// at the API boundary BEFORE it ever reaches the engine:
+  ///   sshd_option     -> {option, expected}
+  ///   timezone        -> {timezone}
+  ///   ntp_synchronized-> {}
+  checkArgs   Json     @default("{}")
+  /// Applicability: "all" | "tag" | "environment" | "location" — how scopeValues reads.
+  scope       String   @default("all")
+  /// Names matching `scope`: tag names, environment values, or location names.
+  /// Empty array with scope!="all" applies to nothing (never "everything").
+  scopeValues Json     @default("[]")
+  /// "info" | "warning" | "critical" — severity when this policy FAILS.
+  severity    String   @default("warning")
+  enabled     Boolean  @default(true)
+
+  results    ComplianceCheckResult[]
+  violations ComplianceViolation[]
+
+  createdById String?
+  createdBy   User?   @relation("CompliancePolicyCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  updatedById String?
+  updatedBy   User?   @relation("CompliancePolicyUpdater", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
+  @@index([enabled, deletedAt])
+  @@index([checkKind])
+  @@map("compliance_policy")
+}
+
+/// Latest verdict of one policy on one server — the ServerPatchStatus shape
+/// applied to compliance: exactly ONE row per (policy, server), replaced by
+/// each scan. Not a time series; fail-history is ComplianceViolation.
+///
+/// `status` semantics (the point of the whole feature — see check-engine.ts):
+///   pass         the host answered and the answer matches the expectation
+///   fail         the host answered and the answer contradicts it
+///   unsupported  the host answered but this check cannot be evaluated on it
+///                (no sshd -T and no readable sshd_config, missing tool, a
+///                value the engine refuses to interpret). NEVER counted as
+///                pass anywhere.
+///   unknown      the host did not answer at all (SSH failure / incomplete
+///                probe output) — absence of information, not a verdict.
+model ComplianceCheckResult {
+  id        BigInt           @id @default(autoincrement())
+  policyId  Int
+  policy    CompliancePolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  serverId  Int
+  server    Server           @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// "pass" | "fail" | "unsupported" | "unknown"
+  status    String
+  /// {command, rawTruncated, interpretation, reason?} — the evidence pack line
+  /// for this verdict: the read-only command that produced it, whether the raw
+  /// capture was truncated, and the engine's one-line reading of it.
+  evidence  Json             @default("{}")
+  checkedAt DateTime         @default(now())
+
+  @@unique([policyId, serverId])
+  @@index([serverId, checkedAt])
+  @@index([policyId, status])
+  @@map("compliance_check_result")
+}
+
+/// Transitions INTO a failing verdict and their resolution — the audit trail
+/// an auditor asks for ("when was root login permitted, and until when?").
+/// One open row per (policy, server) at most: opening needs a transition from
+/// a non-failing state, resolution stamps resolvedAt when the host passes (or
+/// the policy is disabled/deleted / stops applying).
+model ComplianceViolation {
+  id         BigInt           @id @default(autoincrement())
+  policyId   Int
+  policy     CompliancePolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  serverId   Int
+  server     Server           @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// Status the last stored result had when this violation opened, or "new"
+  /// (the host had no verdict for this policy before — a newly discovered
+  /// non-compliance, which is exactly what an audit wants to see).
+  fromStatus String
+  /// Fail-time evidence copy, so the violation survives the result row being
+  /// replaced by a later scan.
+  evidence   Json             @default("{}")
+  detectedAt DateTime         @default(now())
+  resolvedAt DateTime?
+  /// What closed it: "pass" | "disabled" | "deleted" | "scope". An open
+  /// violation is NEVER closed by `unsupported`/`unknown` — the host not
+  /// answering, or the check being unevaluable, is absence of evidence of the
+  /// fix, not evidence of the fix.
+  resolvedBy String?
+
+  @@index([policyId, resolvedAt])
+  @@index([serverId, resolvedAt])
+  @@index([detectedAt])
+  @@map("compliance_violation")
 }

@@ -92,6 +92,25 @@ export const statement = {
    * paid for.
    */
   forecast: ["read", "manage"],
+  /**
+   * T2-4 compliance policies (desired state). One family, four actions:
+   *  - `read` sees policies, stored verdicts, evidence and the fleet score.
+   *    Policies reveal your hardening baseline, so this is not public — but it
+   *    is the same class of secret as drift, which editor already reads.
+   *  - `manage` creates/edits/disables policies and runs scans. Editing a
+   *    policy is how you make an audit pass without fixing anything, so it is
+   *    deliberately separated from read (an editor can run scans and see
+   *    results; only an admin rewrites the law).
+   *  - `scan` is split from manage so an on-call editor can hit "scan now"
+   *    without being able to weaken a policy; the scan itself is read-only on
+   *    the host (the fixed compliance probe).
+   *  - `delete` (soft-delete of a policy) stays admin: deleting a policy also
+   *    closes its violation history's bookkeeping, and evidence retention is a
+   *    governance decision.
+   * NOT licence-gated — Tier-1 precedent (gpu.routes.ts header): gate on scale
+   * and governance, not on feature depth.
+   */
+  compliance: ["read", "manage", "delete", "scan"],
   // ── T1-2 SSH certificate authority and session governance ──────────────────
   /**
    * The OpenSSH user CA. `read` exposes the CA *public* key (it is public by
@@ -190,6 +209,9 @@ export const editor = ac.newRole({
   heartbeat: ["read", "create", "update"],
   runbook: ["read", "execute"],
   drift: ["read", "acknowledge"],
+  // Editors run scans and read verdicts; they cannot edit or delete the
+  // policies themselves (that is how a baseline gets quietly weakened).
+  compliance: ["read", "scan"],
   accessGrant: ["read", "create"],
   gpu: ["read", "manage"],
   // Editors run the (read-only) container probe against hosts.
@@ -258,6 +280,7 @@ export const admin = ac.newRole({
   // choose which runbook an anonymous caller can schedule.
   webhook: ["read", "manage", "delete", "rotateToken"],
   drift: ["read", "acknowledge"],
+  compliance: ["read", "manage", "delete", "scan"],
   accessGrant: ["read", "create", "revoke"],
   gpu: ["read", "manage", "delete"],
   forecast: ["read", "manage"],

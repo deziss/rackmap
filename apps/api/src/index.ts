@@ -24,6 +24,7 @@ import { startMaintenanceSweeper, stopMaintenanceSweeper } from "./services/main
 import { startRecordingRetention, stopRecordingRetention } from "./services/ssh-session.service.js";
 import { startForecastScheduler, stopForecastScheduler } from "./services/forecast/forecast-scheduler.js";
 import { startReportScheduler, stopReportScheduler } from "./services/reports/scheduler.js";
+import { startComplianceScheduler, stopComplianceScheduler } from "./services/compliance/scheduler.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
 import type { Server } from "node:http";
@@ -79,6 +80,10 @@ async function main() {
     // T2-5 scheduled reports: per-definition croner jobs reconciled from the DB,
     // plus a daily artifact-retention pass. REPORT_ENABLED=false disables it.
     startReportScheduler();
+    // T2-4 compliance sweep. OFF unless COMPLIANCE_SCAN_ENABLED=true: a scheduled
+    // fleet SSH sweep is a standing cost, and the score only pays it back if
+    // someone reads it. Own job lock, same lease discipline as drift.
+    startComplianceScheduler();
   });
 
   injectWebSocket(server as unknown as Server);
@@ -107,6 +112,7 @@ async function main() {
     stopRecordingRetention();
     stopForecastScheduler();
     stopReportScheduler();
+    stopComplianceScheduler();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
     (server as unknown as Server).close();
     await prisma.$disconnect().catch(() => {});

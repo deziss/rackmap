@@ -109,6 +109,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     It needs its own single-host feature first. No "run arbitrary command on N
     hosts" endpoint either — that is what runbooks with their approval flow are
     for.
+- **Compliance policies: desired state, fleet score, evidence pack (T2-4).** Drift answers "what changed on this host since its
+  baseline". Compliance answers the question an auditor actually asks — "what must be true on every applicable host, and who is
+  violating it right now" — and hands you a CSV you can invoice for.
+  - **Closed check set, so remote execution stays safe.** A policy asserts exactly one thing: `sshd PermitRootLogin`,
+    `PasswordAuthentication`, `PermitEmptyPasswords` or `X11Forwarding` equal to a specific permitted value; NTP synchronised; or the
+    host timezone equal to an IANA zone. Writing shell in a policy is not expressible — each kind maps to a fixed, hardcoded,
+    **read-only** probe (`sshd -T` with a fallback to reading `/etc/ssh/sshd_config`; `timedatectl show`, `chronyc tracking`,
+    `ntpq -pn`, `readlink -f /etc/localtime`, `cat /etc/timezone`). Policy arguments are validated by a per-kind discriminated
+    zod schema at the API boundary and never interpolated into a command. Like the drift collector, the probe emits one
+    base64 payload per category with a closing `END` header, so file content cannot forge a header and a cut transcript can
+    never be read as compliance.
+  - **Applicability**: every server, or those matching a tag / environment / location (case-exact names). Scope is resolved
+    against **live inventory at query time**, not materialised — a host retagged out of scope yesterday drops out of the score
+    instead of propping it up with a stale pass. `scope = "all"` ignores `scopeValues`; a non-`all` scope with an empty value
+    list applies to **nothing**, so a policy can never fail open by being half-configured.
+  - **`unsupported` is never a pass — the load-bearing rule.** A verdict is `pass`, `fail`, `unsupported` or `unknown`.
+    `unsupported` means the host answered but this check cannot be evaluated on it (no `sshd -T` and no readable `sshd_config`,
+    the option absent from a file that only records what someone explicitly set, a missing time daemon, a value refused by the
+    option's grammar); `unknown` means the host produced no complete transcript. The fleet and per-host score is
+    `pass / (pass + fail)` with **both excluded from the fraction** — counting them as pass is the classic compliance lie, counting
+    them as fail punishes hosts the probe cannot read — and every score ships next to `coverage = (pass + fail) / applicable`,
+    because "92 % at 40 % coverage" must not be reported as a win. A score with nothing judgeable is `null`: the UI prints
+    `—`, never 0 % and never 100 %.
+  - **Violation bookkeeping.** A transition into `fail` opens exactly one `ComplianceViolation` (carrying the `fromStatus` it
+    transitioned from, or `new`); an already-recorded fail never duplicates it, exactly like drift's dedup rule. Only an actual
+    `pass` closes one — `unsupported` and `unknown` never do, because the host not answering is the absence of evidence of the
+    fix, not evidence of the fix. Disabling or deleting a policy closes its open violations with the reason recorded
+    (`disabled` / `deleted`); results and violation history are **never** erased, since evidence outlives the rule.
+  - **Evidence pack**: `GET /api/v1/compliance/evidence.csv` — policy, host, verdict, the exact fixed command, whether the
+    capture was truncated, and the engine's one-line reading of it. `unsupported` and `unknown` are their own rows in the file
+    and their own badges in the UI (grey and outlined — never green). The export is audited like any data export.
+  - **Scans**: one read-only SSH exec per host evaluates *every* applicable policy; per-host and fleet "Scan now" plus an
+    **opt-in** nightly sweep (`COMPLIANCE_SCAN_ENABLED`, default **off** — a standing fleet SSH sweep is a cost, and a score
+    nobody reads does not pay for it) guarded by the `compliance:scan` job lock so replicas never sweep twice for one tick.
+    A fleet sweep skips hosts no policy applies to (no SSH at all) and one unreachable host never stops the sweep.
+  - **`compliance` permission family** (`read` / `manage` / `delete` / `scan`): viewer gets none, editor reads and scans but
+    **cannot edit or delete a policy** — rewriting the law is how a baseline gets quietly weakened, so that stays admin-only.
+    Every mutation, every scan and the CSV export write an audit row. **Not licence-gated**, following the Tier-1 precedent in
+    `gpu.routes.ts` / `drift.routes.ts`: §6 gates scale and governance, not monitoring depth, and compliance reads the same
+    hosts the install can already SSH into.
+  - **Web UI**: sidebar → Compliance (per-policy score and coverage, results with per-host evidence, open violations, policy
+    editor), plus the same verdicts and a per-host scan on the server page.
+  - Tables `compliance_policy` / `compliance_check_result` / `compliance_violation`, migration
+    `20261218120000_t2b_compliance_policies`. 86 tests.
+
 - **DCIM-lite: rack U-positions and elevation view (T2-12).** Answers "where is it mounted" and nothing more —
   power, weight, cabling and IPAM stay out on purpose (roadmap §7: no NetBox competition).
   - **`Rack` model** under `Location`: name (unique per location), optional short code, height in U (default 42,
