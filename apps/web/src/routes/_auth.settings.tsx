@@ -26,13 +26,15 @@ import { StatusHistoryCard } from "@/components/status-history-card";
 import { Database } from "lucide-react";
 import { BillingHistoryCard } from "@/components/billing-history-card";
 import { AlertChannelsSection } from "@/components/alerts/alert-channels-section";
+import { BmcCredentialsSection } from "@/components/bmc/bmc-credentials-section";
+import { ServerCog } from "lucide-react";
 import { BellRing } from "lucide-react";
 
 export const Route = createFileRoute("/_auth/settings")({
   component: SettingsPage,
 });
 
-type SettingsTab = "subscription" | "notifications" | "vault" | "alerts" | "maintenance";
+type SettingsTab = "subscription" | "notifications" | "vault" | "bmc" | "alerts" | "maintenance";
 
 function SettingsPage() {
   const { data: session } = authClient.useSession();
@@ -88,6 +90,22 @@ function SettingsPage() {
               Vault Security
             </button>
           )}
+          {/* T2-2: the BMC credential book. Grouped next to Vault Security because
+              it is the same class of thing — a store of secrets an attacker can use
+              off-host — and it is admin-only server-side (bmc:manage) too. */}
+          {isAdmin && (
+            <button
+              onClick={() => setActiveTab("bmc")}
+              className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${
+                activeTab === "bmc"
+                  ? "bg-background text-foreground shadow-sm font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <ServerCog className="h-3.5 w-3.5 text-orange-400" />
+              BMC Credentials
+            </button>
+          )}
           {isAdmin && (
             <button
               onClick={() => setActiveTab("alerts")}
@@ -133,6 +151,12 @@ function SettingsPage() {
       {activeTab === "vault" && isAdmin && (
         <div className="animate-fade-in">
           <VaultConfigurationSection />
+        </div>
+      )}
+
+      {activeTab === "bmc" && isAdmin && (
+        <div className="animate-fade-in">
+          <BmcCredentialsSection />
         </div>
       )}
 

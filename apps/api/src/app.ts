@@ -64,6 +64,7 @@ import { reportRoutes } from "./modules/reports/report.routes.js";
 import { bulkRoutes } from "./modules/bulk/bulk.routes.js";
 import { complianceRoutes } from "./modules/compliance/compliance.routes.js";
 import { serverComplianceRoutes } from "./modules/compliance/server-compliance.routes.js";
+import { serverBmcRoutes, bmcCredentialRoutes } from "./modules/bmc/bmc.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -190,6 +191,11 @@ export function createApp() {
   app.route("/api/v1/servers", serverContainerRoutes);
   app.route("/api/v1/servers", serverDriftRoutes);
   app.route("/api/v1/servers", serverComplianceRoutes);
+  // T2-2 out-of-band management (IPMI / Redfish): probes and power on the server
+  // resource, credential book on its own path. Per-route guards; power actions
+  // additionally require a consumed approval (lib/bmc-approval.ts).
+  app.route("/api/v1/servers", serverBmcRoutes);
+  app.route("/api/v1/bmc-credentials", bmcCredentialRoutes);
 
   // Same for services
   app.route("/api/v1/services", serviceImportRoutes);

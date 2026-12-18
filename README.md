@@ -367,6 +367,7 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **Forensic logs & storage footprint** — query `journalctl`, syslog, `auth.log`, and kernel `dmesg` with live `/var/log` size and journal disk usage badges, evidence search, auto-refresh (5s / 10s / 30s / 60s / manual), and `.log` export
 - **ATOP historical replay** — browse historical activity dates and interval snapshots, and extract top CPU / memory / disk processes per interval
 - **Forecasts — disk-full prediction from history you already store** — a per-mount days-until-full projection (least-squares slope over the retained samples, MAD-based outlier rejection, and a confidence band) plus a 14-day per-core load baseline with abnormal-load flags. No ML and no new dependencies: slope, MAD, and honest uncertainty. Outcomes `insufficient_data`, `flat`, `not_filling` and `uncertain` are shown as themselves, never as "no risk"; a projection built on 7 days of samples says so instead of looking like a 90-day forecast. Risky projections flow into the normal alert pipeline as `forecast_risk` (fires once, deduped, suppressed by a maintenance window, auto-resolved)
+- **Out-of-band management (IPMI / Redfish)** — the one thing SSH cannot do: reach a machine whose operating system is down. A per-server BMC address plus an encrypted BMC login gives you chassis power state, power-supply and thermal sanity, and the System Event Log (the chassis-side journal: power losses, PSU and fan faults, threshold trips) — plus `power on` / `off` / `cycle` / `reset`, where the three destructive actions need a second admin's single-use approval before a packet is sent. IPMI (`lanplus`, UDP 623) runs through `ipmitool` with an argv array and no shell; Redfish is HTTPS with no new dependency. Nothing is reachable until you list the networks in `BMC_OUTBOUND_ALLOWLIST` (empty by default), an unresponsive BMC is reported as *"no answer"*, never as *"powered off"*, and there is no way to read a stored BMC password back out
 - **SSL certificate monitoring** — auto-discovered and manual domains, wildcard support, expiry badges, and a daily scan that alerts 30, 14, 7, and 1 days before expiry
 - **Scheduled reports** — asset-inventory, patch-compliance, SSL-expiry and access-review reports rendered to PDF/CSV on a cron (wall-clock in each report's own timezone) and emailed through your SMTP relay, reusing the exact queries the UI screens run. The access review answers the recurring audit question — who still has SSH access, who approved it, when does it expire — and deliberately carries no host account names, IPs, or credential material. Every run, send and download is audited; artifacts live outside the checkout with a retention window
 - **Prometheus** — a fleet exporter at `/api/v1/metrics`, `http_sd_configs` service discovery at `/api/v1/prometheus/sd`, and a ready-made scrape config and Grafana dashboard
@@ -706,6 +707,22 @@ Alert channels (Slack, Teams, Discord, PagerDuty, Telegram, email, webhooks) are
 | `ACCESS_EXPIRY_SWEEP_INTERVAL_MS` | `60000` | How often expired access grants are revoked on their hosts |
 | `PROMETHEUS_SD_DEFAULT_PORT` | `9100` | Scrape port advertised by `/api/v1/prometheus/sd` (node_exporter) |
 
+### Out-of-band management (BMC)
+
+RackMap contacts **no** BMC until you list one. Full notes, including the IPMI
+install suggestion and the self-signed-certificate fix order, are in
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md#out-of-band-management--ipmi--redfish-bmc).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `BMC_OUTBOUND_ALLOWLIST` | *(empty)* | The only addresses RackMap may reach out to: hostnames, `*.suffix`, IPs, CIDRs. Empty means the feature contacts nothing. No `..._ALLOW_PRIVATE` sibling exists on purpose |
+| `BMC_TLS_INSECURE_DEFAULT` | `false` | Fleet-wide switch to skip Redfish certificate verification. Prefer a real certificate; this and the per-credential opt-in are both audited |
+| `BMC_IPMITOOL_PATH` | `ipmitool` | Not installed in the image. If absent, IPMI returns a clean "not installed" result rather than failing oddly |
+| `BMC_IPMITOOL_TIMEOUT_MS` | `20000` | Wall-clock cap on one `ipmitool` call. BMCs hang; a probe must not |
+| `BMC_REDFISH_TIMEOUT_MS` | `8000` | Per-request Redfish budget |
+| `BMC_REDFISH_MAX_RESPONSE_BYTES` | `524288` | Largest Redfish response read |
+| `BMC_SEL_MAX_ENTRIES` | `300` | Most SEL entries requested from a BMC (the UI asks for at most 200) |
+
 ### Optional — SSH
 
 | Variable | Default | Description |
@@ -898,6 +915,9 @@ by the API; the UI hides what you cannot do.
 | Reports (`report.read`): list, view run history, download artifacts | ✓ | ✓ | ✓ |
 | Reports: generate now (`report.run`) | ✓ | ✓ | — |
 | Reports: create/edit/delete recipients & schedules | ✓ | — | — |
+| Out-of-band (`bmc.read`): chassis status, sensors, SEL | ✓ | ✓ | ✓ |
+| Out-of-band (`bmc.control`): power on, and off/cycle/reset **with another admin's approval** | ✓ | ✓ | — |
+| Out-of-band (`bmc.manage`): attach/detach BMC, credential book | ✓ | — | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |
 | Drift: accept a new baseline | ✓ | — | — |
 | Compliance (`compliance.read` / `compliance.scan`): policies, verdicts, score, evidence CSV, scan now | ✓ | ✓ | — |
@@ -1155,6 +1175,15 @@ GET    /api/v1/reports/runs[?definitionId=]  Run history: status, rows, delivery
 POST   /api/v1/reports/:id/run             Generate now (never reconfigures recipients)
 POST   /api/v1/reports/run                 Ad hoc run from a kind (cannot carry recipients)
 GET    /api/v1/reports/runs/:runId/artifacts/:artifactId   Download (audited per fetch)
+# Out-of-band management / BMC (bmc:read to read, bmc:manage to wire, bmc:control to power)
+GET    /api/v1/servers/:id/bmc             Stored wiring only: no network, no decryption; per-action approval types
+PATCH  /api/v1/servers/:id/bmc             Attach/detach address + credential (admin; audits old -> new)
+GET    /api/v1/servers/:id/bmc/status      Power state, PSU state, sensor sanity (30/min/user; a failure is a 200 with reachable:false)
+GET    /api/v1/servers/:id/bmc/sel         System Event Log, up to 200 entries
+POST   /api/v1/servers/:id/bmc/power       on | off | cycle | reset — off/cycle/reset also need another admin's single-use approval
+GET    /api/v1/bmc-credentials             List; `hasPassword`, never the secret
+POST   /api/v1/bmc-credentials             Create (admin)   |  PATCH|DELETE /api/v1/bmc-credentials/:id
+# There is deliberately no reveal endpoint for a BMC password.
 
 # GPU / AI-inference fleet (gpu:read / gpu:manage / gpu:delete)
 GET    /api/v1/gpu/report                Inventory x history x price table, incl. right-sizing
@@ -1642,6 +1671,7 @@ functional without it — the Free Community Edition is the default when no lice
 | **Forecasts** (`/api/v1/forecasts/*`) | — | ✓ | ✓ | ✓ |
 | **Scheduled reports** (`/api/v1/reports/*`) | — | ✓ | ✓ | ✓ |
 | **Compliance policies + evidence pack** (`/api/v1/compliance/*`) | — | ✓ | ✓ | ✓ |
+| **Out-of-band management** (`/api/v1/servers/:id/bmc*`, `/api/v1/bmc-credentials`) | — | ✓ | ✓ | ✓ |
 
 ¹ Free allows one channel of type Slack, Discord, Telegram, email, or webhook, without filters or custom templates,
 plus the legacy `NOTIFY_*` channels and per-user email preferences. Pro adds unlimited channels, Microsoft Teams,

@@ -30,6 +30,10 @@ export const ServerCreateInput = z.object({
   rackUnitStart: z.number().int().min(1).nullable().optional(),
   rackSize: z.number().int().min(1).max(60).optional(),
   rackFace: z.enum(RACK_FACES).optional(),
+  // NOTE: BMC wiring (bmcAddress / bmcCredentialId) is deliberately NOT
+  // settable here. `server.update` must not be a side door into out-of-band
+  // control of a machine — that is `bmc.manage` and lives on
+  // PATCH /api/v1/servers/:id/bmc, where it is audited as a BMC change.
   tagIds: z.array(z.number().int().positive()).max(50).optional(),
   osType: z.string().trim().max(50).nullable().optional(),
   disk: z.string().trim().max(255).nullable().optional(),
@@ -89,6 +93,11 @@ export const ServerDto = z.object({
   rackUnitStart: z.number().int().nullable(),
   rackSize: z.number().int(),
   rackFace: z.enum(RACK_FACES),
+  // T2-2. Present so the server detail page can decide whether to render the
+  // out-of-band card at all. `bmcCredential` carries name+provider only — the
+  // credential's username and password are never in a server payload.
+  bmcAddress: z.string().nullable(),
+  bmcCredential: z.object({ id: z.number().int(), name: z.string(), provider: z.enum(["redfish", "ipmi"]) }).nullable(),
   tags: z.array(z.object({ id: z.number().int(), name: z.string(), color: z.string().nullable() })),
   lastStatus: z.enum(SERVER_STATUS),
   lastCheckedAt: z.string().nullable(),

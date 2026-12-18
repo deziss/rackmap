@@ -4,6 +4,7 @@ import { escapeEmailHtml as esc, sendEmail } from "./email.service.js";
 import { emitAlert } from "./alerting/emit.js";
 import type { LegacyPayload } from "./alerting/formatters/webhook.js";
 import type { NotificationPreference } from "@prisma/client";
+import type { AccessRequestType } from "@inv/shared";
 
 /**
  * Notification adapters. The call sites (status/service-status flips, metric
@@ -31,7 +32,7 @@ interface FlipEvent {
 export interface AccessRequestEvent {
   requestId: number;
   status: "approved" | "rejected";
-  type: "ssh" | "password_reveal" | "service_password_reveal";
+  type: AccessRequestType;
   requesterEmail: string;
   hostname: string;
   adminNote?: string | null;
@@ -40,7 +41,7 @@ export interface AccessRequestEvent {
 
 export interface AccessRequestCreatedEvent {
   requestId: number;
-  type: "ssh" | "password_reveal" | "service_password_reveal";
+  type: AccessRequestType;
   requesterEmail: string;
   hostname: string;
   note?: string | null;
@@ -98,10 +99,13 @@ async function safeEmit(e: Parameters<typeof emitAlert>[0]): Promise<void> {
   }
 }
 
-const ACCESS_TYPE_LABELS: Record<AccessRequestEvent["type"], string> = {
+const ACCESS_TYPE_LABELS: Record<AccessRequestType, string> = {
   ssh: "SSH Terminal",
   password_reveal: "Password Reveal",
   service_password_reveal: "Service Password Reveal",
+  bmc_power_off: "Out-of-band POWER OFF",
+  bmc_power_cycle: "Out-of-band POWER CYCLE",
+  bmc_power_reset: "Out-of-band HARD RESET",
 };
 
 export async function notifyFlip(event: FlipEvent): Promise<void> {

@@ -37,7 +37,13 @@ import { env } from "../env.js";
  * SEPARATE env switch set, so enabling inference polling on a private LAN does
  * not silently widen what an alert webhook may reach.
  */
-export type OutboundRule = "slack" | "teams" | "discord" | "pagerduty" | "telegram" | "webhook" | "metrics";
+/**
+ * `bmc` is the out-of-band management rule (T2-2, Redfish). It is the strictest
+ * rule in this file, which is the opposite of what you would expect — a BMC is
+ * private by nature — and that is exactly why it gets its own rule instead of a
+ * relaxation of an existing one. See `getBmcPolicy` for the reasoning.
+ */
+export type OutboundRule = "slack" | "teams" | "discord" | "pagerduty" | "telegram" | "webhook" | "metrics" | "bmc";
 
 export interface ResolvedAddress {
   address: string;
@@ -55,6 +61,15 @@ export interface OutboundPolicy {
   lookup?: (hostname: string) => Promise<ResolvedAddress[]>;
   /** Cap on the DNS step; defaults to OUTBOUND_DNS_TIMEOUT_MS. Tests shorten it. */
   lookupTimeoutMs?: number;
+  /**
+   * TLS certificate verification. UNSET means verify, and that is the only
+   * sensible default: an uncertified TLS connection to a management controller
+   * hands the chassis password to whoever is listening. Only the `bmc` rule can
+   * ever set this false, only through an explicit operator opt-in (a
+   * credential's `tlsMode: "insecure"`, or BMC_TLS_INSECURE_DEFAULT), and
+   * `sendRequest` hard-refuses to honour it for any other rule.
+   */
+  tlsVerify?: boolean;
 }
 
 /**
@@ -198,8 +213,43 @@ let metricsPolicy: OutboundPolicy | null = null;
  * rebinding (the checked address is the pinned address), redirect following, and
  * the response size cap.
  */
+let bmcPolicy: OutboundPolicy | null = null;
+
+/**
+ * The Redfish/BMC policy, computed on its own so the guard for every other
+ * purpose stays untouched. Rules, in order of how much they cost to satisfy:
+ *
+ *  1. **Allowlist-only, empty by default.** A BMC target must appear in
+ *     `BMC_OUTBOUND_ALLOWLIST` (hostname, `*.suffix`, IP or CIDR) or the request
+ *     is refused before a packet is sent. There is deliberately NO
+ *     `BMC_OUTBOUND_ALLOW_PRIVATE`: "it is on my LAN" is the whole reason BMCs are
+ *     unreachable for the generic webhook rule, so a blanket switch would let any
+ *     holder of `bmc.control` walk the internal network. So reaching a BMC needs
+ *     two independent things: the permission AND an entry an operator wrote.
+ *  2. **https only.** Redfish over plaintext would put the BMC login on the wire
+ *     in base64. There is no opt-in to allow it; vendors are required to do
+ *     HTTPS by the DMTF spec RackMap implements.
+ *  3. **Never the usual relaxations, unchanged.** link-local/metadata/reserved
+ *     addresses (169.254.169.254, fd00:ec2::254, …) are refused even when
+ *     allowlisted; redirects are never followed; DNS answers are all checked and
+ *     the socket pinned; the response body is capped.
+ *
+ * A refused target is a `OutboundBlockedError` whose message names the env var
+ * that would allow it — the caller turns it into a "blocked, reason: …" result.
+ */
+function getBmcPolicy(): OutboundPolicy {
+  bmcPolicy ??= {
+    allowPrivate: false,
+    allowHttp: false,
+    allowlist: env.BMC_OUTBOUND_ALLOWLIST.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean),
+    tlsVerify: !env.BMC_TLS_INSECURE_DEFAULT,
+  };
+  return bmcPolicy;
+}
+
 export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolicy {
   if (policyOverride) return policyOverride;
+  if (rule === "bmc") return getBmcPolicy();
   if (rule === "metrics") {
     metricsPolicy ??= {
       allowPrivate: env.INFERENCE_OUTBOUND_ALLOW_PRIVATE,
@@ -218,6 +268,11 @@ export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolic
       .filter(Boolean),
   };
   return envPolicy;
+}
+
+/** Test-only: forget the memoised BMC policy so an env change takes effect. */
+export function resetBmcPolicyCacheForTests(): void {
+  bmcPolicy = null;
 }
 
 /** Test-only: replace the process-wide policy (null restores the env policy). */
@@ -255,6 +310,11 @@ function addressAllowlisted(address: string, policy: OutboundPolicy): boolean {
     }
   }
   return false;
+}
+
+/** Which env-var family to name in a refusal, per rule. */
+function envPrefixFor(rule: OutboundRule): string {
+  return rule === "metrics" ? "INFERENCE" : rule === "bmc" ? "BMC" : "ALERT";
 }
 
 function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {
@@ -347,18 +407,71 @@ export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: Out
     case "webhook":
     case "metrics":
       break;
+    case "bmc": {
+      // Strictest rule here: https always, and the target must be allowlisted
+      // (by hostname, IP or CIDR) whatever its address class. See getBmcPolicy.
+      if (!https) {
+        throw new OutboundBlockedError("Redfish/BMC URLs must use https; plaintext would expose the BMC credential and there is no opt-in for it");
+      }
+      const covered = allowlisted || (net.isIP(host) && addressAllowlisted(host, policy));
+      if (!covered) {
+        throw new OutboundBlockedError("This BMC address is not on BMC_OUTBOUND_ALLOWLIST, so RackMap will not contact it");
+      }
+      break;
+    }
   }
 
   if (!https && !policy.allowHttp && !allowlisted && !(net.isIP(host) && addressAllowlisted(host, policy))) {
-    throw new OutboundBlockedError(`URLs must use https (set ${rule === "metrics" ? "INFERENCE" : "ALERT"}_OUTBOUND_ALLOW_HTTP or allowlist the host)`);
+    throw new OutboundBlockedError(`URLs must use https (set ${envPrefixFor(rule)}_OUTBOUND_ALLOW_HTTP or allowlist the host)`);
   }
-  if (net.isIP(host)) assertAddressAllowed(host, policy, allowlisted, rule === "metrics" ? "INFERENCE" : "ALERT");
+  if (net.isIP(host)) assertAddressAllowed(host, policy, allowlisted, envPrefixFor(rule));
   return { url, host, allowlisted };
 }
 
 async function defaultLookup(hostname: string): Promise<ResolvedAddress[]> {
   const res = await dns.promises.lookup(hostname, { all: true, verbatim: true });
   return res.map((r) => ({ address: r.address, family: r.family === 6 ? 6 : 4 }));
+}
+
+/**
+ * Address-level check for the REDFISH-INDEPENDENT half of T2-2: the IPMI lane
+ * (`ipmitool` over UDP/623) cannot go through `sendRequest`, so it gets the same
+ * policy decision by asking this function instead.
+ *
+ * It reuses the `bmc` rule verbatim — the same `BMC_OUTBOUND_ALLOWLIST`, the same
+ * empty-means-nothing default, and the same always-refused link-local /
+ * metadata / reserved space — because there is no second allowlist to forget to
+ * tighten. It does NOT duplicate any of that logic: it calls the same
+ * `hostAllowlisted` / `addressAllowlisted` / `classifyAddress` the https path
+ * uses, so the two lanes cannot drift.
+ *
+ * What it cannot do is check DNS, because it is given the address the operator
+ * typed, not a resolution of it. A name is therefore only accepted when it (or a
+ * `*.` suffix covering it) is allowlisted, which is the same rule https applies
+ * before resolving; the actual resolution risk is closed for Redfish by the pin
+ * below and, for IPMI, is inherent to the protocol's UDP transport. Documented as
+ * such in CONFIGURATION.md.
+ *
+ * Throws `OutboundBlockedError` with the same "which env var would allow this"
+ * phrasing; callers turn it into a `blocked, reason:` result.
+ */
+export function checkBmcAddressAllowed(address: string, policy: OutboundPolicy = getOutboundPolicy("bmc")): { address: string; allowlisted: boolean } {
+  const host = normalizeHost(address);
+  if (!host) throw new OutboundBlockedError("No BMC address is configured for this server");
+
+  const literal = net.isIP(host);
+  const allowlisted = literal ? addressAllowlisted(host, policy) : hostAllowlisted(host, policy);
+
+  // Refused whatever the allowlist says, exactly as the https lane does. A BMC
+  // address must never be cloud metadata or link-local — a chassis is not a
+  // metadata endpoint, so there is no legitimate reason to want this.
+  if (literal && classifyAddress(host) === "blocked") {
+    throw new OutboundBlockedError("Destination address is link-local, metadata, multicast or reserved and is always refused");
+  }
+  if (!allowlisted) {
+    throw new OutboundBlockedError("This BMC address is not on BMC_OUTBOUND_ALLOWLIST, so RackMap will not contact it");
+  }
+  return { address: host, allowlisted };
 }
 
 /**
@@ -396,7 +509,7 @@ export async function assertAllowedOutboundUrl(
     clearTimeout(timer);
   }
   if (addresses.length === 0) throw new OutboundNetworkError("DNS lookup returned no addresses");
-  const prefix = rule === "metrics" ? "INFERENCE" : "ALERT";
+  const prefix = envPrefixFor(rule);
   for (const a of addresses) assertAddressAllowed(a.address, policy, checked.allowlisted, prefix);
   return { ...checked, pinned: addresses[0]! };
 }
@@ -418,6 +531,23 @@ export interface OutboundResponse {
   body: string;
 }
 
+let insecureWarned = false;
+function warnInsecureTlsOnce(): void {
+  if (insecureWarned) return;
+  insecureWarned = true;
+  console.warn(
+    "[bmc] TLS certificate verification is DISABLED for Redfish connections. A " +
+      "machine between RackMap and a BMC could capture the BMC password and issue " +
+      "power actions. Set the credential's tlsMode back to \"secure\" (preferred) or " +
+      "unset BMC_TLS_INSECURE_DEFAULT.",
+  );
+}
+
+/** Test-only: re-arm the one-time insecure-TLS warning. */
+export function resetInsecureTlsWarningForTests(): void {
+  insecureWarned = false;
+}
+
 /**
  * Policy-checked, address-pinned HTTP request. `body` non-null sends a POST with
  * a JSON content type; null sends a GET with no body. Resolves with any HTTP
@@ -428,10 +558,19 @@ export interface OutboundResponse {
 async function sendRequest(rawUrl: string, method: "GET" | "POST", body: string | null, opts: OutboundRequestOptions): Promise<OutboundResponse> {
   const policy = opts.policy ?? getOutboundPolicy(opts.rule);
   const { url, host, pinned } = await assertAllowedOutboundUrl(rawUrl, opts.rule, policy);
-  const timeoutMs = opts.timeoutMs ?? env.ALERT_OUTBOUND_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutMs ?? (opts.rule === "bmc" ? env.BMC_REDFISH_TIMEOUT_MS : env.ALERT_OUTBOUND_TIMEOUT_MS);
   const maxBytes = opts.maxResponseBytes ?? 4096;
   const isHttps = url.protocol === "https:";
   const transport = isHttps ? https : http;
+
+  // TLS verification. Verified unless the policy explicitly turns it off, and
+  // only ever for the `bmc` rule: no other purpose can opt out even with an
+  // injected policy, so relaxing BMC TLS cannot leak into alert delivery.
+  const insecureAllowed = opts.rule === "bmc" && policy.tlsVerify === false;
+  if (insecureAllowed) {
+    // Loud, and once per process: this is a real downgrade, not a tuning knob.
+    warnInsecureTlsOnce();
+  }
 
   // Pinned resolver: whatever net.connect asks for, it gets the address we checked.
   // Handles both callback shapes (autoSelectFamily asks with {all:true}).
@@ -465,6 +604,7 @@ async function sendRequest(rawUrl: string, method: "GET" | "POST", body: string 
         headers,
         lookup,
         agent: false,
+        ...(isHttps ? { rejectUnauthorized: !insecureAllowed } : {}),
         ...(isHttps && !net.isIP(host) ? { servername: host } : {}),
       },
       (res) => {

@@ -35,6 +35,12 @@ export const serverSelect = {
   rackUnitStart: true,
   rackSize: true,
   rackFace: true,
+  // T2-2: enough for the detail page to decide whether to show the
+  // out-of-band card. The credential's username is deliberately NOT selected —
+  // a server payload must not leak which login opens the chassis. The id and
+  // password are only ever used by modules/bmc.
+  bmcAddress: true,
+  bmcCredential: { select: { id: true, name: true, provider: true } },
   tags: { select: { tag: { select: { id: true, name: true, color: true } } } },
   lastStatus: true,
   lastCheckedAt: true,
