@@ -27,6 +27,10 @@ model User {
   banExpires             DateTime?
   // twoFactor plugin
   twoFactorEnabled       Boolean?                @default(false)
+  /// UI language (BCP-47 primary tag: "en" | "de" | "fr" | "hi"). Null means
+  /// "no explicit choice" — the web UI then follows navigator.language. The API
+  /// never localises stored content with it; it only shades UI chrome.
+  locale                 String?
   sessions               Session[]
   accounts               Account[]
   apiKeys                ApiKey[]

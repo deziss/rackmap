@@ -1,20 +1,70 @@
 import { Hono } from "hono";
+import { zValidator } from "@hono/zod-validator";
 import { requireSession } from "../../middleware/session.js";
 import { buildPermissionMap } from "../../lib/permissions.js";
 import { env } from "../../env.js";
 import { preferencesRoutes } from "./preferences.routes.js";
+import { prisma } from "../../db.js";
+import { getAuditCtx, writeAudit } from "../../lib/audit.js";
+import { isSupportedLocale, localeSchema } from "@inv/shared";
 
 export const meRoutes = new Hono()
   .use(requireSession)
   .route("/preferences", preferencesRoutes)
-  .get("/", (c) => {
+  .get("/", async (c) => {
     const user = c.get("user");
+    // `locale` (T4-i18n) is read from the row rather than the session
+    // projection, which may come from an API key or the cookie cache.
+    const row = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { locale: true },
+    });
     return c.json({
       id: user.id,
       email: user.email,
       name: user.name,
       role: user.role,
+      locale: row?.locale ?? null,
       can: buildPermissionMap(user.role),
       features: { sshEnabled: env.SSH_ENABLED },
     });
+  })
+  /**
+   * Set (or clear) the caller's UI language — the user's own setting, so no
+   * permission beyond a session is required, same as /me/preferences. It
+   * affects UI chrome only; the API never localises what it stores.
+   *
+   * `null` clears the stored preference so the UI falls back to the browser.
+   * Only shipped primary tags are accepted (en/de/fr/hi); anything else is a
+   * 400 rather than a silently-ignored write.
+   */
+  .patch("/locale", zValidator("json", localeSchema), async (c) => {
+    const user = c.get("user");
+    const { locale } = c.req.valid("json");
+    // Belt and braces: the zod enum and this set are expected to agree, but a
+    // locale added to the schema before its resource file ships must never be
+    // persisted, or the UI would resolve it to the fallback while /me claims it.
+    if (locale !== null && !isSupportedLocale(locale)) {
+      return c.json({ error: { code: "VALIDATION", message: "Unsupported locale" } }, 400);
+    }
+
+    const before = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { locale: true },
+    });
+    const updated = await prisma.user.update({
+      where: { id: user.id },
+      data: { locale },
+      select: { id: true, locale: true },
+    });
+    await writeAudit({
+      ctx: getAuditCtx(c),
+      category: "data",
+      action: "user.update",
+      entity: "User",
+      entityId: user.id,
+      before: { locale: before?.locale ?? null },
+      after: { locale: updated.locale ?? null },
+    });
+    return c.json({ id: updated.id, locale: updated.locale });
   });

@@ -1,4 +1,5 @@
 export * from "./constants.js";
+export * from "./i18n.js";
 export * from "./permissions.js";
 export * from "./schemas/common.js";
 export * from "./schemas/lookup.js";
