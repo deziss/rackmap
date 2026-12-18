@@ -79,7 +79,7 @@ describe("server import with rack columns", () => {
 
   it("exports the placement columns", async () => {
     const wb = XLSX.read(await exportServers({}), { type: "buffer" });
-    const ws = wb.Sheets[wb.SheetNames[0]!];
+    const ws = wb.Sheets[wb.SheetNames[0]!]!;
     const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws);
     const row = rows.find((r) => r.HOSTNAME === "import-rack-a.internal");
     expect(row?.RACK).toBe("Imp-1");

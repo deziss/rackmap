@@ -112,7 +112,7 @@ function RackPlacementFields({
 }: {
   locationId: number | null;
   rackId: number | null;
-  unitStart: number | undefined;
+  unitStart: number | null | undefined;
   size: number;
   face: string;
   onRackChange: (v: number | null) => void;
