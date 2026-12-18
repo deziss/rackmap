@@ -25,5 +25,6 @@
     "strict": true,
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["src/i18n/__tests__"]
 }
