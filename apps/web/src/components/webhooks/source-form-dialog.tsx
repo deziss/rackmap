@@ -18,7 +18,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { AlertCircle, Loader2, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
-import { fetchRunbooks, fetchTagsList, runbookKeys } from "@/lib/runbooks-api";
+import { fetchRunbooks, fetchTagsList, runbookKeys, setRunbookWebhookDispatchable } from "@/lib/runbooks-api";
+import { fetchMe, systemKeys } from "@/lib/queries";
 import { createSource, updateSource, webhookKeys } from "@/lib/webhooks-api";
 
 /**
@@ -95,6 +96,24 @@ export function SourceFormDialog({ open, onOpenChange, source: existing, onCreat
 
   const tagsQ = useQuery({ queryKey: ["tags", "webhook-source"], queryFn: fetchTagsList, enabled: open });
   const runbooksQ = useQuery({ queryKey: runbookKeys.list, queryFn: fetchRunbooks, enabled: open, staleTime: 30_000 });
+
+  // Flipping the runbook's own webhook-dispatchable mark is a separate, higher
+  // decision than wiring a source: it is guarded by `runbook:update`, not
+  // `webhook:manage`, and audited as a security event. It is offered here because
+  // this is where an admin discovers it is missing, and only when the caller has
+  // that permission.
+  const { data: me } = useQuery({ queryKey: systemKeys.me, queryFn: fetchMe, staleTime: 60_000 });
+  const canMarkDispatchable = !!((me?.can ?? {}) as Record<string, boolean>)["runbook.update"];
+
+  const toggleDispatchable = useMutation({
+    mutationFn: (p: { id: number; enabled: boolean }) => setRunbookWebhookDispatchable(p.id, p.enabled),
+    onSuccess: () => {
+      toast.success("Runbook updated");
+      qc.invalidateQueries({ queryKey: runbookKeys.list });
+      qc.invalidateQueries({ queryKey: webhookKeys.sources() });
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
 
   const selectedRunbook = useMemo(
     () => (runbooksQ.data?.items ?? []).find((r) => r.id === Number(runbookId)) ?? null,
@@ -312,13 +331,42 @@ export function SourceFormDialog({ open, onOpenChange, source: existing, onCreat
             </div>
 
             {selectedRunbook && !selectedRunbook.webhookDispatchable && (
-              <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/15 p-3 text-xs text-amber-400">
-                <ShieldAlert className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-                <span>
-                  <b>{selectedRunbook.name}</b> is not marked webhook-dispatchable, so every POST here will be refused with{" "}
-                  <code>runbook_blocked</code>. An admin must enable that on the runbook first. Saving anyway is allowed and safe: the
-                  flag is re-read on every request, so revoking it takes effect immediately.
+              <div className="space-y-2 rounded-md border border-amber-500/40 bg-amber-500/15 p-3 text-xs text-amber-400">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                  <span>
+                    <b>{selectedRunbook.name}</b> is not marked webhook-dispatchable, so every POST here will be refused with{" "}
+                    <code>runbook_blocked</code>. Saving anyway is allowed and safe: the mark is re-read on every request, so
+                    revoking it is an immediate kill switch.
+                  </span>
+                </div>
+                {canMarkDispatchable ? (
+                  <div className="flex items-center justify-between gap-3 pl-5">
+                    <span>Mark {selectedRunbook.name} webhook-dispatchable now</span>
+                    <Switch
+                      checked={false}
+                      disabled={toggleDispatchable.isPending}
+                      onCheckedChange={(v) => toggleDispatchable.mutate({ id: selectedRunbook.id, enabled: v === true })}
+                      aria-label="Mark webhook-dispatchable"
+                    />
+                  </div>
+                ) : (
+                  <p className="pl-5 text-[11px]">An admin with runbook-edit permission must enable that on the runbook first.</p>
+                )}
+              </div>
+            )}
+            {selectedRunbook?.webhookDispatchable && canMarkDispatchable && (
+              <div className="flex items-center justify-between gap-3 rounded-md border border-white/10 p-2.5 text-xs">
+                <span className="text-muted-foreground">
+                  {selectedRunbook.name} is marked webhook-dispatchable. Turning this off refuses every POST here from the next
+                  request onward.
                 </span>
+                <Switch
+                  checked
+                  disabled={toggleDispatchable.isPending}
+                  onCheckedChange={() => toggleDispatchable.mutate({ id: selectedRunbook.id, enabled: false })}
+                  aria-label="Revoke webhook-dispatchable"
+                />
               </div>
             )}
             {selectedRunbook?.webhookDispatchable && (

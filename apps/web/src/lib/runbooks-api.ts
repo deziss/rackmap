@@ -114,3 +114,13 @@ export function stripAnsi(s: string): string {
     .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
     .replace(/\u001b[@-Z\\-_]/g, "");
 }
+
+/**
+ * T2-6: the admin's mark that lets an inbound webhook wired to this runbook cause
+ * runs of it. Guarded by `runbook:update` (admin-only) server-side and audited as
+ * a security event. Turning it off takes effect on the next POST, so it doubles as
+ * the kill switch for a runbook that is doing something wrong.
+ */
+export function setRunbookWebhookDispatchable(id: number, enabled: boolean) {
+  return apiFetch<RunbookDto>(`/api/v1/runbooks/${id}/webhook-dispatchable`, { method: "PUT", body: JSON.stringify({ enabled }) });
+}
