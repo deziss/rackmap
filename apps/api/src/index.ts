@@ -25,6 +25,7 @@ import { startRecordingRetention, stopRecordingRetention } from "./services/ssh-
 import { startForecastScheduler, stopForecastScheduler } from "./services/forecast/forecast-scheduler.js";
 import { startReportScheduler, stopReportScheduler } from "./services/reports/scheduler.js";
 import { startComplianceScheduler, stopComplianceScheduler } from "./services/compliance/scheduler.js";
+import { startFilesVersionSweeper, stopFilesVersionSweeper } from "./services/files/prune.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
 import { initOtel, shutdownOtel } from "./lib/otel.js";
@@ -90,6 +91,9 @@ async function main() {
     // fleet SSH sweep is a standing cost, and the score only pays it back if
     // someone reads it. Own job lock, same lease discipline as drift.
     startComplianceScheduler();
+    // T5-FM-EDIT: version retention + blob GC (S3-lifecycle analogue). Own job
+    // lock, own lease; nothing is armed unless FILES_ENABLED && FILES_EDIT_ENABLED.
+    startFilesVersionSweeper();
   });
 
   injectWebSocket(server as unknown as Server);
@@ -119,6 +123,7 @@ async function main() {
     stopForecastScheduler();
     stopReportScheduler();
     stopComplianceScheduler();
+    stopFilesVersionSweeper();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
     // Flush the last trace batch AFTER runbook shutdown, so the spans the
     // shutdown path just produced (hosts cancelled, runs marked lost) go out.
