@@ -294,7 +294,7 @@ export interface MeResponse {
   can: Record<string, any>;
   /** mspEnabled is PRESENT (true) only on MSP-licensed installs (T4). */
   /** filesEnabled is always present; false = the FILES feature is off (T5). */
-  features: { sshEnabled: boolean; filesEnabled?: boolean; mspEnabled?: boolean };
+  features: { sshEnabled: boolean; filesEnabled?: boolean; backupEnabled?: boolean; mspEnabled?: boolean };
   mfaDeadlineAt?: string | null;
 }
 

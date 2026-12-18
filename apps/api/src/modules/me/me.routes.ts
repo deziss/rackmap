@@ -42,8 +42,17 @@ export const meRoutes = new Hono()
       can: buildPermissionMap(user.role),
       // filesEnabled is always present (false when off) so the web nav can read
       // it unconditionally; mspEnabled stays present-when-true for the
-      // byte-identical flag-off /me body.
-      features: { sshEnabled: env.SSH_ENABLED, filesEnabled: env.FILES_ENABLED, ...(msp ? { mspEnabled: true } : {}) },
+      // byte-identical flag-off /me body. backupEnabled (T5-FM-JOBS) mirrors
+      // filesEnabled rather than mspEnabled: the jobs tab renders an honest
+      // "not enabled" panel instead of a 404 loop, so the web reads it
+      // unconditionally — and FILES_BACKUP_ENABLED only means anything under
+      // FILES_ENABLED, exactly how the routes off-gate.
+      features: {
+        sshEnabled: env.SSH_ENABLED,
+        filesEnabled: env.FILES_ENABLED,
+        backupEnabled: env.FILES_ENABLED && env.FILES_BACKUP_ENABLED,
+        ...(msp ? { mspEnabled: true } : {}),
+      },
       mfaDeadlineAt: mfa?.mfaDeadlineAt?.toISOString() ?? null,
     });
   })

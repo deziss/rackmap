@@ -146,6 +146,17 @@ describe("gates and RBAC", () => {
     expect(res.status).toBe(404);
   });
 
+  it("/me carries the same verdict the routes enforce (nav + panel honesty)", async () => {
+    // The web Jobs tab shows "not enabled" instead of a 404 loop, so /me must
+    // agree with the off-gate: off under either flag, on only under both.
+    expect((await jsonOf(await get("/api/v1/me"))).features.backupEnabled).toBe(true);
+    env.FILES_BACKUP_ENABLED = false;
+    expect((await jsonOf(await get("/api/v1/me"))).features.backupEnabled).toBe(false);
+    env.FILES_BACKUP_ENABLED = true;
+    env.FILES_ENABLED = false;
+    expect((await jsonOf(await get("/api/v1/me"))).features.backupEnabled).toBe(false);
+  });
+
   it("a viewer reads the list but cannot write (403 on every verb)", async () => {
     const created = await post(JOBS, await jobBody({ name: "viewer-sees-me" }));
     expect(created.status).toBe(201);
