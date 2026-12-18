@@ -169,7 +169,12 @@ export const discoveryRoutes = new Hono()
     requireSession,
     requirePermission({ discovery: ["promote"] }),
     zValidator("json", DiscoveryPromoteInput),
-    async (c) => c.json(await promoteResults(c.req.valid("json"), getAuditCtx(c)), 201),
+    async (c) => {
+      const result = await promoteResults(c.req.valid("json"), getAuditCtx(c));
+      // 201 only when inventory actually grew; a batch where every result was
+      // stale or already known is a 200 with the per-result reasons.
+      return c.json(result, result.created.length > 0 ? 201 : 200);
+    },
   )
 
   .post(
