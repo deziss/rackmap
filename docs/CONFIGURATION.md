@@ -433,6 +433,119 @@ redirects; and bodies larger than `INFERENCE_MAX_RESPONSE_BYTES`. A refused prob
 is stored as `lastStatus=blocked` with a `policyMessage` naming the variable to
 change — it is not an outage and not a 500.
 
+### Forecasting — disk-full projection and load baseline
+
+RackMap predicts from history it already stores, with plain maths: a
+least-squares slope, MAD-based outlier rejection, and a confidence band. No ML,
+no new dependencies, no external service.
+
+Before you set the windows below, understand what a **default install actually
+retains**, because that — not `FORECAST_MAX_HORIZON_DAYS` — is what limits a
+prediction:
+
+| History | Default retention | Contains disk? | Contains load? |
+| --- | --- | --- | --- |
+| `StatusCheck` (uptime scheduler) | `STATUS_RETENTION_DAYS=30` **and** `STATUS_MAX_ROWS=10000` rows total, whichever bites first; probed every `PING_INTERVAL_MS=60000` but stored at most once per `STATUS_SAMPLE_INTERVAL_MS=900000` | no — status + latency only | no |
+| `GpuMetricSample` | `GPU_SAMPLE_RETENTION_DAYS=14` | no | no |
+| `InferenceSample` | `INFERENCE_SAMPLE_RETENTION_DAYS=14` | no | no |
+| Live metrics / atop CPU+disk | **not stored at all** before this feature — read, compared to thresholds, discarded | — | — |
+
+So a default install held **zero** disk and **zero** load history, and `atop` is
+read live and not required to be installed. This feature therefore stores those
+two series itself, in `DiskMetricSample` and `LoadMetricSample`, with its own
+retention:
+
+- **Disk projection horizon: up to ~14 days of observed history**, matching
+  `FORECAST_SAMPLE_RETENTION_DAYS=14`. A projection further out than the data
+  span is still shown, but with the `limitation` sentence attached — a forecast
+  built on 7 days of samples is not a 90-day forecast and must not look like
+  one. On an install younger than `FORECAST_MIN_HISTORY_DAYS` you get
+  `insufficient_data` / a `limitation` naming the minimum verbatim — e.g. *"needs
+  ≥14 days of history for a 365-day outlook; this host has 4.2 and this install
+  retains 14"* — never an invented number. Below `FORECAST_MIN_SPAN_DAYS` the text
+  is *"needs ≥3 days of history; 1.2 available (5 samples)"*.
+- **Load baseline window: 14 days** (`FORECAST_BASELINE_DAYS=14`), which is what
+  the roadmap's "CPU baselines over 14 days" means and the ceiling this retention
+  can support. It is **not** seasonality-aware: the baseline is typical-vs-current
+  with a robust z-score, so a host that legitimately compiles every night at 02:00
+  will be flagged then. The UI says so rather than letting the flag look smarter
+  than it is.
+
+The samples are captured by **piggybacking on the existing metrics alert
+sweep** — the `df` and `loadavg` readings already arrive there and were being
+thrown away, so storing them costs no extra SSH round-trip.
+
+```ini
+# The source series.
+FORECAST_SAMPLE_ENABLED=true
+# Thinning only: the sweep may run every 60s; one row per mount per minute for
+# 200 hosts is ~60M rows/day. 15 min => ~3.4k rows per mount over the window.
+FORECAST_SAMPLE_INTERVAL_MS=900000
+FORECAST_SAMPLE_RETENTION_DAYS=14
+FORECAST_MAX_ROWS=500000
+FORECAST_DISK_EXCLUDE_PREFIXES=/snap,/boot/efi,/var/lib/containers
+
+# The recompute + alert sweep.
+FORECAST_INTERVAL_MS=3600000
+FORECAST_ALERT_ENABLED=true
+
+# When a number is allowed to be produced at all.
+FORECAST_MIN_SAMPLES=8
+FORECAST_MIN_SPAN_DAYS=3
+FORECAST_MIN_HISTORY_DAYS=14
+
+# The maths.
+FORECAST_FLAT_EPSILON_PCT_PER_DAY=0.01
+FORECAST_MAD_SIGMA=3.5
+FORECAST_BAND_SIGMA=2
+FORECAST_FULL_PCT=95
+FORECAST_MAX_HORIZON_DAYS=365
+FORECAST_ALERT_DAYS=14
+
+# Abnormal load (per-core, robust z-score).
+FORECAST_LOAD_Z_THRESHOLD=4
+FORECAST_LOAD_MIN_SAMPLES=12
+FORECAST_LOAD_MIN_SPREAD=0.25
+FORECAST_LOAD_MAX_AGE_HOURS=6
+FORECAST_BASELINE_DAYS=14
+```
+
+**`FORECAST_SAMPLE_ENABLED` depends on `METRICS_ALERT_ENABLED`.** If metrics
+alerting is off, no sweep runs, the series stops growing, and forecasts decay
+into `insufficient_data`. That combination is logged at boot and reported as
+`sampleSourceActive: false` by `GET /api/v1/forecasts`, and the Forecasts page
+shows a named cause instead of an empty table. A private sampler of the
+forecast's own was rejected: it would double the fleet's SSH load purely to feed
+a prediction.
+
+**`FORECAST_FULL_PCT=95`, not 100** — ext4 reserves about 5% for root, so a
+volume at 95% is functionally full for the services writing to it.
+
+Outcomes are deliberately distinct, and `insufficient_data`, `flat`,
+`not_filling` and `uncertain` are **not** "no risk" — a disk that was cleaned
+yesterday and a disk with two days of samples both refuse to yield a number, for
+opposite reasons, and the UI says which:
+
+| `outcome` | Meaning |
+| --- | --- |
+| `projection` | Robust slope is positive and significant → `daysRemaining` plus a band |
+| `flat` | Slope inside `FORECAST_FLAT_EPSILON_PCT_PER_DAY` |
+| `not_filling` | Slope is negative (usage is shrinking) |
+| `uncertain` | Slope positive but the band is too wide to act on, or the recent regime disagrees with the whole-window fit |
+| `insufficient_data` | Too few samples / too short a span; names the required minimum |
+
+Forecast risks reach the normal alert pipeline as the `forecast_risk` event
+type with a per-mount dedup key, so "disk fills in 6 days" fires once, is
+delivered through your existing channels, is **suppressed inside a maintenance
+window** like any other alert, and auto-resolves when the projection moves out
+of range or the volume is cleaned.
+
+Endpoints: `GET /api/v1/forecasts` (`forecast.read`),
+`GET /api/v1/forecasts/:serverId` (`forecast.read`), and
+`POST /api/v1/forecasts/:serverId/recalculate` (`forecast:manage`, audited as
+`forecast.recalculate` — it performs an on-demand SSH round-trip, so it is not a
+read permission).
+
 ### Alert channels
 
 Deliveries go through a database outbox and are retried with backoff. Outbound

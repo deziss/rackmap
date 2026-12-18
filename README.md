@@ -366,6 +366,7 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **Multi-vendor GPU metrics** — NVIDIA (`nvidia-smi`, plus `dcgmi` when a host engine already runs), AMD ROCm (`rocm-smi`, `amd-smi`) and sysfs (`amdgpu`), and Intel (`intel_gpu_top`, `xpu-smi`) — including XID errors, ECC counts and NVLink state
 - **Forensic logs & storage footprint** — query `journalctl`, syslog, `auth.log`, and kernel `dmesg` with live `/var/log` size and journal disk usage badges, evidence search, auto-refresh (5s / 10s / 30s / 60s / manual), and `.log` export
 - **ATOP historical replay** — browse historical activity dates and interval snapshots, and extract top CPU / memory / disk processes per interval
+- **Forecasts — disk-full prediction from history you already store** — a per-mount days-until-full projection (least-squares slope over the retained samples, MAD-based outlier rejection, and a confidence band) plus a 14-day per-core load baseline with abnormal-load flags. No ML and no new dependencies: slope, MAD, and honest uncertainty. Outcomes `insufficient_data`, `flat`, `not_filling` and `uncertain` are shown as themselves, never as "no risk"; a projection built on 7 days of samples says so instead of looking like a 90-day forecast. Risky projections flow into the normal alert pipeline as `forecast_risk` (fires once, deduped, suppressed by a maintenance window, auto-resolved)
 - **SSL certificate monitoring** — auto-discovered and manual domains, wildcard support, expiry badges, and a daily scan that alerts 30, 14, 7, and 1 days before expiry
 - **Prometheus** — a fleet exporter at `/api/v1/metrics`, `http_sd_configs` service discovery at `/api/v1/prometheus/sd`, and a ready-made scrape config and Grafana dashboard
 
@@ -577,6 +578,24 @@ root `.env` is ignored. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md#2-how-
 | `METRICS_ALERT_ENABLED` | `true` | Send alerts when a threshold is crossed |
 | `METRICS_ALERT_INTERVAL_MS` | `300000` | Minimum interval between repeat alerts (minimum 60000) |
 | `ALERT_THRESHOLD_CPU` / `ALERT_THRESHOLD_RAM` / `ALERT_THRESHOLD_DISK` | `90` / `95` / `90` | Alert thresholds, in percent |
+
+### Forecasts
+
+The forecast series is stored by the metrics alert sweep, so it depends on
+`METRICS_ALERT_ENABLED`. It has its own retention — 14 days — because that is the
+horizon a default install can honestly support; see
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md#forecasting--disk-full-projection-and-load-baseline)
+for all 21 variables and the retention table.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `FORECAST_SAMPLE_ENABLED` | `true` | Store `df` + load readings from the metrics sweep (no extra SSH round-trip) |
+| `FORECAST_SAMPLE_INTERVAL_MS` | `900000` | Thinning: the sweep may run every 60 s; only one row per interval is stored |
+| `FORECAST_SAMPLE_RETENTION_DAYS` | `14` | Retention of the source series, and therefore the limit on any horizon |
+| `FORECAST_INTERVAL_MS` / `FORECAST_ALERT_ENABLED` | `3600000` / `true` | Recompute cadence and whether risky projections raise `forecast_risk` |
+| `FORECAST_MIN_SAMPLES` / `FORECAST_MIN_SPAN_DAYS` / `FORECAST_MIN_HISTORY_DAYS` | `8` / `3` / `14` | What a series must have before a number is produced at all |
+| `FORECAST_ALERT_DAYS` | `14` | Alert when a projection is at or under this many days |
+| `FORECAST_LOAD_Z_THRESHOLD` | `4` | Robust z-score above which current load is "abnormal" |
 
 ### Alert channels & notifications
 
@@ -804,6 +823,8 @@ by the API; the UI hides what you cannot do.
 | GPU fleet: report, idle list, CSV, endpoints, prices (view) | ✓ | ✓ | ✓ |
 | GPU fleet: collect now, probe endpoint, manage endpoints & prices | ✓ | ✓ | — |
 | GPU fleet: delete endpoint or price | ✓ | — | — |
+| Forecasts: view projections and load baseline | ✓ | ✓ | ✓ |
+| Forecasts: sample and recompute a host now | ✓ | ✓ | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |
 | Drift: accept a new baseline | ✓ | — | — |
 | Access grants: create; extend or revoke your own | ✓ | ✓ ¹ | — |
@@ -1018,6 +1039,11 @@ POST   /api/v1/access-grants/:id/{extend,revoke}     Creator or admin
 # Status history (admin)
 GET    /api/v1/status-history/stats
 POST   /api/v1/status-history/prune                  {olderThanDays?, keepNewest?}
+
+# Forecasts (forecast:read on GET; forecast:manage on the recalc action)
+GET    /api/v1/forecasts                 Latest projection per server+mount, by urgency, + what this install's retention can support
+GET    /api/v1/forecasts/:serverId       One host's per-mount projections and load baseline
+POST   /api/v1/forecasts/:serverId/recalculate   Sample over SSH and recompute now (audited; 503 if metrics disabled)
 
 # GPU / AI-inference fleet (gpu:read / gpu:manage / gpu:delete)
 GET    /api/v1/gpu/report                Inventory x history x price table, incl. right-sizing
@@ -1458,6 +1484,7 @@ functional without it — the Free Community Edition is the default when no lice
 | Drift detection | `drift_detection` | — | ✓ | ✓ |
 | Time-boxed access grants | `access_expiry` | — | ✓ | ✓ |
 | **GPU fleet mode** (`/api/v1/gpu/*`) | — | ✓ | ✓ | ✓ |
+| **Forecasts** (`/api/v1/forecasts/*`) | — | ✓ | ✓ | ✓ |
 
 ¹ Free allows one channel of type Slack, Discord, Telegram, email, or webhook, without filters or custom templates,
 plus the legacy `NOTIFY_*` channels and per-user email preferences. Pro adds unlimited channels, Microsoft Teams,
