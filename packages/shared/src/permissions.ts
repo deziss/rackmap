@@ -46,6 +46,14 @@ export const statement = {
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create", "revoke"],
   gpu: ["read", "manage", "delete"],
+  /**
+   * Container/workload inventory (T2-13). `read` sees the stored snapshot
+   * (which containers run where); `manage` runs the probe against a host.
+   * The probe itself is read-only on the host — "manage" is the power to
+   * spend an SSH round-trip on demand and refresh stored data, like patch's
+   * scan, not the power to change anything on the host.
+   */
+  container: ["read", "manage"],
   // ── T1-2 SSH certificate authority and session governance ──────────────────
   /**
    * The OpenSSH user CA. `read` exposes the CA *public* key (it is public by
@@ -83,6 +91,8 @@ export const viewer = ac.newRole({
   vault: ["status"],
   heartbeat: ["read"],
   gpu: ["read"],
+  // Containers: seeing what runs where is situational awareness, like server read.
+  container: ["read"],
   // Windows and status pages are read-only situational awareness, like heartbeats.
   maintenanceWindow: ["read"],
   escalationPolicy: ["read"],
@@ -106,6 +116,8 @@ export const editor = ac.newRole({
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create"],
   gpu: ["read", "manage"],
+  // Editors run the (read-only) container probe against hosts.
+  container: ["read", "manage"],
   maintenanceWindow: ["read", "acknowledge"],
   escalationPolicy: ["read"],
   statusPage: ["read"],
@@ -139,6 +151,7 @@ export const admin = ac.newRole({
     "systemd",
     "patch",
   ],
+  container: ["read", "manage"],
   lookup: ["create", "update", "delete"],
   tag: ["create", "delete"],
   audit: ["read"],
