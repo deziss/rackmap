@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SERVER_STATUS } from "../constants.js";
 import { CursorQuery } from "./common.js";
+import { RACK_FACES } from "./rack.js";
 
 const lookupRef = z.object({ id: z.number().int(), name: z.string() });
 
@@ -24,6 +25,11 @@ export const ServerCreateInput = z.object({
   locationId: nullableId,
   serverTypeId: nullableId,
   networkTypeId: nullableId,
+  // ── T2-12 rack placement (optional; a server without one is normal) ──
+  rackId: nullableId,
+  rackUnitStart: z.number().int().min(1).nullable().optional(),
+  rackSize: z.number().int().min(1).max(60).optional(),
+  rackFace: z.enum(RACK_FACES).optional(),
   tagIds: z.array(z.number().int().positive()).max(50).optional(),
   osType: z.string().trim().max(50).nullable().optional(),
   disk: z.string().trim().max(255).nullable().optional(),
@@ -79,6 +85,10 @@ export const ServerDto = z.object({
   location: lookupRef.nullable(),
   serverType: lookupRef.nullable(),
   networkType: lookupRef.nullable(),
+  rack: z.object({ id: z.number().int(), name: z.string(), code: z.string().nullable() }).nullable(),
+  rackUnitStart: z.number().int().nullable(),
+  rackSize: z.number().int(),
+  rackFace: z.enum(RACK_FACES),
   tags: z.array(z.object({ id: z.number().int(), name: z.string(), color: z.string().nullable() })),
   lastStatus: z.enum(SERVER_STATUS),
   lastCheckedAt: z.string().nullable(),
