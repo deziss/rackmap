@@ -147,3 +147,125 @@ export function browseDownloadUrl(ident: string, path: string): string {
   // Plain GET URL: sessions ride the cookie, so <a href> / window.open work.
   return `/api/v1/files/r/${encodeURIComponent(ident)}/download?path=${encodeURIComponent(path)}`;
 }
+
+/* ── T5-FM-EDIT: editor + versions client ─────────────────────────────────────
+ * Shapes mirror apps/api/src/modules/files/edit.routes.ts. Errors are thrown
+ * as ApiError (apiFetch) with `status` + parsed body under `.body` when the
+ * route shipped one — the editor branches on 428/409 payloads, so it must not
+ * lose the JSON. Check apiFetch's error contract before changing this.
+ */
+
+export interface EditorTextResponse {
+  root: { id: number; slug: string; name: string };
+  path: string;
+  text: string;
+  /** Our pointer token `sha256:<hex>`; null = never versioned (blind create is legal). */
+  etag: string | null;
+  bytes: number;
+  truncated: boolean;
+  /** True for ?versionId reads and detected external edits. */
+  stale: boolean;
+  mtime: string | null;
+  maxBytes: number;
+}
+
+export interface SaveResponse {
+  status: "saved" | "unchanged" | "debounced" | "already";
+  versionId: number | null;
+  seq: number | null;
+  etag: string | null;
+  bytes: number;
+  restoredFrom?: number;
+  deleteMarker?: boolean;
+}
+
+export interface ConflictBody {
+  error: { code: string; message: string; yourHash?: string | null; currentHash?: string | null; currentVerId?: number | null };
+}
+
+export interface VersionRow {
+  id: number;
+  seq: number;
+  op: "put" | "restore" | "delete-marker";
+  bytes: number;
+  contentHash: string | null;
+  authorId: string;
+  authorKind: string;
+  causeVerId: number | null;
+  keepForever: boolean;
+  createdAt: string;
+  current: boolean;
+  deleted: boolean;
+}
+
+export interface VersionsResponse {
+  entry: { currentVerId: number | null; contentHash: string | null; bytes: number | null; remoteMtime: string | null; displayPath: string; updatedAt: string } | null;
+  versions: VersionRow[];
+}
+
+export interface DiffHunk {
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+  lines: string[];
+}
+
+export interface DiffResponse {
+  oldFileName: string;
+  newFileName: string;
+  hunks: DiffHunk[];
+  added: number;
+  removed: number;
+  truncated: boolean;
+  identical: boolean;
+  a: { id: number; seq: number; contentHash: string; bytes: number };
+  b: { id: number; seq: number; contentHash: string; bytes: number };
+}
+
+export function editText(ident: string, path: string, versionId?: number): Promise<EditorTextResponse> {
+  const q = new URLSearchParams({ path });
+  if (versionId != null) q.set("versionId", String(versionId));
+  return apiFetch<EditorTextResponse>(`/api/v1/files/r/${encodeURIComponent(ident)}/text?${q}`);
+}
+
+export function saveText(ident: string, path: string, content: string, ifMatch?: string | null): Promise<SaveResponse> {
+  return apiFetch<SaveResponse>(`/api/v1/files/r/${encodeURIComponent(ident)}/text?path=${encodeURIComponent(path)}`, {
+    method: "PUT",
+    headers: ifMatch ? { "If-Match": ifMatch } : undefined,
+    body: JSON.stringify({ content }),
+  });
+}
+
+export function deleteFileText(ident: string, path: string): Promise<SaveResponse & { deleteMarker: boolean }> {
+  return apiFetch(`/api/v1/files/r/${encodeURIComponent(ident)}/text?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+}
+
+export function fetchVersions(ident: string, path: string, limit = 100): Promise<VersionsResponse> {
+  const q = new URLSearchParams({ path, limit: String(limit) });
+  return apiFetch<VersionsResponse>(`/api/v1/files/r/${encodeURIComponent(ident)}/versions?${q}`);
+}
+
+export function fetchDiff(ident: string, path: string, a: number, b: number): Promise<DiffResponse> {
+  const q = new URLSearchParams({ path, a: String(a), b: String(b) });
+  return apiFetch<DiffResponse>(`/api/v1/files/r/${encodeURIComponent(ident)}/versions/diff?${q}`);
+}
+
+export function versionRawUrl(ident: string, verId: number, path: string): string {
+  return `/api/v1/files/r/${encodeURIComponent(ident)}/versions/${verId}/raw?path=${encodeURIComponent(path)}`;
+}
+
+export function restoreVersion(ident: string, verId: number, path: string): Promise<SaveResponse> {
+  return apiFetch(`/api/v1/files/r/${encodeURIComponent(ident)}/versions/${verId}/restore?path=${encodeURIComponent(path)}`, { method: "POST" });
+}
+
+export function pinVersion(ident: string, path: string, versionId: number, keepForever: boolean): Promise<{ id: number; keepForever: boolean }> {
+  return apiFetch(`/api/v1/files/r/${encodeURIComponent(ident)}/versions/pin`, {
+    method: "POST",
+    body: JSON.stringify({ path, versionId, keepForever }),
+  });
+}
+
+export function versionHistoryKey(ident: string, path: string) {
+  return [...filesKeys.all, "versions", ident, path] as const;
+}

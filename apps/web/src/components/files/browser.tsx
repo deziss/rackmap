@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff } from "lucide-react";
+import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff, PencilLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -10,6 +10,7 @@ import { getActiveLocale } from "@/i18n/t";
 import { cn } from "@/lib/utils";
 import { browseList, browseDownloadUrl, filesKeys, type FileRootDto, type VfsEntry } from "@/lib/files-api";
 import { kindOf } from "./kinds";
+import { EditorPane, type OpenedFile } from "./editor-pane";
 
 /**
  * One-pane file browser over a single root.
@@ -27,7 +28,22 @@ import { kindOf } from "./kinds";
  * carries an attachment disposition + CSP sandbox + nosniff, so no JS blob
  * round trip is needed and a middle click behaves.
  */
-export function Browser({ root }: { root: FileRootDto }) {
+/**
+ * T5-FM-EDIT: opening a file REPLACES the list in this same pane (list state
+ * lives in ListPane and survives behind <EditorPane>; closing returns to the
+ * same directory). One pane, one focus — no modal-on-modal file UI. The split
+ * into two components is hook-order discipline, not taste: EditorPane owns
+ * its queries, so the list's hooks must retire with the list.
+ */
+export function Browser({ root, canWrite = false }: { root: FileRootDto; canWrite?: boolean }) {
+  const [openFile, setOpenFile] = useState<OpenedFile | null>(null);
+  if (openFile) {
+    return <EditorPane root={root} file={openFile} canWrite={canWrite} onClose={() => setOpenFile(null)} />;
+  }
+  return <ListPane root={root} canWrite={canWrite} onOpen={setOpenFile} />;
+}
+
+function ListPane({ root, canWrite, onOpen }: { root: FileRootDto; canWrite: boolean; onOpen: (f: OpenedFile) => void }) {
   const t = useT();
   const locale = getActiveLocale();
   const [dir, setDir] = useState("");
@@ -137,7 +153,7 @@ export function Browser({ root }: { root: FileRootDto }) {
               </tr>
             )}
             {entries.map((e) => (
-              <Row key={e.path} entry={e} root={root} locale={locale} onOpen={openDir} />
+              <Row key={e.path} entry={e} root={root} locale={locale} onOpen={openDir} canWrite={canWrite} onOpenFile={onOpen} />
             ))}
           </tbody>
         </table>
@@ -153,7 +169,21 @@ export function Browser({ root }: { root: FileRootDto }) {
   );
 }
 
-function Row({ entry, root, locale, onOpen }: { entry: VfsEntry; root: FileRootDto; locale: string; onOpen: (p: string) => void }) {
+function Row({
+  entry,
+  root,
+  locale,
+  onOpen,
+  canWrite,
+  onOpenFile,
+}: {
+  entry: VfsEntry;
+  root: FileRootDto;
+  locale: string;
+  onOpen: (p: string) => void;
+  canWrite: boolean;
+  onOpenFile: (f: OpenedFile) => void;
+}) {
   const t = useT();
   const isDir = entry.type === "dir";
   const kind = useMemo(() => (isDir ? "dir" : kindOf(entry.name, entry.mimeType).kind), [isDir, entry.name, entry.mimeType]);
@@ -184,7 +214,24 @@ function Row({ entry, root, locale, onOpen }: { entry: VfsEntry; root: FileRootD
       <td className="px-4 py-1.5 text-right tabular-nums text-muted-foreground whitespace-nowrap">
         {entry.mtime ? fmtDateTime(locale, entry.mtime) : "—"}
       </td>
-      <td className="px-4 py-1.5 text-right">
+      <td className="px-4 py-1.5 text-right whitespace-nowrap">
+        {!isDir && (
+          <>
+            {!entry.symlink && (kind === "text" || kind === "code") && (
+              <button
+                className="inline-flex p-1.5 text-muted-foreground hover:text-foreground"
+                title={t(canWrite ? "files.list.edit" : "files.list.view")}
+                aria-label={t(canWrite ? "files.list.edit" : "files.list.view")}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  onOpenFile({ path: entry.path, name: entry.name, mimeType: entry.mimeType });
+                }}
+              >
+                <PencilLine className="h-4 w-4" />
+              </button>
+            )}
+          </>
+        )}
         {!isDir && (
           <a
             href={browseDownloadUrl(root.slug, entry.path)}

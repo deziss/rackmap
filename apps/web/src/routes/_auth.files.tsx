@@ -43,6 +43,9 @@ function FilesPage() {
 
   const filesEnabled = me?.features?.filesEnabled === true;
   const canManage = !!me?.can?.["file.manage"];
+  // T5-FM-EDIT: the browser decides view-vs-edit affordances; the server gate
+  // is the same permission, so this only hides buttons that would 403.
+  const canWrite = !!me?.can?.["file.write"];
 
   if (!filesEnabled) {
     return (
@@ -75,7 +78,7 @@ function FilesPage() {
         {!active ? (
           <div className="flex flex-1 items-center justify-center p-10 text-sm text-muted-foreground">{t("files.roots.empty")}</div>
         ) : (
-          <Browser key={active.slug} root={active} />
+          <Browser key={active.slug} root={active} canWrite={canWrite} />
         )}
       </div>
     </div>
