@@ -255,6 +255,50 @@ export const EnvSchema = z.object({
    */
   BMC_IPMITOOL_PATH: z.string().default("ipmitool"),
 
+  // ── T3-A Publish to NetBox ────────────────────────────────────────────────
+  // Its own allowlist-only rule, with no `..._ALLOW_PRIVATE` sibling, following
+  // the BMC precedent exactly (see lib/outbound-http.ts `getNetBoxPolicy`).
+  // A self-hosted NetBox usually lives on a private network, so private space IS
+  // reachable here — but only for addresses the operator listed, never for a
+  // range a token-holding request could be aimed at by accident. Empty default =
+  // RackMap contacts no NetBox at all. Comma-separated CIDRs, IPs, hostnames and
+  // `*.suffix` wildcards, e.g.
+  //   NETBOX_ALLOWED_CIDRS="10.30.0.0/24,netbox.dc.example.com,*.cmdb.corp.example.com"
+  NETBOX_ALLOWED_CIDRS: z.string().default(""),
+  /**
+   * Allow plain http:// to an allowlisted NetBox. Default false, and it should
+   * stay false: the API token rides in a header on every call, so plaintext
+   * leaks write access to your CMDB to anyone on-path. It exists for an isolated
+   * lab/dev box and for nothing else.
+   */
+  NETBOX_ALLOW_HTTP: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  /**
+   * Fleet-wide opt-in to SKIP TLS certificate verification for NetBox.
+   * Default false is the correct posture; an internal CA on the NetBox box is
+   * the right fix. Affects ONLY the `netbox` outbound rule and logs once.
+   */
+  NETBOX_TLS_INSECURE: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  /** Per-request budget for one NetBox API call (the run has its own overall bound). */
+  NETBOX_TIMEOUT_MS: z.coerce.number().int().min(500).default(10_000),
+  /** NetBox list pages and /api/status/ are small; a proxy in front can be not. */
+  NETBOX_MAX_RESPONSE_BYTES: z.coerce.number().int().min(16_384).default(1_048_576),
+  /** Objects synced concurrently against ONE target. 1 = strictly sequential. */
+  NETBOX_SYNC_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
+  /// How many recent sync runs the UI lists per target.
+  NETBOX_RUN_HISTORY: z.coerce.number().int().min(1).max(200).default(20),
+  /**
+   * Ceilings on what one sync will plan, so a mis-click cannot queue thousands
+   * of writes against a production CMDB. Over the cap is a refusal that names
+   * the count, never a silent truncation (same rule as bulk).
+   */
+  NETBOX_SYNC_MAX_OBJECTS: z.coerce.number().int().min(10).default(5_000),
+
   // M13 — gates ONLY the browser SSH terminal websocket (ws/ssh.ws.ts), off by default.
   // This is not a general remote-execution kill-switch: /os-users, /logs, /atop/*,
   // /auto-discover and /auto-update still run remote commands over SSH when it is false.

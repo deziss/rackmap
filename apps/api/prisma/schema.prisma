@@ -2540,3 +2540,127 @@ model BmcCredential {
   @@index([provider])
   @@map("bmc_credential")
 }
+
+// ─── T3-A Publish to NetBox ──────────────────────────────────────────────────
+/// A NetBox instance RackMap pushes its inventory INTO. RackMap stays the
+/// collection layer: it never reads edits back out of NetBox (push-only), and
+/// the object map below is keyed on RackMap's own ids so a human renaming a
+/// device in NetBox produces an update of the same object, never a twin.
+model NetBoxTarget {
+  id   Int    @id @default(autoincrement())
+  name String @unique
+  /// Base URL of the NetBox API root's host, e.g. "https://netbox.example.com".
+  /// Validated against the NETBOX_ALLOWED_CIDRS policy on save; the outbound
+  /// guard re-checks every single request.
+  baseUrl  String
+  /// AES-256-GCM blob, vault-sealed like BmcCredential.passwordEnc. NEVER
+  /// returned by any endpoint; responses carry `hasToken` only. The plaintext
+  /// token exists only in the request body that sets it and in memory for the
+  /// duration of one API call.
+  tokenEnc String?
+  /// Optional per-location site mapping: { "<locationId>": "<netbox site name>" }.
+  /// With no entry, the Location's own name is used. A mapping never invents a
+  /// site with a RackMap-derived name beyond the Location it mirrors.
+  siteMappingJson Json?
+  /// Device role NetBox objects are looked up (never created) from this name.
+  /// A device whose role does not exist remotely is skipped, not invented.
+  deviceRoleName String?
+  /// Enabled targets are the only ones eligible for sync.
+  enabled         Boolean @default(true)
+  /// From GET /api/status/ — informational; the client degrades for 3.x.
+  netboxVersion String?
+  lastCheckAt   DateTime?
+  lastCheckOk   Boolean?
+  lastCheckNote String?
+  lastSyncRunId Int?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  objectMaps NetBoxObjectMap[]
+  runs       NetBoxSyncRun[]
+
+  @@map("netbox_target")
+}
+
+/// The idempotency book: one row per RackMap object already created in a given
+/// NetBox. `localKey` is stable and numeric (e.g. "rack:42"), NEVER a name, so
+/// renames on either side cannot duplicate an object. device_type / device_role
+/// rows are remote-driven (RackMap never creates them) and keyed by name.
+model NetBoxObjectMap {
+  id       Int  @id @default(autoincrement())
+  targetId Int
+  target   NetBoxTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  /// "site" | "rack" | "device" | "tag" | "ip_address" | "service" | "device_type" | "device_role"
+  objectType String
+  /// Stable local key: "<type>:<local id>" for local objects, "<type>:<name>" for remote-driven lookups.
+  localKey   String
+  remoteId   Int
+  /// NetBox's own absolute-ish url (e.g. "/dcim/devices/12/"), shown in the UI.
+  remoteUrl    String?
+  /// The address an ip_address map was created with; a changed server IP is
+  /// reported, never patched in place (NetBox treats addresses as immutable).
+  remoteLabel  String?
+  lastSyncedAt DateTime @default(now())
+
+  @@unique([targetId, objectType, localKey])
+  @@index([targetId, objectType])
+  @@map("netbox_object_map")
+}
+
+/// One preview-or-apply run against one target. Preview is a dry run and does
+/// NOT create a row; only an applied sync does. Per-object results live in
+/// NetBoxSyncItem.
+model NetBoxSyncRun {
+  id       Int  @id @default(autoincrement())
+  targetId Int
+  target   NetBoxTarget @relation(fields: [targetId], references: [id], onDelete: Cascade)
+  /// pending | running | completed | completed_with_errors | cancelled | failed | interrupted
+  status        String   @default("running")
+  total         Int      @default(0)
+  created       Int      @default(0)
+  updated       Int      @default(0)
+  noops         Int      @default(0)
+  skipped       Int      @default(0)
+  failed        Int      @default(0)
+  /// Objects NetBox has a map row for but RackMap no longer has: PROPOSED
+  /// deletions only. RackMap never deletes in NetBox.
+  deleteCandidates Int   @default(0)
+  startedAt      DateTime @default(now())
+  finishedAt     DateTime?
+  /// Sanitized; never the URL or the token.
+  error String?
+  /// Set by the operator who started the run; "cancel" flips it at the next
+  /// object boundary.
+  cancelRequested Boolean @default(false)
+  requestedByEmail String?
+
+  items NetBoxSyncItem[]
+
+  @@index([targetId, startedAt])
+  @@map("netbox_sync_run")
+}
+
+/// One planned/applied object inside a run. `planned` is create | update |
+/// no-op | skip | delete-candidate; `status` is what actually happened.
+model NetBoxSyncItem {
+  id     Int  @id @default(autoincrement())
+  runId  Int
+  run    NetBoxSyncRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  objectType String
+  localKey   String
+  /// Human label (hostname, rack name…) safe to show.
+  localLabel String
+  planned        String
+  /// pending | created | updated | noop | skipped | failed | cancelled | proposed
+  status         String  @default("pending")
+  remoteId       Int?
+  /// Stated skip/fail reason. Never empty for skip/failed.
+  reason         String?
+  /// The exact payload sent (create/update) or that WOULD be sent (preview).
+  payload        Json?
+  order          Int     @default(0)
+  createdAt      DateTime @default(now())
+
+  @@index([runId, order])
+  @@map("netbox_sync_item")
+}

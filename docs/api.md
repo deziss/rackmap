@@ -209,6 +209,18 @@ GET    /api/v1/webhooks/sources/:id/inbound               Per-source inbound log
 GET    /api/v1/webhooks/inbound                          Recent inbound POSTs across every source (read)
 PUT    /api/v1/runbooks/:id/webhook-dispatchable          The admin's mark that lets a wired source run THIS runbook (runbook:update)
 
+# Publish to NetBox (T3-A). Reads netbox:read; target CRUD netbox:manage; start/cancel netbox:sync.
+# No response ever carries the API token (DTO has `hasToken` only); blocked/skipped results are data.
+GET|POST       /api/v1/netbox                              Target list (masked) / create (201; URL guard-checked on save)
+GET|PATCH|DELETE /api/v1/netbox/:id                        Detail, update (token replace/clear), delete (forgets mappings; deletes NOTHING in NetBox)
+POST   /api/v1/netbox/:id/test                            One guarded GET /api/status/ (10/5min per user; audited)
+POST   /api/v1/netbox/:id/preview                         Dry-run diff: create/update/no-op/skip/delete-candidate (10/5min; audited; writes nothing)
+POST   /api/v1/netbox/:id/sync                             Start a background applied sync (re-plans first; 3/min per user; 202 + runId)
+GET    /api/v1/netbox/:id/syncs                            Run history (newest first)
+GET    /api/v1/netbox/syncs/:runId                         One run's counters
+GET    /api/v1/netbox/syncs/:runId/items                   Per-object results, in apply order, with exact payloads sent
+POST   /api/v1/netbox/syncs/:runId/cancel                  Cooperative cancel at the next object boundary
+
 # Inbound ingest (anonymous; mounted BEFORE API-key auth so a sender's own
 # Authorization / X-Api-Key header is payload, not a credential RackMap checks)
 POST   /api/v1/events/ingest/:token                       Record, annotate, tag or dispatch. Never 401/403:

@@ -271,6 +271,24 @@ export const AUDIT_ACTIONS = [
    * the default is verify, and every deviation gets a row.
    */
   "bmc.tls_insecure_enabled",
+  // ── T3-A Publish to NetBox ──
+  // Target CRUD is admin-only and carries a bearer token, so it audits like the
+  // other credential-bearing books (before/after never carry token material —
+  // the service builds those payloads from masked fields only).
+  "netbox.target_create",
+  "netbox.target_update",
+  "netbox.target_delete",
+  /** A live GET /api/status/ probe against a target (like a BMC status probe). */
+  "netbox.target_test",
+  /** The outbound policy refused a NetBox target. Separate so a policy bug is visible. */
+  "netbox.target_blocked",
+  /** A dry-run diff was computed against a target (reads NetBox; writes nothing). */
+  "netbox.preview",
+  /** An applied sync run against a target; per-object results are in netbox_sync_item. */
+  "netbox.sync_start",
+  "netbox.sync_finish",
+  /** An operator requested cancellation of a running sync. */
+  "netbox.sync_cancel",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

@@ -180,6 +180,25 @@ export const statement = {
    *    that accepts it, which makes it the same class of credential as `sshCa.manage`.
    */
   bmc: ["read", "control", "manage"],
+  /**
+   * T3-A Publish to NetBox (push-side CMDB sync). One family, three actions:
+   *  - `read` lists targets (with the auth token masked, never revealed), the
+   *    sync-run history and per-object results. The base URL can name an
+   *    internal host, so this sits with the other integration-read permissions
+   *    (editor has it, viewer does not — same line as `webhook.read`).
+   *  - `manage` creates/edits/deletes targets, sets the token and runs the
+   *    connection test. Writing a NetBox target is choosing where the whole
+   *    floor-plan of your fleet is sent, which is admin-only, like
+   *    `alertChannel:manage` and `webhook:manage` before it.
+   *  - `sync` applies a sync (the writes to NetBox). Separate from `manage` so
+   *    an operator can be allowed to run a previously-approved mapping without
+   *    being able to repoint it at another CMDB. It is still not an ordinary
+   *    editor permission: a push rewrites the plan-of-record the procurement
+   *    paperwork is built on. Admin-only by default; grant it deliberately.
+   * Token material is a bearer credential: it is write-only, never part of any
+   * read, and appears in no response body or audit row.
+   */
+  netbox: ["read", "manage", "sync"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -266,6 +285,9 @@ export const editor = ac.newRole({
   // edit BMC credentials (that is `manage`, admin-only) and every destructive
   // action still needs an approval from a different admin.
   bmc: ["read", "control"],
+  // Editors see NetBox targets and run history (masked, like webhook wiring);
+  // they do not repoint targets and do not push (see the `netbox` statement).
+  netbox: ["read"],
 });
 
 export const admin = ac.newRole({
@@ -319,6 +341,7 @@ export const admin = ac.newRole({
   commandFilter: ["read", "manage", "bypass"],
   report: ["read", "create", "update", "delete", "run"],
   bmc: ["read", "control", "manage"],
+  netbox: ["read", "manage", "sync"],
 });
 
 export const roles = { admin, editor, viewer };
