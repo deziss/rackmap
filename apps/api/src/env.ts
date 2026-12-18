@@ -1116,6 +1116,77 @@ export const EnvSchema = z.object({
    * one command block per path, so this also bounds the response size.
    */
   FILES_TRANSFER_MAX_PATHS: z.coerce.number().int().min(1).max(200).default(200),
+
+  // ── T5-FM-JOBS: scheduled backup jobs (docs/files.md §15) ────────────────────
+  /**
+   * Master switch for the WHOLE subsystem. Default false, deliberately: this is
+   * the one Files feature that writes to disk on a timer with no human in the
+   * loop, so an admin turns it on explicitly rather than discovering it after the
+   * first 03:00 copy. When false, nothing is armed at all (no timers, no
+   * schedules) and the job routes answer 404 like an unmounted path; a manual
+   * "Run now" also refuses, because a feature that is off is off for both
+   * triggers and not just the unattended one.
+   */
+  FILES_BACKUP_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+  /**
+   * Shortest legal interval between fires, measured from the next 5 scheduled
+   * instants of the expression. An operator typo (`* * * * *` against a 200 GB
+   * tree) must be a 400 at save time, not an incident at 03:00. The floor is 1
+   * minute so a per-minute job can still be expressed on a tiny path.
+   */
+  FILES_BACKUP_MIN_INTERVAL_MIN: z.coerce.number().int().min(1).max(1440).default(5),
+  /**
+   * Ceiling on files ONE run may copy. The per-job `optionsJson.maxFiles` can
+   * only lower it. Stopping at the cap is a `partial` run with stopReason
+   * "maxFiles" — never a silently truncated "ok", because a backup whose
+   * completeness is a guess is worth nothing at restore time.
+   */
+  FILES_BACKUP_MAX_FILES: z.coerce.number().int().min(1).max(5_000_000).default(200_000),
+  /** Ceiling on source bytes per run (same clamping/`partial` semantics). */
+  FILES_BACKUP_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1_048_576)
+    .max(64 * 1024 * 1024 * 1024)
+    .default(64 * 1024 * 1024 * 1024),
+  /**
+   * Wall-clock budget per run. An abort mid-run leaves a `.part` object that is
+   * never renamed to the final name (and rotation removes it), so an expired run
+   * costs nothing but the time; leaving it unbounded lets one slow SSH root hold
+   * a job lock — and therefore its schedule — forever.
+   */
+  FILES_BACKUP_TIMEOUT_MIN: z.coerce.number().int().min(1).max(1440).default(120),
+  /**
+   * Scratch space for the archive of a compressed run, resolved through
+   * `resolveSensitiveDir()` (empty = RackMap's own private storage dir; a
+   * dedicated volume is the documented recommendation for large trees). Kept
+   * separate from the destination so a partial archive can never be mistaken for
+   * a backup by anything reading the destination directory.
+   */
+  FILES_BACKUP_TEMP_DIR: z.string().default(""),
+  /**
+   * Consecutive failures (scheduled or manual, any non-ok result) before an alert
+   * goes out through the house alerting plumbing. 2 = "not one flaky link, but
+   * stop calling it a backup". A backup nobody noticed failing is the real
+   * failure mode, so this defaults to a number that is loud early.
+   */
+  FILES_BACKUP_ALERT_AFTER_FAILURES: z.coerce.number().int().min(1).max(100).default(2),
+  /**
+   * Rows of `FileBackupRun` kept per job (history only — the DESTINATION's
+   * rotation is the per-job `keep` column, which governs real bytes). Bounded
+   * rows keep the runs drawer cheap; the newest N are kept, older ones deleted
+   * next to the prune sweep.
+   */
+  FILES_BACKUP_RUN_KEEP: z.coerce.number().int().min(5).max(10_000).default(200),
+  /** Interval between schedule reconciles (arm/dispose croner objects, re-arm on edit). */
+  FILES_BACKUP_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(60_000),
+  /** Per-item results stored on a run row before `detailTruncated` says so. */
+  FILES_BACKUP_DETAIL_MAX_ITEMS: z.coerce.number().int().min(1).max(10_000).default(200),
+  /** Preview budget: how many entries POST /jobs/preview may examine before answering `truncated: true`. */
+  FILES_BACKUP_PREVIEW_SCAN_MAX: z.coerce.number().int().min(100).max(2_000_000).default(100_000),
 }).refine(
   (data) => {
     const raw = (data.APP_ENCRYPTION_PASSPHRASE || data.APP_ENCRYPTION_KEY || "").trim();
