@@ -31,6 +31,8 @@ import { SavedViews } from "@/components/saved-views";
 import { ImportWizard } from "@/components/import-wizard";
 import { BulkActionBar } from "@/components/bulk/bulk-action-bar";
 import { authClient } from "@/lib/auth-client";
+import { useT, useLang } from "@/i18n/LangProvider";
+import { fmtDateTime } from "@/i18n/format";
 
 export const Route = createFileRoute("/_auth/servers/")({
   component: ServersPage,
@@ -39,6 +41,7 @@ export const Route = createFileRoute("/_auth/servers/")({
 import { RequestAccessButton } from "@/components/request-access-button";
 
 function DeleteConfirm({ server, onConfirm, isPending }: { server: ServerDto; onConfirm: () => void; isPending: boolean }) {
+  const t = useT();
   const [open, setOpen] = useState(false);
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
@@ -54,7 +57,7 @@ function DeleteConfirm({ server, onConfirm, isPending }: { server: ServerDto; on
             <Trash2 className="h-3.5 w-3.5" />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>Delete server</TooltipContent>
+        <TooltipContent>{t("servers.tt_delete")}</TooltipContent>
       </Tooltip>
       <AlertDialogContent>
         <AlertDialogHeader>
@@ -62,20 +65,19 @@ function DeleteConfirm({ server, onConfirm, isPending }: { server: ServerDto; on
             <div className="flex items-center justify-center h-10 w-10 rounded-full bg-destructive/15 shrink-0">
               <AlertTriangle className="h-5 w-5 text-destructive" />
             </div>
-            <AlertDialogTitle>Delete server?</AlertDialogTitle>
+            <AlertDialogTitle>{t("servers.delete_title")}</AlertDialogTitle>
           </div>
           <AlertDialogDescription>
-            <span className="font-mono text-foreground">{server.hostname}</span> will be soft-deleted.
-            Restore is available from admin view.
+            <span className="font-mono text-foreground">{server.hostname}</span> {t("servers.delete_body")}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel>{t("common.btn_cancel")}</AlertDialogCancel>
           <AlertDialogAction
             onClick={onConfirm}
             className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
           >
-            Delete
+            {t("common.btn_delete")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -84,6 +86,7 @@ function DeleteConfirm({ server, onConfirm, isPending }: { server: ServerDto; on
 }
 
 function ServersPage() {
+  const { t, locale } = useLang();
   const qc = useQueryClient();
   const { data: session } = authClient.useSession();
   const role = (session?.user as { role?: string })?.role ?? "viewer";
@@ -141,7 +144,7 @@ function ServersPage() {
 
   const checkMutation = useMutation({
     mutationFn: checkServer,
-    onSuccess: () => { qc.invalidateQueries({ queryKey: serverKeys.all }); toast.success("Check complete"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: serverKeys.all }); toast.success(t("servers.msg_check_done")); },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -154,14 +157,14 @@ function ServersPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: number) =>
       fetch(`/api/v1/servers/${id}`, { method: "DELETE", credentials: "include" }).then((r) => r.json()),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: serverKeys.all }); toast.success("Server deleted"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: serverKeys.all }); toast.success(t("servers.msg_deleted")); },
     onError: (e: Error) => toast.error(e.message),
   });
 
   const restoreMutation = useMutation({
     mutationFn: (id: number) =>
       fetch(`/api/v1/servers/${id}/restore`, { method: "POST", credentials: "include" }).then((r) => r.json()),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: serverKeys.all }); toast.success("Server restored"); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: serverKeys.all }); toast.success(t("servers.msg_restored")); },
     onError: (e: Error) => toast.error(e.message),
   });
 
@@ -182,9 +185,9 @@ function ServersPage() {
         if (e.code === "VAULT_LOCKED" || e.message?.includes("Vault is locked") || e.message?.includes("different vault key")) {
           setPendingRevealServer(server);
           setVaultModalOpen(true);
-          toast.error("Unlock the Credential Vault to decrypt this server password.");
+          toast.error(t("servers.msg_vault_locked"));
         } else {
-          toast.error(e.message || "Failed to reveal password");
+          toast.error(e.message || t("servers.msg_reveal_failed"));
         }
       }
     },
@@ -198,7 +201,7 @@ function ServersPage() {
     const url = `/api/v1/servers/export.${format}?q=${encodeURIComponent(searchQ)}`;
     try {
       const res = await fetch(url, { credentials: "include" });
-      if (!res.ok) { toast.error("Export failed"); return; }
+      if (!res.ok) { toast.error(t("servers.msg_export_failed")); return; }
       const blob = await res.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -208,7 +211,7 @@ function ServersPage() {
       document.body.removeChild(a);
       URL.revokeObjectURL(a.href);
     } catch {
-      toast.error("Export failed");
+      toast.error(t("servers.msg_export_failed"));
     }
   }
 
@@ -236,9 +239,9 @@ function ServersPage() {
     <div className="space-y-4">
       {/* Toolbar */}
       <div className="sticky top-[-24px] z-30 -mx-6 px-6 pt-[24px] pb-4 bg-background/95 backdrop-blur-md border-b border-white/10 flex items-center gap-2.5 flex-wrap">
-        <h1 className="text-xl font-semibold mr-auto tracking-tight">Servers</h1>
+        <h1 className="text-xl font-semibold mr-auto tracking-tight">{t("servers.heading")}</h1>
         <Input
-          placeholder="Search hostname, IP, domain, user…"
+          placeholder={t("servers.search_placeholder")}
           value={q}
           onChange={(e) => { setQ(e.target.value); setPage(1); }}
           className="w-52 h-8 text-sm"
@@ -251,7 +254,7 @@ function ServersPage() {
               onChange={(e) => setIncludeDeleted(e.target.checked)}
               className="accent-primary"
             />
-            Show deleted
+            {t("servers.show_deleted")}
           </label>
         )}
         <SavedViews
@@ -264,7 +267,7 @@ function ServersPage() {
               <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>Refresh</TooltipContent>
+          <TooltipContent>{t("servers.btn_refresh")}</TooltipContent>
         </Tooltip>
 
         <Button
@@ -272,24 +275,24 @@ function ServersPage() {
           variant="outline"
           className="gap-1.5 h-8 text-xs font-mono"
           onClick={() => setVaultModalOpen(true)}
-          title={vaultStatus?.isUnlocked ? "Credential Vault Unlocked" : "Credential Vault Locked"}
+          title={vaultStatus?.isUnlocked ? t("servers.vault_unlocked_title") : t("servers.vault_locked_title")}
         >
           {vaultStatus?.isUnlocked ? (
             <>
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
-              <span className="text-emerald-500 hidden sm:inline">Vault: Unlocked</span>
+              <span className="text-emerald-500 hidden sm:inline">{t("servers.vault_unlocked")}</span>
             </>
           ) : (
             <>
               <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
-              <span className="text-amber-500 hidden sm:inline">Vault: Locked</span>
+              <span className="text-amber-500 hidden sm:inline">{t("servers.vault_locked")}</span>
             </>
           )}
         </Button>
         {canEdit && (
           <Button size="sm" variant="outline" className="gap-2" onClick={() => checkAllMutation.mutate()} disabled={checkAllMutation.isPending}>
             <RefreshCw className={`h-3.5 w-3.5 ${checkAllMutation.isPending ? "animate-spin" : ""}`} />
-            Check All Health
+            {t("servers.check_all")}
           </Button>
         )}
         <Button
@@ -318,7 +321,7 @@ function ServersPage() {
               onClick={() => setUpgradeOpen(true)}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Limit Reached ({license.serverCount}/{license.maxServers})
+              {t("servers.limit_reached", { vars: { used: license.serverCount, max: license.maxServers } })}
             </Button>
           ) : (
             <ServerFormDialog onSaved={() => qc.invalidateQueries({ queryKey: serverKeys.all })} />
@@ -345,7 +348,7 @@ function ServersPage() {
                 <th className="sticky left-0 z-20 bg-card w-12 min-w-[48px] max-w-[48px] px-3 py-2.5 text-center">
                   <input
                     type="checkbox"
-                    aria-label="Select all hosts on this page"
+                    aria-label={t("servers.select_all")}
                     className="accent-primary cursor-pointer"
                     checked={!isLoading && !!data?.items.some((s) => !s.deletedAt) && data.items.every((s) => selected.has(s.id))}
                     onChange={(e) => {
@@ -399,7 +402,7 @@ function ServersPage() {
                 }}
               >
                 <div className="flex items-center gap-1">
-                  Hostname
+                  {t("servers.col_hostname")}
                   {sortBy === "hostname" && (
                     <span className="text-[10px]">{sortDir === "asc" ? "▲" : "▼"}</span>
                   )}
@@ -408,18 +411,18 @@ function ServersPage() {
 
               {/* Regular columns (OS, Port, Storage removed) */}
               {[
-                { key: "ip", label: "IP" },
-                { key: "lastStatus", label: "Status" },
-                { key: "username", label: "User" },
-                { key: "password", label: "Password" },
-                { key: "cpu", label: "CPU" },
-                { key: "ram", label: "RAM" },
-                { key: "gpu", label: "GPU" },
-                { key: "project", label: "Project" },
-                { key: "network", label: "Network" },
-                { key: "location", label: "Location" },
-                { key: "tags", label: "Tags" },
-                { key: "updatedByEmail", label: "Last Updated By" },
+                { key: "ip", label: t("servers.col_ip") },
+                { key: "lastStatus", label: t("servers.col_status") },
+                { key: "username", label: t("servers.col_user") },
+                { key: "password", label: t("servers.col_password") },
+                { key: "cpu", label: t("servers.col_cpu") },
+                { key: "ram", label: t("servers.col_ram") },
+                { key: "gpu", label: t("servers.col_gpu") },
+                { key: "project", label: t("servers.col_project") },
+                { key: "network", label: t("servers.col_network") },
+                { key: "location", label: t("servers.col_location") },
+                { key: "tags", label: t("servers.col_tags") },
+                { key: "updatedByEmail", label: t("servers.col_updated_by") },
               ].map(col => (
                 <th
                   key={col.key}
@@ -445,7 +448,7 @@ function ServersPage() {
 
               {/* Sticky Actions column */}
               <th className="sticky right-0 z-20 bg-card min-w-[220px] px-3 py-2.5 text-right text-xs font-semibold text-muted-foreground uppercase tracking-wider border-l border-border/60 shadow-[-2px_0_5px_-2px_rgba(0,0,0,0.3)]">
-                Actions
+                {t("servers.col_actions")}
               </th>
             </tr>
           </thead>
@@ -478,7 +481,7 @@ function ServersPage() {
             {!isLoading && data?.items.length === 0 && (
               <tr>
                 <td colSpan={canEdit ? 16 : 15} className="px-3 py-12 text-center text-muted-foreground text-sm">
-                  No servers found
+                  {t("servers.empty")}
                 </td>
               </tr>
             )}
@@ -496,7 +499,7 @@ function ServersPage() {
                     <td className="sticky left-0 z-10 bg-card group-hover:bg-muted transition-colors w-12 min-w-[48px] max-w-[48px] px-3 py-2.5 text-center">
                       <input
                         type="checkbox"
-                        aria-label={`Select ${server.hostname}`}
+                        aria-label={t("servers.select_host", { vars: { hostname: server.hostname } })}
                         className="accent-primary cursor-pointer"
                         disabled={isDeleted}
                         checked={selected.has(server.id)}
@@ -568,7 +571,7 @@ function ServersPage() {
                             variant="ghost"
                             className="h-6 w-6 text-muted-foreground hover:text-foreground hover:bg-muted"
                             onClick={() => handleReveal(server)}
-                            title={revealed !== undefined ? "Hide" : "Reveal"}
+                            title={revealed !== undefined ? t("servers.tt_hide") : t("servers.tt_reveal")}
                           >
                             {revealed !== undefined ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
                           </Button>
@@ -641,7 +644,7 @@ function ServersPage() {
                         </TooltipTrigger>
                         <TooltipContent>
                           <p>{server.updatedByEmail}</p>
-                          <p className="text-muted-foreground text-xs">{new Date(server.updatedAt).toLocaleString()}</p>
+                          <p className="text-muted-foreground text-xs">{fmtDateTime(locale, server.updatedAt)}</p>
                         </TooltipContent>
                       </Tooltip>
                     ) : (
@@ -666,7 +669,7 @@ function ServersPage() {
                               <Zap className="h-3.5 w-3.5" />
                             </Button>
                           </TooltipTrigger>
-                          <TooltipContent>Check health now</TooltipContent>
+                          <TooltipContent>{t("servers.tt_check_now")}</TooltipContent>
                         </Tooltip>
                       )}
 
@@ -683,7 +686,7 @@ function ServersPage() {
                               <RotateCcw className="h-3.5 w-3.5" />
                             </Button>
                           </TooltipTrigger>
-                          <TooltipContent>Restore server</TooltipContent>
+                          <TooltipContent>{t("servers.tt_restore")}</TooltipContent>
                         </Tooltip>
                       )}
 
@@ -705,7 +708,7 @@ function ServersPage() {
                                 <Copy className="h-3.5 w-3.5" />
                               </Button>
                             </TooltipTrigger>
-                            <TooltipContent>Copy SSH command</TooltipContent>
+                            <TooltipContent>{t("servers.tt_copy_ssh")}</TooltipContent>
                           </Tooltip>
                           <Tooltip>
                             <TooltipTrigger asChild>
@@ -722,7 +725,7 @@ function ServersPage() {
                                 <ShieldCheck className="h-3.5 w-3.5" />
                               </Button>
                             </TooltipTrigger>
-                            <TooltipContent>Copy SSH + sudo</TooltipContent>
+                            <TooltipContent>{t("servers.tt_copy_ssh_sudo")}</TooltipContent>
                           </Tooltip>
                         </>
                       )}
@@ -741,7 +744,7 @@ function ServersPage() {
                               </Button>
                             </Link>
                           </TooltipTrigger>
-                          <TooltipContent>Open Dedicated Server Page</TooltipContent>
+                          <TooltipContent>{t("servers.tt_open_detail")}</TooltipContent>
                         </Tooltip>
                       )}
 
@@ -759,7 +762,7 @@ function ServersPage() {
                               </Button>
                             </Link>
                           </TooltipTrigger>
-                          <TooltipContent>Open SSH Terminal</TooltipContent>
+                          <TooltipContent>{t("servers.tt_open_terminal")}</TooltipContent>
                         </Tooltip>
                       )}
                       {!isDeleted && role !== "admin" && viewerApproved(server.id, "ssh") && (
@@ -775,7 +778,7 @@ function ServersPage() {
                               </Button>
                             </Link>
                           </TooltipTrigger>
-                          <TooltipContent>Open SSH Terminal (approved)</TooltipContent>
+                          <TooltipContent>{t("servers.tt_open_terminal_approved")}</TooltipContent>
                         </Tooltip>
                       )}
                       {!isDeleted && role !== "admin" && !viewerApproved(server.id, "ssh") && (
@@ -825,8 +828,8 @@ function ServersPage() {
       <UpgradeDialog
         open={upgradeOpen}
         onOpenChange={setUpgradeOpen}
-        featureName="Server Node Limit"
-        featureDescription="You have reached the maximum server capacity of the Free Community Edition (10 servers). Upgrade to RackMap Pro for 100+ servers."
+        featureName={t("servers.upgrade_name")}
+        featureDescription={t("servers.upgrade_desc")}
       />
 
       <VaultUnlockDialog

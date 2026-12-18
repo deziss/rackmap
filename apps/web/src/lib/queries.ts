@@ -1,3 +1,4 @@
+import type { SupportedLocale } from "@inv/shared";
 import { apiFetch } from "./api";
 import type {
   ServerListResponse,
@@ -283,17 +284,29 @@ export function deleteService(id: number) {
   return apiFetch(`/api/v1/services/${id}`, { method: "DELETE" });
 }
 
+export interface MeResponse {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  /** Stored UI language (T4-i18n); null = follow the browser. */
+  locale: string | null;
+  can: Record<string, any>;
+  /** mspEnabled is PRESENT (true) only on MSP-licensed installs (T4). */
+  features: { sshEnabled: boolean; mspEnabled?: boolean };
+  mfaDeadlineAt?: string | null;
+}
+
 export function fetchMe() {
-  return apiFetch<{
-    id: string;
-    email: string;
-    name: string;
-    role: string;
-    can: Record<string, any>;
-    // mspEnabled is PRESENT (true) only on MSP-licensed installs (T4).
-    features: { sshEnabled: boolean; mspEnabled?: boolean };
-    mfaDeadlineAt?: string | null;
-  }>("/api/v1/me");
+  return apiFetch<MeResponse>("/api/v1/me");
+}
+
+/** Persist the caller's UI language. `null` clears it (fall back to browser). */
+export function updateMeLocale(locale: SupportedLocale | null) {
+  return apiFetch<{ id: string; locale: string | null }>("/api/v1/me/locale", {
+    method: "PATCH",
+    body: JSON.stringify({ locale }),
+  });
 }
 
 export function fetchPreferences() {

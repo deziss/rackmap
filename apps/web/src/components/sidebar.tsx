@@ -7,6 +7,8 @@ import { fetchMe, systemKeys } from "@/lib/queries";
 import { fetchPendingRunbookApprovals, runbookKeys } from "@/lib/runbooks-api";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LangSwitcher } from "@/components/lang-switcher";
+import { useT } from "@/i18n/LangProvider";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { RackMapLogo } from "@/components/rackmap-logo";
@@ -48,7 +50,6 @@ import {
   CloudSync,
   Building2,
 } from "lucide-react";
-import { TenantSwitcher } from "@/components/tenant-switcher";
 
 interface User {
   id: string;
@@ -72,7 +73,6 @@ type NavPath =
   | "/access-requests"
   | "/users"
   | "/audit"
-  | "/authentication"
   | "/reports"
   | "/security"
   | "/settings"
@@ -96,11 +96,13 @@ type NavPath =
   | "/scheduled-reports"
   | "/discovery"
   | "/cloud-sync"
+  | "/authentication"
   | "/tenants";
 
 interface NavItem {
   to: NavPath;
-  label: string;
+  /** i18n key (see apps/web/src/i18n/locales/en.json); rendered via t(labelKey). */
+  labelKey: string;
   icon: React.ComponentType<{ className?: string }>;
   roles?: string[];
   /**
@@ -113,90 +115,92 @@ interface NavItem {
 }
 
 interface NavSection {
-  title?: string;
+  /** i18n key for the section header; undefined = no header (first section). */
+  titleKey?: string;
   items: NavItem[];
 }
 
 const navSections: NavSection[] = [
   {
     items: [
-      { to: "/", label: "Dashboard", icon: LayoutDashboard },
+      { to: "/", labelKey: "nav.item_dashboard", icon: LayoutDashboard },
     ],
   },
   {
-    title: "Infrastructure",
+    titleKey: "nav.section_infrastructure",
     items: [
-      { to: "/servers", label: "Servers", icon: Server },
-      { to: "/racks", label: "Racks", icon: ServerCog, permission: "rack.read" },
-      { to: "/services", label: "Services", icon: Globe },
-      { to: "/ssl", label: "SSL Certs", icon: Lock },
-      { to: "/ssh", label: "SSH Terminal", icon: Terminal, roles: ["admin"] },
-      { to: "/ssh-ca", label: "SSH Certificates", icon: ShieldCheck, permission: "sshCa.read" },
-      { to: "/ssh-sessions", label: "SSH Recordings", icon: FileClock, permission: "sshSession.read" },
+      { to: "/servers", labelKey: "nav.item_servers", icon: Server },
+      { to: "/racks", labelKey: "nav.item_racks", icon: ServerCog, permission: "rack.read" },
+      { to: "/services", labelKey: "nav.item_services", icon: Globe },
+      { to: "/ssl", labelKey: "nav.item_ssl", icon: Lock },
+      { to: "/ssh", labelKey: "nav.item_ssh", icon: Terminal, roles: ["admin"] },
+      { to: "/ssh-ca", labelKey: "nav.item_ssh_ca", icon: ShieldCheck, permission: "sshCa.read" },
+      { to: "/ssh-sessions", labelKey: "nav.item_ssh_sessions", icon: FileClock, permission: "sshSession.read" },
     ],
   },
   {
-    title: "Automation",
+    titleKey: "nav.section_automation",
     items: [
-      { to: "/runbooks", label: "Runbooks", icon: PlayCircle, roles: ["admin", "editor"] },
-      { to: "/heartbeats", label: "Heartbeats", icon: HeartPulse },
-      { to: "/patches", label: "Patches", icon: PackageCheck, roles: ["admin", "editor"] },
-      { to: "/drift", label: "Drift", icon: GitCompareArrows, roles: ["admin", "editor"] },
-      { to: "/compliance", label: "Compliance", icon: Scale, permission: "compliance.read" },
-      { to: "/gpu", label: "GPU Fleet", icon: Cpu },
+      { to: "/runbooks", labelKey: "nav.item_runbooks", icon: PlayCircle, roles: ["admin", "editor"] },
+      { to: "/heartbeats", labelKey: "nav.item_heartbeats", icon: HeartPulse },
+      { to: "/patches", labelKey: "nav.item_patches", icon: PackageCheck, roles: ["admin", "editor"] },
+      { to: "/drift", labelKey: "nav.item_drift", icon: GitCompareArrows, roles: ["admin", "editor"] },
+      { to: "/compliance", labelKey: "nav.item_compliance", icon: Scale, permission: "compliance.read" },
+      { to: "/gpu", labelKey: "nav.item_gpu", icon: Cpu },
       // Permission-gated rather than role-gated, so this entry and the page's own
       // forecast:read check can never disagree (see NavItem.permission).
-      { to: "/forecasts", label: "Forecasts", icon: TrendingUp, permission: "forecast.read" },
-      { to: "/access-grants", label: "Access Grants", icon: TimerReset, roles: ["admin", "editor"] },
+      { to: "/forecasts", labelKey: "nav.item_forecasts", icon: TrendingUp, permission: "forecast.read" },
+      { to: "/access-grants", labelKey: "nav.item_access_grants", icon: TimerReset, roles: ["admin", "editor"] },
       // T3-C onboarding pair. Both are permission-gated (not role-gated) so the
       // entry and each page's own gate cannot disagree — and both families are
       // admin-only by policy, which is exactly why the permission key, not the
       // role label, is the honest test here.
-      { to: "/discovery", label: "Discovery", icon: Radar, permission: "discovery.read" },
-      { to: "/cloud-sync", label: "Cloud Sync", icon: CloudSync, permission: "cloudSync.read" },
+      { to: "/discovery", labelKey: "nav.item_discovery", icon: Radar, permission: "discovery.read" },
+      { to: "/cloud-sync", labelKey: "nav.item_cloud_sync", icon: CloudSync, permission: "cloudSync.read" },
     ],
   },
   {
-    title: "Alerting",
+    titleKey: "nav.section_alerting",
     items: [
-      { to: "/maintenance", label: "Maintenance Windows", icon: Wrench, permission: "maintenanceWindow.read" },
-      { to: "/escalation", label: "Escalation", icon: PhoneCall, permission: "escalationPolicy.read" },
-      { to: "/status-pages", label: "Status Pages", icon: MonitorDot, permission: "statusPage.read" },
-      { to: "/webhooks", label: "Webhooks", icon: Webhook, permission: "webhook.read" },
-      { to: "/netbox", label: "Publish to NetBox", icon: SendToBack, permission: "netbox.read" },
+      { to: "/maintenance", labelKey: "nav.item_maintenance", icon: Wrench, permission: "maintenanceWindow.read" },
+      { to: "/escalation", labelKey: "nav.item_escalation", icon: PhoneCall, permission: "escalationPolicy.read" },
+      { to: "/status-pages", labelKey: "nav.item_status_pages", icon: MonitorDot, permission: "statusPage.read" },
+      { to: "/webhooks", labelKey: "nav.item_webhooks", icon: Webhook, permission: "webhook.read" },
+      { to: "/netbox", labelKey: "nav.item_netbox", icon: SendToBack, permission: "netbox.read" },
     ],
   },
   {
-    title: "Management",
+    titleKey: "nav.section_management",
     items: [
-      { to: "/lookups", label: "Lookups", icon: List, roles: ["admin", "editor"] },
-      { to: "/access-requests", label: "Access Requests", icon: KeyRound, roles: ["admin"] },
-      { to: "/users", label: "Users", icon: Users, roles: ["admin"] },
+      { to: "/lookups", labelKey: "nav.item_lookups", icon: List, roles: ["admin", "editor"] },
+      { to: "/access-requests", labelKey: "nav.item_access_requests", icon: KeyRound, roles: ["admin"] },
+      { to: "/users", labelKey: "nav.item_users", icon: Users, roles: ["admin"] },
       // MSP console. Gated twice on purpose: the permission keeps non-admins
       // out, and mspEnabled (present in /me ONLY when the licence flag is on,
       // undefined otherwise) hides the entry entirely on non-MSP installs.
-      { to: "/tenants", label: "Tenants", icon: Building2, permission: "tenant.read" },
+      { to: "/tenants", labelKey: "nav.item_tenants", icon: Building2, permission: "tenant.read" },
     ],
   },
   {
-    title: "Observability",
+    titleKey: "nav.section_observability",
     items: [
       // `/reports` is the audit-log PDF view; the scheduled-reports feature
       // (T2-5) is permission-gated rather than role-gated, so the entry and the
       // page's own report:read check can never disagree. Labels disambiguate.
-      { to: "/scheduled-reports", label: "Reports", icon: FileBarChart2, permission: "report.read" },
-      { to: "/reports", label: "Audit Reports", icon: BarChart3, roles: ["admin"] },
-      { to: "/audit", label: "Audit Log", icon: Clock, roles: ["admin"] },
-      { to: "/authentication", label: "Authentication", icon: ShieldCheck, roles: ["admin"] },
-      { to: "/security", label: "Security", icon: Shield },
-      { to: "/settings", label: "Settings", icon: Settings },
-      { to: "/portal", label: "Product Portal", icon: Sparkles },
+      { to: "/scheduled-reports", labelKey: "nav.item_reports", icon: FileBarChart2, permission: "report.read" },
+      { to: "/reports", labelKey: "nav.item_audit_reports", icon: BarChart3, roles: ["admin"] },
+      { to: "/audit", labelKey: "nav.item_audit_log", icon: Clock, roles: ["admin"] },
+      { to: "/authentication", labelKey: "nav.item_authentication", icon: ShieldCheck, roles: ["admin"] },
+      { to: "/security", labelKey: "nav.item_security", icon: Shield },
+      { to: "/settings", labelKey: "nav.item_settings", icon: Settings },
+      { to: "/portal", labelKey: "nav.item_portal", icon: Sparkles },
     ],
   },
 ];
 
 export function Sidebar({ user }: SidebarProps) {
   const matchRoute = useMatchRoute();
+  const t = useT();
   const role = user.role ?? "viewer";
 
   const [collapsed, setCollapsed] = useState(() =>
@@ -255,12 +259,6 @@ export function Sidebar({ user }: SidebarProps) {
         )}
       </div>
 
-      {/* MSP tenant switcher: renders nothing unless the install is
-          MSP-licensed and the user can see two or more tenants. */}
-      <div className={cn("pt-2", collapsed ? "px-2" : "px-2")}>
-        <TenantSwitcher collapsed={collapsed} />
-      </div>
-
       {/* Divided Navigation */}
       <nav className="flex-1 space-y-3 p-2 pt-3 overflow-y-auto overflow-x-hidden">
         {navSections.map((section, sIdx) => {
@@ -279,16 +277,17 @@ export function Sidebar({ user }: SidebarProps) {
           if (visibleItems.length === 0) return null;
 
           return (
-            <div key={section.title ?? `section-${sIdx}`} className="space-y-0.5">
+            <div key={section.titleKey ?? `section-${sIdx}`} className="space-y-0.5">
               {sIdx > 0 && collapsed && (
                 <div className="my-1.5 border-t border-sidebar-border/60 mx-1.5" />
               )}
-              {section.title && !collapsed && (
+              {section.titleKey && !collapsed && (
                 <div className="px-3 pt-2 pb-1 text-[10px] font-bold tracking-wider text-muted-foreground/60 uppercase select-none">
-                  {section.title}
+                  {t(section.titleKey)}
                 </div>
               )}
-              {visibleItems.map(({ to, label, icon: Icon }) => {
+              {visibleItems.map(({ to, labelKey, icon: Icon }) => {
+                const label = t(labelKey);
                 const active = !!matchRoute({ to, fuzzy: true });
                 const count =
                   to === "/access-requests"
@@ -340,7 +339,7 @@ export function Sidebar({ user }: SidebarProps) {
                       </TooltipTrigger>
                       <TooltipContent side="right">
                         {label}
-                        {badge ? ` (${badge} pending)` : ""}
+                        {badge ? ` (${t("nav.tooltip_pending_count", { vars: { n: badge } })})` : ""}
                       </TooltipContent>
                     </Tooltip>
                   );
@@ -366,7 +365,9 @@ export function Sidebar({ user }: SidebarProps) {
               {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="right">{collapsed ? "Expand sidebar" : "Collapse sidebar"}</TooltipContent>
+          <TooltipContent side="right">
+            {collapsed ? t("nav.tooltip_expand") : t("nav.tooltip_collapse")}
+          </TooltipContent>
         </Tooltip>
       </div>
 
@@ -374,6 +375,7 @@ export function Sidebar({ user }: SidebarProps) {
       <div className="border-t border-sidebar-border p-3 space-y-2">
         <div className={cn("flex items-center gap-2 px-1", collapsed ? "flex-col" : "")}>
           <ThemeToggle />
+          <LangSwitcher />
           {!collapsed && (
             <div className="flex-1 min-w-0">
               <p className="truncate text-xs font-medium text-sidebar-foreground">{user.name}</p>
@@ -393,7 +395,7 @@ export function Sidebar({ user }: SidebarProps) {
                 <LogOut className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
-            <TooltipContent side="right">Sign out</TooltipContent>
+            <TooltipContent side="right">{t("common.btn_signout")}</TooltipContent>
           </Tooltip>
         ) : (
           <Button
@@ -403,7 +405,7 @@ export function Sidebar({ user }: SidebarProps) {
             onClick={handleLogout}
           >
             <LogOut className="h-4 w-4" />
-            Sign out
+            {t("common.btn_signout")}
           </Button>
         )}
       </div>

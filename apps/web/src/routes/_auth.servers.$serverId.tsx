@@ -108,6 +108,7 @@ import {
   ServerCog,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useT } from "@/i18n/LangProvider";
 import type {
   ProcInfo,
   ServerHardwareInfo,
@@ -211,6 +212,7 @@ function CopySSHButton({
 }
 
 function ServerDetailPage() {
+  const t = useT();
   const { serverId } = Route.useParams();
   const id = Number(serverId);
   // Cheaper than a per-row request and it stays accurate for 30 s, which is how
@@ -478,7 +480,7 @@ function ServerDetailPage() {
                 ) : (
                   <Eye className="h-3.5 w-3.5 text-primary" />
                 )}
-                {revealedPwd ? "Hide Password" : "Reveal Password"}
+                {revealedPwd ? t("servers_detail.btn_hide_pwd") : t("servers_detail.btn_reveal_pwd")}
               </Button>
             ) : server.hasPassword ? (
               <RequestAccessButton entityId={id} entityType="server" type="password_reveal" label="Password" />
@@ -493,8 +495,8 @@ function ServerDetailPage() {
                 onClick={() => {
                   if (license && (!license.features?.hardware_discovery || license.tier === "free")) {
                     setUpgradeFeatureInfo({
-                      name: "Hardware Auto-Discovery via SSH",
-                      description: "Remotely inspect CPU models, RAM DIMMs, block partitions (lsblk), and GPU accelerators over SSH in seconds. Requires a RackMap Pro subscription.",
+                      name: t("servers_detail.upgrade_discover_name"),
+                      description: t("servers_detail.upgrade_discover_desc"),
                     });
                     setUpgradeDialogOpen(true);
                     return;
@@ -508,7 +510,7 @@ function ServerDetailPage() {
                 ) : (
                   <Wand2 className="h-3.5 w-3.5" />
                 )}
-                Auto-Discover Hardware
+                {t("servers_detail.btn_auto_discover")}
                 {license?.tier === "free" && (
                   <Badge variant="outline" className="text-[9px] px-1 py-0 ml-1 border-white/40 text-white/90">PRO</Badge>
                 )}
@@ -531,14 +533,14 @@ function ServerDetailPage() {
           <div className="flex items-center justify-between p-2.5 rounded-lg bg-muted/60 border border-primary/20 text-xs mt-1 animate-in fade-in slide-in-from-top-1">
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-primary shrink-0" />
-              <span className="text-muted-foreground">Decrypted Server Password:</span>
+              <span className="text-muted-foreground">{t("servers_detail.pwd_banner")}</span>
               <code className="px-2 py-0.5 rounded bg-background font-mono text-sm font-semibold text-primary">
                 {revealedPwd}
               </code>
             </div>
             <Button size="sm" variant="ghost" className="h-7 gap-1 text-xs" onClick={copyPassword}>
               {copiedPwd ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-              {copiedPwd ? "Copied" : "Copy"}
+              {copiedPwd ? t("common.btn_copied") : t("common.btn_copy")}
             </Button>
           </div>
         )}
@@ -547,34 +549,34 @@ function ServerDetailPage() {
         <div className="flex items-center justify-between text-xs text-muted-foreground pt-1 border-t border-border/50">
           <div className="flex items-center gap-4 flex-wrap">
             <span>
-              SSH Endpoint: <strong className="font-mono text-foreground">{server.username}@{server.ip}:{server.sshPort}</strong>
+              {t("servers_detail.meta_ssh")} <strong className="font-mono text-foreground">{server.username}@{server.ip}:{server.sshPort}</strong>
             </span>
             {server.location && (
-              <span>Location: <strong className="text-foreground">{server.location.name}</strong></span>
+              <span>{t("servers_detail.meta_location")} <strong className="text-foreground">{server.location.name}</strong></span>
             )}
             {server.rack && (
               <span>
-                Rack:{" "}
+                {t("servers_detail.meta_rack")}{" "}
                 <Link to="/racks/$rackId" params={{ rackId: String(server.rack.id) }} className="hover:underline">
                   <strong className="text-foreground">
                     {server.rack.name}
                     {server.rackUnitStart != null
                       ? ` · U${server.rackUnitStart}${server.rackSize > 1 ? `–U${server.rackUnitStart + server.rackSize - 1}` : ""} (${server.rackFace})`
-                      : " · position not marked"}
+                      : ` ${t("servers_detail.meta_rack_unmarked")}`}
                   </strong>
                 </Link>
               </span>
             )}
             {server.purpose && (
-              <span>Purpose: <strong className="text-foreground">{server.purpose}</strong></span>
+              <span>{t("servers_detail.meta_purpose")} <strong className="text-foreground">{server.purpose}</strong></span>
             )}
             {hw?.osName && (
-              <span>OS: <strong className="text-foreground">{hw.osName}</strong></span>
+              <span>{t("servers_detail.meta_os")} <strong className="text-foreground">{hw.osName}</strong></span>
             )}
           </div>
           {hw?.uptime && (
             <span className="text-[11px] text-muted-foreground">
-              Uptime: {hw.uptime}
+              {t("servers_detail.meta_uptime")} {hw.uptime}
             </span>
           )}
         </div>
@@ -588,7 +590,7 @@ function ServerDetailPage() {
           className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "overview" && "bg-secondary shadow-sm")}
           onClick={() => setActiveTab("overview")}
         >
-          <Server className="h-3.5 w-3.5" /> Overview & Specs
+          <Server className="h-3.5 w-3.5" /> {t("servers_detail.tab_overview")}
         </Button>
 
         <Button
@@ -597,7 +599,7 @@ function ServerDetailPage() {
           className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "metrics" && "bg-secondary shadow-sm")}
           onClick={() => setActiveTab("metrics")}
         >
-          <Activity className="h-3.5 w-3.5" /> Live Metrics (5s)
+          <Activity className="h-3.5 w-3.5" /> {t("servers_detail.tab_metrics")}
         </Button>
 
         <Button
@@ -606,7 +608,7 @@ function ServerDetailPage() {
           className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "forecast" && "bg-secondary shadow-sm")}
           onClick={() => setActiveTab("forecast")}
         >
-          <TrendingUp className="h-3.5 w-3.5 text-amber-500" /> Forecast
+          <TrendingUp className="h-3.5 w-3.5 text-amber-500" /> {t("servers_detail.tab_forecast")}
         </Button>
 
         <Button
@@ -615,7 +617,7 @@ function ServerDetailPage() {
           className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "atop" && "bg-secondary shadow-sm")}
           onClick={() => setActiveTab("atop")}
         >
-          <Flame className="h-3.5 w-3.5 text-amber-500" /> ATOP History & Spikes
+          <Flame className="h-3.5 w-3.5 text-amber-500" /> {t("servers_detail.tab_atop")}
         </Button>
 
         <Button
@@ -624,7 +626,7 @@ function ServerDetailPage() {
           className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "logs" && "bg-secondary shadow-sm")}
           onClick={() => setActiveTab("logs")}
         >
-          <FileText className="h-3.5 w-3.5 text-blue-500" /> Forensic Logs & Evidence
+          <FileText className="h-3.5 w-3.5 text-blue-500" /> {t("servers_detail.tab_logs")}
         </Button>
 
         <Button
@@ -633,7 +635,7 @@ function ServerDetailPage() {
           className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "users" && "bg-secondary shadow-sm")}
           onClick={() => setActiveTab("users")}
         >
-          <Users className="h-3.5 w-3.5 text-emerald-500" /> OS Users & Sudoers
+          <Users className="h-3.5 w-3.5 text-emerald-500" /> {t("servers_detail.tab_users")}
         </Button>
 
         {me?.can?.["server.cron"] && (
@@ -643,7 +645,7 @@ function ServerDetailPage() {
             className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "cron" && "bg-secondary shadow-sm")}
             onClick={() => setActiveTab("cron")}
           >
-            <Clock className="h-3.5 w-3.5 text-sky-500" /> Cron Jobs
+            <Clock className="h-3.5 w-3.5 text-sky-500" /> {t("servers_detail.tab_cron")}
           </Button>
         )}
 
@@ -654,7 +656,7 @@ function ServerDetailPage() {
             className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "systemd" && "bg-secondary shadow-sm")}
             onClick={() => setActiveTab("systemd")}
           >
-            <Cpu className="h-3.5 w-3.5 text-violet-500" /> Services
+            <Cpu className="h-3.5 w-3.5 text-violet-500" /> {t("servers_detail.tab_systemd")}
           </Button>
         )}
 
@@ -665,7 +667,7 @@ function ServerDetailPage() {
             className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "containers" && "bg-secondary shadow-sm")}
             onClick={() => setActiveTab("containers")}
           >
-            <Container className="h-3.5 w-3.5 text-cyan-400" /> Containers
+            <Container className="h-3.5 w-3.5 text-cyan-400" /> {t("servers_detail.tab_containers")}
           </Button>
         )}
 
@@ -679,7 +681,7 @@ function ServerDetailPage() {
             className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "out-of-band" && "bg-secondary shadow-sm")}
             onClick={() => setActiveTab("out-of-band")}
           >
-            <ServerCog className="h-3.5 w-3.5 text-orange-400" /> Out-of-band
+            <ServerCog className="h-3.5 w-3.5 text-orange-400" /> {t("servers_detail.tab_bmc")}
           </Button>
         )}
 
@@ -690,7 +692,7 @@ function ServerDetailPage() {
             className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "terminal" && "bg-secondary shadow-sm")}
             onClick={() => setActiveTab("terminal")}
           >
-            <Terminal className="h-3.5 w-3.5 text-purple-400" /> Web Terminal
+            <Terminal className="h-3.5 w-3.5 text-purple-400" /> {t("servers_detail.tab_terminal")}
           </Button>
         )}
       </div>

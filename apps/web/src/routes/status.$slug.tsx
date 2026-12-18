@@ -7,6 +7,18 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { PublicStatusPageError, fetchPublicStatusPage } from "@/lib/status-pages-api";
 import { PUBLIC_STATUS_DOT, PUBLIC_STATUS_LABEL } from "@/components/maintenance/maintenance-shared";
 import { RackMapLogo } from "@/components/rackmap-logo";
+import { useT, useLang } from "@/i18n/LangProvider";
+import { fmtDateTime, fmtTime } from "@/i18n/format";
+import type { PublicComponentStatus } from "@inv/shared";
+
+/** PUBLIC_STATUS_LABEL keys, for t() lookup with the English map as fallback. */
+const STATUS_KEY: Record<PublicComponentStatus, string> = {
+  operational: "status.operational",
+  degraded: "status.degraded",
+  down: "status.down",
+  under_maintenance: "status.maintenance",
+  unknown: "status.unknown",
+};
 
 /**
  * The public status page (T1-4) — outside `_auth`, no session, no cookies.
@@ -51,6 +63,7 @@ function writeToken(slug: string, token: string | null) {
 }
 
 function StatusPageView() {
+  const t = useT();
   const { slug } = Route.useParams();
   const { token: queryToken } = Route.useSearch();
   const [token, setToken] = useState<string | null>(() => readToken(slug));
@@ -88,22 +101,23 @@ function StatusPageView() {
 
   if (!data) {
     const notFound = error?.status === 404;
+    // (t is provided above via useT in StatusPageView)
     return (
       <Shell>
         <div className="rounded-xl border border-white/10 bg-white/5 p-8 text-center space-y-3">
-          <h1 className="text-lg font-semibold">{notFound ? "Status page not found" : "This page is unavailable"}</h1>
+          <h1 className="text-lg font-semibold">{notFound ? t("status.pub_not_found") : t("status.pub_unavailable")}</h1>
           <p className="text-sm text-muted-foreground max-w-md mx-auto">
             {notFound
-              ? "This page does not exist, is switched off, or needs an access link. If you were given a link, use the full link you were sent."
-              : (error?.message ?? "Something went wrong loading the page.")}
+              ? t("status.pub_not_found_desc")
+              : (error?.message ?? t("status.pub_load_error"))}
           </p>
           {token && (
             <Button size="sm" variant="outline" onClick={clearToken}>
-              Forget the saved access token
+              {t("status.pub_forget_token")}
             </Button>
           )}
           <Button size="sm" variant="ghost" onClick={() => refetch()}>
-            Try again
+            {t("status.btn_retry")}
           </Button>
         </div>
       </Shell>
@@ -134,8 +148,9 @@ function Shell({ children }: { children: ReactNode }) {
 }
 
 function Header({ page, refreshing, onRefresh }: { page: PublicStatusPageResponse; refreshing: boolean; onRefresh: () => void }) {
+  const { t, locale } = useLang();
   const overall = page.overall;
-  const label = PUBLIC_STATUS_LABEL[overall];
+  const label = t(STATUS_KEY[overall]) || PUBLIC_STATUS_LABEL[overall];
   const tone =
     overall === "operational"
       ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
@@ -161,8 +176,8 @@ function Header({ page, refreshing, onRefresh }: { page: PublicStatusPageRespons
           )}
           <h1 className="text-lg font-semibold truncate">{page.name}</h1>
         </div>
-        <button onClick={onRefresh} className="text-[11px] text-slate-400 hover:text-slate-200 transition-colors" title="Refresh">
-          {refreshing ? "Refreshing…" : `Updated ${new Date(page.generatedAt).toLocaleTimeString()}`}
+        <button onClick={onRefresh} className="text-[11px] text-slate-400 hover:text-slate-200 transition-colors" title={t("status.refresh")}>
+          {refreshing ? t("status.refreshing") : t("status.updated_at", { vars: { time: fmtTime(locale, page.generatedAt, "medium") } })}
         </button>
       </div>
 
@@ -178,6 +193,7 @@ function Header({ page, refreshing, onRefresh }: { page: PublicStatusPageRespons
 }
 
 function MaintenanceBanners({ page }: { page: PublicStatusPageResponse }) {
+  const { t, locale } = useLang();
   if (page.maintenance.length === 0) return null;
   return (
     <div className="space-y-2">
@@ -186,14 +202,16 @@ function MaintenanceBanners({ page }: { page: PublicStatusPageResponse }) {
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="text-sm font-semibold text-sky-200">{m.name}</span>
             <span className="text-[11px] uppercase tracking-wide text-sky-300/70">
-              {m.state === "scheduled" ? "Scheduled" : "In progress"}
+              {m.state === "scheduled" ? t("status.mw_scheduled") : t("status.mw_in_progress")}
             </span>
             <span className="ml-auto text-xs text-sky-200/70">
-              {m.state === "scheduled" ? `Starts ${new Date(m.startsAt).toLocaleString()}` : `Until ${new Date(m.endsAt).toLocaleString()}`}
+              {m.state === "scheduled"
+                ? t("status.mw_starts", { vars: { time: fmtDateTime(locale, m.startsAt, { timeStyle: "medium" }) } })
+                : t("status.mw_until", { vars: { time: fmtDateTime(locale, m.endsAt, { timeStyle: "medium" }) } })}
             </span>
           </div>
           {m.description && <p className="mt-1.5 text-sm text-sky-100/80">{m.description}</p>}
-          {m.affects.length > 0 && <p className="mt-1 text-xs text-sky-200/60">Affects: {m.affects.join(", ")}</p>}
+          {m.affects.length > 0 && <p className="mt-1 text-xs text-sky-200/60">{t("status.mw_affects", { vars: { list: m.affects.join(", ") } })}</p>}
         </div>
       ))}
     </div>
@@ -201,14 +219,15 @@ function MaintenanceBanners({ page }: { page: PublicStatusPageResponse }) {
 }
 
 function AcknowledgedNotes({ page }: { page: PublicStatusPageResponse }) {
+  const { t, locale } = useLang();
   if (page.acknowledged.length === 0) return null;
   return (
     <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-5 py-3.5">
-      <p className="text-sm font-semibold text-amber-200">We are aware of an issue</p>
+      <p className="text-sm font-semibold text-amber-200">{t("status.aware")}</p>
       <ul className="mt-1 space-y-0.5">
         {page.acknowledged.map((a, i) => (
           <li key={`${a.component}-${i}`} className="text-xs text-amber-100/80">
-            {a.component} — being worked on since {new Date(a.acknowledgedAt).toLocaleString()}
+            {t("status.worked_on", { vars: { component: a.component, time: fmtDateTime(locale, a.acknowledgedAt, { timeStyle: "medium" }) } })}
           </li>
         ))}
       </ul>
@@ -217,13 +236,14 @@ function AcknowledgedNotes({ page }: { page: PublicStatusPageResponse }) {
 }
 
 function ComponentRow({ component: c, page }: { component: PublicComponentDto; page: PublicStatusPageResponse }) {
+  const t = useT();
   return (
     <div className="rounded-xl border border-white/10 bg-white/[0.03] px-5 py-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className={`h-2.5 w-2.5 rounded-full ${PUBLIC_STATUS_DOT[c.status]}`} />
         <span className="font-medium">{c.name}</span>
         {c.description && <span className="text-xs text-slate-400 truncate">{c.description}</span>}
-        <span className="ml-auto text-xs text-slate-400">{PUBLIC_STATUS_LABEL[c.status]}</span>
+        <span className="ml-auto text-xs text-slate-400">{t(STATUS_KEY[c.status]) || PUBLIC_STATUS_LABEL[c.status]}</span>
       </div>
 
       {(page.showUptime || page.showHistory) && (
@@ -235,14 +255,14 @@ function ComponentRow({ component: c, page }: { component: PublicComponentDto; p
               ) : (
                 <span className="text-slate-500">—</span>
               )}{" "}
-              uptime · {page.historyDays}d
+              {t("status.uptime_window", { vars: { n: page.historyDays } })}
             </div>
           )}
           {page.showSsl && c.ssl && (
             <div className="text-xs text-slate-400">
-              Certificate{" "}
+              {t("status.certificate")}{" "}
               <span className={c.ssl.valid ? (c.ssl.daysRemaining !== null && c.ssl.daysRemaining <= 14 ? "text-amber-300" : "text-emerald-300") : "text-red-300"}>
-                {c.ssl.valid ? (c.ssl.daysRemaining === null ? "valid" : `valid · ${c.ssl.daysRemaining}d left`) : "not valid"}
+                {c.ssl.valid ? (c.ssl.daysRemaining === null ? t("status.cert_valid") : t("status.cert_valid_days", { vars: { n: c.ssl.daysRemaining } })) : t("status.cert_invalid")}
               </span>
             </div>
           )}
@@ -310,12 +330,13 @@ function HistoryBars({ component: c }: { component: PublicComponentDto }) {
 }
 
 function Footer({ page, hasToken, onForget }: { page: PublicStatusPageResponse; hasToken: boolean; onForget: () => void }) {
+  const t = useT();
   const hasMaintenanceMinute = page.components.some((c) => c.history.some((h) => h.maintenanceMinutes > 0));
   return (
     <footer className="pt-2 space-y-2">
       {hasMaintenanceMinute && (
         <p className="text-[11px] text-slate-500">
-          Time inside a maintenance window is shown in light blue and is not counted as downtime.
+          {t("status.mt_hint")}
         </p>
       )}
       <div className="flex items-center justify-between text-[11px] text-slate-500">
@@ -323,7 +344,7 @@ function Footer({ page, hasToken, onForget }: { page: PublicStatusPageResponse; 
         <span>{page.brand ?? "RackMap"}</span>
         {hasToken && (
           <button onClick={onForget} className="hover:text-slate-300 transition-colors">
-            Forget this access link on this device
+            {t("status.forget_link")}
           </button>
         )}
       </div>

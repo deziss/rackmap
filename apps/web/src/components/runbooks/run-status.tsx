@@ -1,16 +1,18 @@
 import type { RunbookHostStatus, RunbookRunStatus } from "@inv/shared";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
+import { useT } from "@/i18n/LangProvider";
+import type { Translate } from "@/i18n/t";
 
-const RUN_LABEL: Record<RunbookRunStatus, string> = {
-  pending_approval: "Awaiting approval",
-  queued: "Queued",
-  running: "Running",
-  succeeded: "Succeeded",
-  failed: "Failed",
-  partially_failed: "Partially failed",
-  cancelled: "Cancelled",
-  rejected: "Rejected",
-  expired: "Expired",
+const RUN_KEY: Record<RunbookRunStatus, string> = {
+  pending_approval: "run.status_pending_approval",
+  queued: "run.status_queued",
+  running: "run.status_running",
+  succeeded: "run.status_succeeded",
+  failed: "run.status_failed",
+  partially_failed: "run.status_partially_failed",
+  cancelled: "run.status_cancelled",
+  rejected: "run.status_rejected",
+  expired: "run.status_expired",
 };
 
 const RUN_VARIANT: Record<RunbookRunStatus, BadgeProps["variant"]> = {
@@ -26,12 +28,24 @@ const RUN_VARIANT: Record<RunbookRunStatus, BadgeProps["variant"]> = {
 };
 
 export function RunStatusBadge({ status, className }: { status: RunbookRunStatus; className?: string }) {
+  const t = useT();
+  const key = RUN_KEY[status];
   return (
     <Badge variant={RUN_VARIANT[status] ?? "outline"} className={className}>
-      {RUN_LABEL[status] ?? status}
+      {key ? t(key) : status}
     </Badge>
   );
 }
+
+const HOST_KEY: Record<RunbookHostStatus, string> = {
+  pending: "run.host_pending",
+  running: "run.host_running",
+  succeeded: "run.host_succeeded",
+  failed: "run.host_failed",
+  timed_out: "run.host_timed_out",
+  cancelled: "run.host_cancelled",
+  skipped: "run.host_skipped",
+};
 
 const HOST_VARIANT: Record<RunbookHostStatus, BadgeProps["variant"]> = {
   pending: "outline",
@@ -44,29 +58,21 @@ const HOST_VARIANT: Record<RunbookHostStatus, BadgeProps["variant"]> = {
 };
 
 export function HostStatusBadge({ status }: { status: RunbookHostStatus }) {
-  return <Badge variant={HOST_VARIANT[status] ?? "outline"}>{status.replace("_", " ")}</Badge>;
+  const t = useT();
+  return <Badge variant={HOST_VARIANT[status] ?? "outline"}>{t(HOST_KEY[status] ?? status)}</Badge>;
 }
 
-/** Operator-facing explanation for a host error code. */
-export const HOST_ERROR_HINTS: Record<string, string> = {
-  VAULT_LOCKED: "Password is vault-encrypted and the vault is locked for background jobs (set VAULT_PASSPHRASE or unlock globally).",
-  NO_CREDENTIALS: "No usable SSH password or key.",
-  NOT_FOUND: "Server was deleted.",
-  UNREACHABLE: "Could not connect over SSH.",
-  AUTH_FAILED: "SSH authentication failed.",
-  HOST_KEY_CHANGED: "Host key does not match the pinned key.",
-  UPLOAD_FAILED: "Could not upload the script.",
-  SUDO_PASSWORD_REQUIRED: "sudo needs a password and none is stored.",
-  SUDO_AUTH_FAILED: "sudo rejected the stored password.",
-  SUDO_REQUIRETTY: "sudoers requires a TTY (requiretty).",
-  SUDO_NOT_ALLOWED: "The SSH user may not use sudo.",
-  NO_INTERPRETER: "The interpreter (bash/sh) was not found.",
-  TIMEOUT: "Timed out.",
-  CANCELLED: "Cancelled.",
-  NONZERO_EXIT: "Script exited with a non-zero status.",
-  EXEC_FAILED: "RackMap could not execute the script.",
-  EXECUTOR_LOST: "The API instance running this stopped. The command may still be running on the host.",
-};
+/**
+ * Operator-facing explanation for a host error code, localised through `t`.
+ * Keys are the code lower-cased (`run.host_hint_vault_locked`). Unknown codes
+ * return undefined, exactly like the old record lookup did.
+ */
+export function hostErrorHint(code: string | null | undefined, t: Translate): string | undefined {
+  if (!code) return undefined;
+  const key = `run.host_hint_${code.toLowerCase()}`;
+  const s = t(key);
+  return s === key ? undefined : s;
+}
 
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return "—";
@@ -77,13 +83,22 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${m}m ${Math.round(s % 60)}s`;
 }
 
-export function timeAgo(iso: string | null | undefined): string {
+/** Localise via the caller's `t` where one exists (render code); the fallback
+ *  keeps the historical English wording for non-render call sites. */
+export function timeAgo(iso: string | null | undefined, t?: Translate): string {
   if (!iso) return "—";
   const diff = Date.now() - new Date(iso).getTime();
   const m = Math.floor(diff / 60000);
-  if (m < 1) return "just now";
-  if (m < 60) return `${m}m ago`;
+  if (!t) {
+    if (m < 1) return "just now";
+    if (m < 60) return `${m}m ago`;
+    const h0 = Math.floor(m / 60);
+    if (h0 < 24) return `${h0}h ago`;
+    return `${Math.floor(h0 / 24)}d ago`;
+  }
+  if (m < 1) return t("run.time_just_now");
+  if (m < 60) return t("run.time_m", { vars: { n: m } });
   const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.floor(h / 24)}d ago`;
+  if (h < 24) return t("run.time_h", { vars: { n: h } });
+  return t("run.time_d", { vars: { n: Math.floor(h / 24) } });
 }

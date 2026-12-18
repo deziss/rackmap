@@ -9,6 +9,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid,
 } from "recharts";
 import { StatusDot } from "@/components/status-dot";
+import { useT } from "@/i18n/LangProvider";
 
 export const Route = createFileRoute("/_auth/")({
   component: DashboardPage,
@@ -68,6 +69,7 @@ function ServerRow({ server }: {
 }
 
 function DashboardPage() {
+  const t = useT();
 
   const { data, isLoading } = useQuery({
     queryKey: serverKeys.list({ limit: 1000 }),
@@ -118,8 +120,8 @@ function DashboardPage() {
   })();
 
   const envData = [
-    { name: "Cloud", value: cloudCount, color: "oklch(0.6 0.22 275)" },
-    { name: "On-Premise", value: total - cloudCount, color: "oklch(0.65 0.18 145)" },
+    { name: t("dash.env_cloud"), value: cloudCount, color: "oklch(0.6 0.22 275)" },
+    { name: t("dash.env_onprem"), value: total - cloudCount, color: "oklch(0.65 0.18 145)" },
   ].filter((d) => d.value > 0);
 
   const providerCounts = servers.reduce((acc, s) => {
@@ -175,23 +177,23 @@ function DashboardPage() {
     <div className="space-y-6">
       {/* Header */}
       <div className="animate-fade-up">
-        <h1 className="text-2xl font-bold tracking-tight">Dashboard</h1>
-        <p className="text-sm text-muted-foreground mt-0.5">Infrastructure overview · auto-refreshes every 15s</p>
+        <h1 className="text-2xl font-bold tracking-tight">{t("dash.heading")}</h1>
+        <p className="text-sm text-muted-foreground mt-0.5">{t("dash.sub")}</p>
       </div>
 
       {/* Stat cards */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <StatCard label="Servers"  value={`${online}/${total}`}      icon={Server}  color="bg-linear-to-br from-primary/20 to-primary/5"        delay={50} sub={`${offline} offline`} />
-        <StatCard label="Services"         value={`${onlineServices}/${services.length}`}     icon={Activity}    color="bg-linear-to-br from-blue-500/25 to-blue-500/5"  delay={100} sub={`${offlineServices} offline`} />
-        <StatCard label="Free Servers"   value={freeServers}   icon={CheckCircle2}   color="bg-linear-to-br from-green-500/25 to-green-500/5"        delay={150} sub={`Ready for allocation`} />
-        <StatCard label="Avg Latency"        value={avgLatency != null ? `${avgLatency}ms` : "—"}    icon={Zap} color="bg-linear-to-br from-emerald-500/25 to-emerald-500/5"          delay={200} sub={uptimePct > 0 ? `${uptimePct}% uptime` : "Fleet health"} />
-        <StatCard label="SSL Warnings"          value={expiringSsls.length} icon={ShieldAlert}   color="bg-linear-to-br from-red-400/20 to-red-400/5"        delay={250} sub={`Out of ${totalSsls} tracked certs`} />
+        <StatCard label={t("dash.stat_servers")} value={`${online}/${total}`} icon={Server} color="bg-linear-to-br from-primary/20 to-primary/5" delay={50} sub={t("dash.offline", { vars: { n: offline } })} />
+        <StatCard label={t("dash.stat_services")} value={`${onlineServices}/${services.length}`} icon={Activity} color="bg-linear-to-br from-blue-500/25 to-blue-500/5" delay={100} sub={t("dash.offline", { vars: { n: offlineServices } })} />
+        <StatCard label={t("dash.stat_free")} value={freeServers} icon={CheckCircle2} color="bg-linear-to-br from-green-500/25 to-green-500/5" delay={150} sub={t("dash.ready_alloc")} />
+        <StatCard label={t("dash.stat_latency")} value={avgLatency != null ? `${avgLatency}ms` : "—"} icon={Zap} color="bg-linear-to-br from-emerald-500/25 to-emerald-500/5" delay={200} sub={uptimePct > 0 ? t("dash.uptime", { vars: { pct: uptimePct } }) : t("dash.fleet_health")} />
+        <StatCard label={t("dash.stat_ssl")} value={expiringSsls.length} icon={ShieldAlert} color="bg-linear-to-br from-red-400/20 to-red-400/5" delay={250} sub={t("dash.ssl_tracked", { vars: { n: totalSsls } })} />
       </div>
 
       {/* Charts */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="rounded-xl border border-white/10 bg-card/60 backdrop-blur-xl shadow-xl p-5 animate-fade-up" style={{ animationDelay: "250ms" }}>
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">Environment Split</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">{t("dash.chart_env")}</p>
           {envData.length > 0 ? (
             <div className="flex flex-col items-center">
               <ResponsiveContainer width="100%" height={140}>
@@ -219,12 +221,12 @@ function DashboardPage() {
               </div>
             </div>
           ) : (
-            <div className="flex items-center justify-center h-36 text-sm text-muted-foreground">No data yet</div>
+            <div className="flex items-center justify-center h-36 text-sm text-muted-foreground">{t("dash.empty_data")}</div>
           )}
         </div>
 
         <div className="col-span-1 md:col-span-2 rounded-xl border border-white/10 bg-card/60 backdrop-blur-xl shadow-xl p-5 animate-fade-up" style={{ animationDelay: "300ms" }}>
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">Cloud Providers</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">{t("dash.chart_cloud")}</p>
           {providerData.length > 0 ? (
             <ResponsiveContainer width="100%" height={165}>
               <BarChart data={providerData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
@@ -240,14 +242,14 @@ function DashboardPage() {
               </BarChart>
             </ResponsiveContainer>
           ) : (
-            <div className="flex items-center justify-center h-36 text-sm text-muted-foreground">No cloud servers</div>
+            <div className="flex items-center justify-center h-36 text-sm text-muted-foreground">{t("dash.empty_cloud")}</div>
           )}
         </div>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="col-span-1 md:col-span-2 rounded-xl border border-white/10 bg-card/60 backdrop-blur-xl shadow-xl p-5 animate-fade-up" style={{ animationDelay: "320ms" }}>
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">Project Allocation</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">{t("dash.chart_project")}</p>
           {projectData.length > 0 ? (
             <ResponsiveContainer width="100%" height={165}>
               <BarChart data={projectData.slice(0, 8)} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
@@ -263,12 +265,12 @@ function DashboardPage() {
               </BarChart>
             </ResponsiveContainer>
           ) : (
-            <div className="flex items-center justify-center h-36 text-sm text-muted-foreground">No projects assigned</div>
+            <div className="flex items-center justify-center h-36 text-sm text-muted-foreground">{t("dash.empty_projects")}</div>
           )}
         </div>
 
         <div className="rounded-xl border border-white/10 bg-card/60 backdrop-blur-xl shadow-xl p-5 animate-fade-up" style={{ animationDelay: "340ms" }}>
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">Network Distribution</p>
+          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">{t("dash.chart_network")}</p>
           {networkData.length > 0 ? (
             <div className="flex flex-col items-center">
               <ResponsiveContainer width="100%" height={140}>
@@ -298,7 +300,7 @@ function DashboardPage() {
               </div>
             </div>
           ) : (
-            <div className="flex items-center justify-center h-36 text-sm text-muted-foreground">No network data</div>
+            <div className="flex items-center justify-center h-36 text-sm text-muted-foreground">{t("dash.empty_network")}</div>
           )}
         </div>
       </div>
@@ -308,20 +310,23 @@ function DashboardPage() {
         <div className="col-span-1 lg:col-span-2 rounded-xl border border-white/10 bg-card/60 backdrop-blur-xl shadow-xl p-5 animate-fade-up" style={{ animationDelay: "350ms" }}>
           <div className="flex items-center justify-between mb-4">
             <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              {downServers.length > 0 ? `Offline Servers (${downServers.length})` : "Recent Servers"}
+              {downServers.length > 0
+                ? t("dash.offline_servers", { vars: { n: downServers.length } })
+                : t("dash.recent_servers")}
             </p>
-            <Link to="/servers" className="text-xs text-primary hover:underline transition-colors">View all →</Link>
+            <Link to="/servers" className="text-xs text-primary hover:underline transition-colors">{t("dash.view_all")}</Link>
           </div>
           {displayServers.length === 0 ? (
             <p className="text-sm text-muted-foreground py-6 text-center">
-              No servers yet. <Link to="/servers" className="text-primary hover:underline">Add one →</Link>
+              {t("dash.no_servers")}{" "}
+              <Link to="/servers" className="text-primary hover:underline">{t("dash.add_link")}</Link>
             </p>
           ) : (
             <>
               {displayServers.map((s) => <ServerRow key={s.id} server={s} />)}
               {downServers.length === 0 && (
                 <p className="mt-3 text-xs text-emerald-400/70 flex items-center gap-1.5">
-                  <Activity className="h-3 w-3" /> All monitored servers online
+                  <Activity className="h-3 w-3" /> {t("dash.all_online")}
                 </p>
               )}
             </>
@@ -332,7 +337,7 @@ function DashboardPage() {
           <div className="rounded-xl border border-white/10 bg-card/60 backdrop-blur-xl shadow-xl p-5 animate-fade-up" style={{ animationDelay: "400ms" }}>
             <div className="flex items-center gap-2 mb-4">
               <HardDrive className="h-3.5 w-3.5 text-muted-foreground" />
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">GPU Fleet</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("dash.gpu_fleet")}</p>
             </div>
             {gpuData.length > 0 ? (
               <div className="space-y-2.5">
@@ -344,21 +349,21 @@ function DashboardPage() {
                 ))}
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">No GPU servers</p>
+              <p className="text-sm text-muted-foreground">{t("dash.no_gpu")}</p>
             )}
           </div>
 
           <div className="rounded-xl border border-white/10 bg-card/60 backdrop-blur-xl shadow-xl p-5 animate-fade-up" style={{ animationDelay: "450ms" }}>
             <div className="flex items-center gap-2 mb-4">
               <Zap className="h-3.5 w-3.5 text-muted-foreground" />
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Quick Stats</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("dash.quick_stats")}</p>
             </div>
             <div className="space-y-2.5">
               {[
-                { label: "GPU Servers", value: String(gpuServerCount), cls: "" },
-                { label: "CPU Servers", value: String(total - gpuServerCount), cls: "" },
-                { label: "Unknown status", value: String(unknown), cls: "" },
-                { label: "On-premise", value: String(total - cloudCount), cls: "" },
+                { label: t("dash.qs_gpu"), value: String(gpuServerCount), cls: "" },
+                { label: t("dash.qs_cpu"), value: String(total - gpuServerCount), cls: "" },
+                { label: t("dash.qs_unknown"), value: String(unknown), cls: "" },
+                { label: t("dash.qs_onprem"), value: String(total - cloudCount), cls: "" },
               ].map(({ label, value, cls }) => (
                 <div key={label} className="flex justify-between text-sm">
                   <span className="text-muted-foreground">{label}</span>
@@ -371,7 +376,7 @@ function DashboardPage() {
           <div className="rounded-xl border border-white/10 bg-card/60 backdrop-blur-xl shadow-xl p-5 animate-fade-up" style={{ animationDelay: "500ms" }}>
             <div className="flex items-center gap-2 mb-4">
               <Activity className="h-3.5 w-3.5 text-muted-foreground" />
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Offline Services</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("dash.offline_services")}</p>
             </div>
             {downServicesList.length > 0 ? (
               <div className="space-y-2.5">
@@ -382,30 +387,30 @@ function DashboardPage() {
                   </div>
                 ))}
                 {downServicesList.length > 5 && (
-                  <p className="text-xs text-muted-foreground mt-2"><Link to="/services">+{downServicesList.length - 5} more offline</Link></p>
+                  <p className="text-xs text-muted-foreground mt-2"><Link to="/services">{t("dash.more_offline", { vars: { n: downServicesList.length - 5 } })}</Link></p>
                 )}
               </div>
             ) : (
-              <p className="text-sm text-emerald-400/70 flex items-center gap-1.5"><CheckCircle2 className="h-3.5 w-3.5" /> All services operational</p>
+              <p className="text-sm text-emerald-400/70 flex items-center gap-1.5"><CheckCircle2 className="h-3.5 w-3.5" /> {t("dash.services_ok")}</p>
             )}
           </div>
 
           <div className="rounded-xl border border-white/10 bg-card/60 backdrop-blur-xl shadow-xl p-5 animate-fade-up" style={{ animationDelay: "550ms" }}>
             <div className="flex items-center gap-2 mb-4">
               <ShieldAlert className="h-3.5 w-3.5 text-muted-foreground" />
-              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Expiring SSLs (≤ 30d)</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{t("dash.ssl_expiring")}</p>
             </div>
             {expiringSsls.length > 0 ? (
               <div className="space-y-2.5">
                 {expiringSsls.slice(0, 5).map((s: any) => (
                   <div key={s.id} className="flex items-center justify-between gap-2">
                     <span className="text-sm truncate">{s.domain}</span>
-                    <span className="text-xs font-mono text-red-400 shrink-0">{s.daysRemaining}d left</span>
+                    <span className="text-xs font-mono text-red-400 shrink-0">{t("dash.days_left", { vars: { n: s.daysRemaining } })}</span>
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="text-sm text-emerald-400/70 flex items-center gap-1.5"><CheckCircle2 className="h-3.5 w-3.5" /> No immediate expirations</p>
+              <p className="text-sm text-emerald-400/70 flex items-center gap-1.5"><CheckCircle2 className="h-3.5 w-3.5" /> {t("dash.no_expiring")}</p>
             )}
           </div>
         </div>

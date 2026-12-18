@@ -9,12 +9,14 @@ import { fetchMe, systemKeys } from "@/lib/queries";
 import { fetchRunbookRuns, fetchRunbooks, runbookKeys } from "@/lib/runbooks-api";
 import { RunDialog } from "@/components/runbooks/run-dialog";
 import { RunStatusBadge, timeAgo } from "@/components/runbooks/run-status";
+import { useT } from "@/i18n/LangProvider";
 
 export const Route = createFileRoute("/_auth/runbooks/")({
   component: RunbooksPage,
 });
 
 function RunbooksPage() {
+  const t = useT();
   const { data: me } = useQuery({ queryKey: systemKeys.me, queryFn: fetchMe, staleTime: 5 * 60 * 1000 });
   const canCreate = !!me?.can?.["runbook.create"];
   const canExecute = !!me?.can?.["runbook.execute"];
@@ -40,8 +42,8 @@ function RunbooksPage() {
     <div className="space-y-6">
       <div className="flex items-center gap-3">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Runbooks</h1>
-          <p className="mt-0.5 text-sm text-muted-foreground">Scripts run across selected servers, with approval for anything risky.</p>
+          <h1 className="text-3xl font-bold tracking-tight">{t("runbooks.heading")}</h1>
+          <p className="mt-0.5 text-sm text-muted-foreground">{t("runbooks.sub")}</p>
         </div>
         <div className="ml-auto flex gap-2">
           <Button size="sm" variant="outline" onClick={() => void runbooks.refetch()} disabled={runbooks.isFetching}>
@@ -50,7 +52,7 @@ function RunbooksPage() {
           {canCreate && (
             <Button size="sm" asChild>
               <Link to="/runbooks/$runbookId" params={{ runbookId: "new" }}>
-                <Plus className="h-4 w-4" /> New runbook
+                <Plus className="h-4 w-4" /> {t("runbooks.new")}
               </Link>
             </Button>
           )}
@@ -61,7 +63,7 @@ function RunbooksPage() {
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 shadow-xl">
           <div className="flex items-center gap-2 border-b border-white/8 px-4 py-3">
             <ShieldAlert className="h-4 w-4 text-amber-500" />
-            <span className="text-sm font-semibold">Waiting for approval</span>
+            <span className="text-sm font-semibold">{t("runbooks.waiting_approval")}</span>
             <Badge variant="warning" className="ml-1 text-xs">
               {pending.data!.items.length}
             </Badge>
@@ -77,29 +79,29 @@ function RunbooksPage() {
       <div className="rounded-xl border border-white/10 bg-card/60 shadow-xl backdrop-blur-md">
         <div className="flex items-center gap-2 border-b border-white/8 px-4 py-3">
           <BookOpenCheck className="h-4 w-4 text-primary" />
-          <span className="text-sm font-semibold">Runbooks</span>
+          <span className="text-sm font-semibold">{t("runbooks.list_title")}</span>
           <Badge variant="outline" className="ml-1 text-xs">
             {items.length}
           </Badge>
         </div>
         {runbooks.isLoading ? (
-          <div className="px-4 py-8 text-center text-sm text-muted-foreground">Loading…</div>
+          <div className="px-4 py-8 text-center text-sm text-muted-foreground">{t("runbooks.loading")}</div>
         ) : runbooks.error ? (
           <div className="px-4 py-8 text-center text-sm text-destructive">{(runbooks.error as Error).message}</div>
         ) : items.length === 0 ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-            No runbooks yet.{canCreate ? " Create one to run a script across your servers." : ""}
+            {t("runbooks.empty")}{canCreate ? t("runbooks.empty_create_hint") : ""}
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <th className="px-4 py-2 font-medium">Name</th>
-                  <th className="px-4 py-2 font-medium">Runs as</th>
-                  <th className="px-4 py-2 font-medium">Schedule</th>
-                  <th className="px-4 py-2 font-medium">Last run</th>
-                  <th className="px-4 py-2 font-medium text-right">Actions</th>
+                  <th className="px-4 py-2 font-medium">{t("runbooks.col_name")}</th>
+                  <th className="px-4 py-2 font-medium">{t("runbooks.col_runs_as")}</th>
+                  <th className="px-4 py-2 font-medium">{t("runbooks.col_schedule")}</th>
+                  <th className="px-4 py-2 font-medium">{t("runbooks.col_last_run")}</th>
+                  <th className="px-4 py-2 font-medium text-right">{t("runbooks.col_actions")}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
@@ -114,8 +116,8 @@ function RunbooksPage() {
                     </td>
                     <td className="px-4 py-2.5">
                       <div className="flex flex-wrap gap-1">
-                        <Badge variant={rb.runAs === "root" ? "destructive" : "outline"}>{rb.runAs === "root" ? "root" : "SSH user"}</Badge>
-                        {rb.requireApproval && <Badge variant="warning">approval</Badge>}
+                        <Badge variant={rb.runAs === "root" ? "destructive" : "outline"}>{rb.runAs === "root" ? "root" : t("runbooks.badge_ssh_user")}</Badge>
+                        {rb.requireApproval && <Badge variant="warning">{t("runbooks.badge_approval")}</Badge>}
                       </div>
                     </td>
                     <td className="px-4 py-2.5 text-xs">
@@ -126,7 +128,7 @@ function RunbooksPage() {
                           <span className="text-muted-foreground">{rb.scheduleTimezone}</span>
                         </span>
                       ) : (
-                        <span className="text-muted-foreground">manual</span>
+                        <span className="text-muted-foreground">{t("runbooks.manual")}</span>
                       )}
                     </td>
                     <td className="px-4 py-2.5">
@@ -134,18 +136,18 @@ function RunbooksPage() {
                         <Link to="/runbooks/runs/$runId" params={{ runId: String(rb.lastRun.id) }} className="flex items-center gap-2">
                           <RunStatusBadge status={rb.lastRun.status} />
                           <span className="text-xs text-muted-foreground">
-                            {rb.lastRun.dryRun ? "dry run · " : ""}
-                            {timeAgo(rb.lastRun.createdAt)}
+                            {rb.lastRun.dryRun ? t("runbooks.dryrun_dot") : ""}
+                            {timeAgo(rb.lastRun.createdAt, t)}
                           </span>
                         </Link>
                       ) : (
-                        <span className="text-xs text-muted-foreground">never</span>
+                        <span className="text-xs text-muted-foreground">{t("runbooks.never")}</span>
                       )}
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       {canExecute && (
                         <Button size="sm" variant="outline" onClick={() => setRunning(rb)}>
-                          <Play className="h-3.5 w-3.5" /> Run
+                          <Play className="h-3.5 w-3.5" /> {t("runbooks.btn_run")}
                         </Button>
                       )}
                     </td>
@@ -160,10 +162,10 @@ function RunbooksPage() {
       <div className="rounded-xl border border-white/10 bg-card/60 shadow-xl backdrop-blur-md">
         <div className="flex items-center gap-2 border-b border-white/8 px-4 py-3">
           <Clock className="h-4 w-4 text-muted-foreground" />
-          <span className="text-sm font-semibold">Recent runs</span>
+          <span className="text-sm font-semibold">{t("runbooks.recent_runs")}</span>
         </div>
         {(recent.data?.items.length ?? 0) === 0 ? (
-          <div className="px-4 py-6 text-center text-sm text-muted-foreground">No runs yet.</div>
+          <div className="px-4 py-6 text-center text-sm text-muted-foreground">{t("runbooks.no_runs")}</div>
         ) : (
           <div className="divide-y divide-white/5">
             {recent.data!.items.map((r) => (
@@ -179,6 +181,7 @@ function RunbooksPage() {
 }
 
 function RunRow({ run }: { run: RunbookRunDto }) {
+  const t = useT();
   const s = run.summary;
   return (
     <Link
@@ -189,14 +192,14 @@ function RunRow({ run }: { run: RunbookRunDto }) {
       <span className="w-14 font-mono text-xs text-muted-foreground">#{run.id}</span>
       <span className="font-medium">{run.runbookName}</span>
       <RunStatusBadge status={run.status} />
-      {run.dryRun && <Badge variant="outline">dry run</Badge>}
+      {run.dryRun && <Badge variant="outline">{t("run.badge_dryrun")}</Badge>}
       {run.runAs === "root" && <Badge variant="destructive">root</Badge>}
       <span className="text-xs text-muted-foreground">
-        {run.targetServerIds.length} host(s)
-        {s ? ` · ${s.succeeded} ok${s.failed + s.timedOut ? ` · ${s.failed + s.timedOut} failed` : ""}` : ""}
+        {t("runbooks.hosts_n", { vars: { n: run.targetServerIds.length } })}
+        {s ? ` · ${t("runbooks.n_ok", { vars: { n: s.succeeded } })}${s.failed + s.timedOut ? ` · ${t("runbooks.n_failed", { vars: { n: s.failed + s.timedOut } })}` : ""}` : ""}
       </span>
       <span className="ml-auto text-xs text-muted-foreground">
-        {run.triggeredBy === "schedule" ? "scheduled" : run.requestedBy?.name ?? run.triggeredBy} · {timeAgo(run.createdAt)}
+        {run.triggeredBy === "schedule" ? t("runbooks.by_schedule") : run.requestedBy?.name ?? run.triggeredBy} · {timeAgo(run.createdAt, t)}
       </span>
     </Link>
   );

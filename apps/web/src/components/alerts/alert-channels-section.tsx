@@ -20,12 +20,14 @@ import {
 import { alertsKeys, deleteAlertChannel, fetchAlertChannels, testAlertChannel, updateAlertChannel } from "@/lib/alerts-api";
 import { QuietHoursDialog } from "@/components/maintenance/quiet-hours-dialog";
 import { describeQuietHours } from "@/components/maintenance/maintenance-shared";
+import { useT } from "@/i18n/LangProvider";
 import { AlertChannelDialog } from "./alert-channel-dialog";
 import { AlertDeliveryLog } from "./alert-delivery-log";
 import { ChannelTypeIcon, HealthBadge } from "./channel-type-icon";
 
 /** Settings → Alerts: every alert channel, its health, and the actions on it. Admin only. */
 export function AlertChannelsSection() {
+  const t = useT();
   const qc = useQueryClient();
   const { data, isLoading, isFetching, refetch, error } = useQuery({ queryKey: alertsKeys.list(), queryFn: fetchAlertChannels });
 
@@ -41,20 +43,20 @@ export function AlertChannelsSection() {
   const toggle = useMutation({
     mutationFn: (v: { id: number; enabled: boolean }) => updateAlertChannel(v.id, { enabled: v.enabled }),
     onSuccess: (_d, v) => {
-      toast.success(v.enabled ? "Channel enabled" : "Channel disabled");
+      toast.success(v.enabled ? t("alerts.msg_enabled") : t("alerts.msg_disabled"));
       invalidate();
     },
-    onError: (err) => toast.error((err as Error).message || "Could not update the channel"),
+    onError: (err) => toast.error((err as Error).message || t("alerts.msg_update_failed")),
   });
 
   const remove = useMutation({
     mutationFn: (id: number) => deleteAlertChannel(id),
     onSuccess: () => {
-      toast.success("Channel deleted");
+      toast.success(t("alerts.msg_deleted"));
       setDeleting(null);
       invalidate();
     },
-    onError: (err) => toast.error((err as Error).message || "Could not delete the channel"),
+    onError: (err) => toast.error((err as Error).message || t("alerts.msg_delete_failed")),
   });
 
   async function runTest(ch: AlertChannelDto) {
@@ -65,7 +67,7 @@ export function AlertChannelsSection() {
       else toast.error(`Test to ${ch.name} failed: ${res.error ?? "unknown error"}`);
       invalidate();
     } catch (err) {
-      toast.error((err as Error).message || "Test failed");
+      toast.error((err as Error).message || t("alerts.msg_test_failed"));
     } finally {
       setTestingId(null);
     }
@@ -79,14 +81,14 @@ export function AlertChannelsSection() {
       <CardHeader className="flex flex-row items-start justify-between gap-4 space-y-0">
         <div className="space-y-1">
           <CardTitle className="text-lg flex items-center gap-2">
-            <BellRing className="h-5 w-5 text-amber-500" /> Alert channels
+            <BellRing className="h-5 w-5 text-amber-500" /> {t("alerts.title")}
           </CardTitle>
           <CardDescription>
-            Slack, Teams, Discord, PagerDuty, Telegram, email and signed webhooks. Deliveries are queued, retried with backoff and logged.
+            {t("alerts.desc")}
           </CardDescription>
         </div>
         <div className="flex gap-2 shrink-0">
-          <Button size="sm" variant="outline" onClick={() => refetch()} disabled={isFetching} title="Refresh">
+          <Button size="sm" variant="outline" onClick={() => refetch()} disabled={isFetching} title={t("alerts.refresh")}>
             <RefreshCw className={`h-4 w-4 ${isFetching ? "animate-spin" : ""}`} />
           </Button>
           <Button
@@ -96,7 +98,7 @@ export function AlertChannelsSection() {
               setDialogOpen(true);
             }}
           >
-            <Plus className="h-4 w-4" /> Add channel
+            <Plus className="h-4 w-4" /> {t("alerts.add")}
           </Button>
         </div>
       </CardHeader>
@@ -105,14 +107,13 @@ export function AlertChannelsSection() {
           <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 font-medium">
             <Sparkles className="h-3.5 w-3.5 mt-0.5 shrink-0 text-amber-700 dark:text-amber-400" />
             <span>
-              Free tier: {license.uiChannelCount}/{license.uiChannelLimit} channel used, plus any NOTIFY_* environment channels. RackMap Pro adds unlimited channels,
-              Teams, PagerDuty, routing filters and custom webhook templates.
+              {t("alerts.free_tier", { vars: { used: license.uiChannelCount, limit: license.uiChannelLimit } })}
             </span>
           </div>
         )}
         {data && !data.publicBaseUrl && (
           <p className="text-[11px] text-muted-foreground">
-            Set PUBLIC_BASE_URL on the API to include "Open in RackMap" links in alert messages.
+            {t("alerts.public_base_url")}
           </p>
         )}
 
@@ -120,11 +121,11 @@ export function AlertChannelsSection() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-white/8 bg-white/3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-                <th className="px-3 py-2.5">Channel</th>
-                <th className="px-3 py-2.5">Events</th>
-                <th className="px-3 py-2.5">Health</th>
-                <th className="px-3 py-2.5">Enabled</th>
-                <th className="px-3 py-2.5 text-right">Actions</th>
+                <th className="px-3 py-2.5">{t("alerts.col_channel")}</th>
+                <th className="px-3 py-2.5">{t("alerts.col_events")}</th>
+                <th className="px-3 py-2.5">{t("alerts.col_health")}</th>
+                <th className="px-3 py-2.5">{t("alerts.col_enabled")}</th>
+                <th className="px-3 py-2.5 text-right">{t("alerts.col_actions")}</th>
               </tr>
             </thead>
             <tbody>
@@ -145,7 +146,7 @@ export function AlertChannelsSection() {
               {!isLoading && !error && items.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-3 py-8 text-center text-muted-foreground text-xs">
-                    No alert channels yet. Add one to get server, heartbeat and runbook alerts where your team works.
+                    {t("alerts.empty")}
                   </td>
                 </tr>
               )}
@@ -160,23 +161,23 @@ export function AlertChannelsSection() {
                           <span>{ALERT_CHANNEL_TYPE_LABELS[ch.type]}</span>
                           {ch.secretHint && <span className="font-mono truncate max-w-[14rem]">{ch.secretHint}</span>}
                           {ch.managedBy === "env" && (
-                            <Badge variant="outline" className="text-[9px] px-1.5 py-0" title={`Managed by ${ch.envKey ?? "environment"}`}>
-                              env
+                            <Badge variant="outline" className="text-[9px] px-1.5 py-0" title={t("alerts.env_managed_title", { vars: { key: ch.envKey ?? "environment" } })}>
+                              {t("alerts.badge_env")}
                             </Badge>
                           )}
                           {ch.filters && (
                             <Badge variant="outline" className="text-[9px] px-1.5 py-0">
-                              filtered
+                              {t("alerts.badge_filtered")}
                             </Badge>
                           )}
                           {!ch.licensed && (
-                            <Badge variant="warning" className="text-[9px] px-1.5 py-0" title="Deliveries are suppressed on the current license">
-                              needs Pro
+                            <Badge variant="warning" className="text-[9px] px-1.5 py-0" title={t("alerts.badge_needs_pro_title")}>
+                              {t("alerts.badge_needs_pro")}
                             </Badge>
                           )}
                           {describeQuietHours(ch.quietHours, ch.quietTimezone) && (
                             <Badge variant="outline" className="text-[9px] px-1.5 py-0" title={describeQuietHours(ch.quietHours, ch.quietTimezone) ?? ""}>
-                              <Moon className="h-2.5 w-2.5 mr-0.5" /> quiet hours
+                              <Moon className="h-2.5 w-2.5 mr-0.5" /> {t("alerts.badge_quiet_hours")}
                             </Badge>
                           )}
                         </div>
@@ -204,7 +205,7 @@ export function AlertChannelsSection() {
                   </td>
                   <td className="px-3 py-2.5">
                     <div className="flex items-center justify-end gap-1">
-                      <Button size="icon" variant="ghost" className="h-7 w-7" title="Send test" disabled={testingId === ch.id || !ch.licensed} onClick={() => runTest(ch)}>
+                      <Button size="icon" variant="ghost" className="h-7 w-7" title={t("alerts.tt_test")} disabled={testingId === ch.id || !ch.licensed} onClick={() => runTest(ch)}>
                         {testingId === ch.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
                       </Button>
                       <Button
@@ -228,14 +229,14 @@ export function AlertChannelsSection() {
                       >
                         <Moon className="h-3.5 w-3.5" />
                       </Button>
-                      <Button size="icon" variant="ghost" className="h-7 w-7" title="Delivery log" onClick={() => setLogChannel(ch)}>
+                      <Button size="icon" variant="ghost" className="h-7 w-7" title={t("alerts.tt_log")} onClick={() => setLogChannel(ch)}>
                         <ScrollText className="h-3.5 w-3.5" />
                       </Button>
                       <Button
                         size="icon"
                         variant="ghost"
                         className="h-7 w-7 text-destructive hover:text-destructive"
-                        title={ch.managedBy === "env" ? `Unset ${ch.envKey ?? "the env variable"} and restart to remove` : "Delete"}
+                        title={ch.managedBy === "env" ? t("alerts.env_unmanage", { vars: { key: ch.envKey ?? "the env variable" } }) : t("alerts.tt_delete")}
                         disabled={ch.managedBy === "env"}
                         onClick={() => setDeleting(ch)}
                       >
@@ -264,15 +265,15 @@ export function AlertChannelsSection() {
       <AlertDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete {deleting?.name}?</AlertDialogTitle>
+            <AlertDialogTitle>{t("alerts.delete_title", { vars: { name: deleting?.name ?? "" } })}</AlertDialogTitle>
             <AlertDialogDescription>
-              Alerts stop going to this channel immediately. Its delivery log is deleted with it.
+              {t("alerts.delete_body")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>{t("common.btn_cancel")}</AlertDialogCancel>
             <AlertDialogAction onClick={() => deleting && remove.mutate(deleting.id)} disabled={remove.isPending}>
-              Delete
+              {t("common.btn_delete")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

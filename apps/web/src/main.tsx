@@ -4,6 +4,7 @@ import { RouterProvider, createRouter } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { routeTree } from "./routeTree.gen";
 import { initSecurityLock } from "./lib/security-lock";
+import { LangProvider } from "./i18n/LangProvider";
 import "./styles.css";
 
 if (import.meta.env.VITE_SECURITY_LOCK === "true") {
@@ -41,7 +42,9 @@ if (!root) throw new Error("No #root element");
 createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <LangProvider>
+        <RouterProvider router={router} />
+      </LangProvider>
     </QueryClientProvider>
   </StrictMode>,
 );

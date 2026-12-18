@@ -30,6 +30,7 @@ import {
 } from "@/lib/status-pages-api";
 import { StatusPageFormDialog } from "@/components/status-pages/status-page-form-dialog";
 import { relTime, useMaintenancePermissions } from "@/components/maintenance/maintenance-shared";
+import { useT } from "@/i18n/LangProvider";
 
 /**
  * Status-page administration (T1-4).
@@ -44,6 +45,7 @@ export const Route = createFileRoute("/_auth/status-pages")({
 });
 
 function StatusPagesPage() {
+  const t = useT();
   const qc = useQueryClient();
   const perms = useMaintenancePermissions();
   const [creating, setCreating] = useState(false);
@@ -61,7 +63,7 @@ function StatusPagesPage() {
   const toggleEnabled = useMutation({
     mutationFn: (p: StatusPageDto) => updateStatusPage(p.id, { enabled: !p.enabled }),
     onSuccess: (p) => {
-      toast.success(p.enabled ? "Status page published" : "Status page unpublished");
+      toast.success(p.enabled ? t("status.msg_published") : t("status.msg_unpublished"));
       invalidate();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -85,7 +87,7 @@ function StatusPagesPage() {
   const remove = useMutation({
     mutationFn: (id: number) => deleteStatusPage(id),
     onSuccess: () => {
-      toast.success("Status page deleted");
+      toast.success(t("status.msg_deleted"));
       setDeleting(null);
       invalidate();
     },
@@ -95,9 +97,9 @@ function StatusPagesPage() {
   async function copy(text: string) {
     try {
       await navigator.clipboard.writeText(text);
-      toast.success("Copied");
+      toast.success(t("status.msg_copied"));
     } catch {
-      toast.error("Could not copy — select it manually");
+      toast.error(t("status.msg_copy_failed"));
     }
   }
 
@@ -108,15 +110,15 @@ function StatusPagesPage() {
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-6 py-4 bg-card/40 backdrop-blur-sm">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-foreground flex items-center gap-2">
-            <MonitorDot className="h-5 w-5 text-primary" /> Status pages
+            <MonitorDot className="h-5 w-5 text-primary" /> {t("status.heading")}
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Public uptime pages built from the probes you already run. Nothing about a component you do not list is ever published.
+            {t("status.sub")}
           </p>
         </div>
         {perms.canCreateStatusPage && (
           <Button size="sm" onClick={() => setCreating(true)}>
-            <Plus className="h-4 w-4 mr-1" /> New status page
+            <Plus className="h-4 w-4 mr-1" /> {t("status.new")}
           </Button>
         )}
       </div>
@@ -126,7 +128,7 @@ function StatusPagesPage() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-white/8 bg-white/3">
-                {["", "Page", "Components", "Visibility", "Updated", ""].map((h, i) => (
+                {["", t("status.col_page"), t("status.col_components"), t("status.col_visibility"), t("status.col_updated"), ""].map((h, i) => (
                   <th key={i} className="px-3 py-2.5 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wider">
                     {h}
                   </th>
@@ -151,7 +153,7 @@ function StatusPagesPage() {
               {!isLoading && !isError && items.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-3 py-8 text-center text-muted-foreground text-xs">
-                    No status pages yet. One page with your three most-visible services is usually enough to stop "is it down?" messages.
+                    {t("status.empty")}
                   </td>
                 </tr>
               )}
@@ -162,7 +164,7 @@ function StatusPagesPage() {
                       checked={p.enabled}
                       disabled={toggleEnabled.isPending || !perms.canUpdateStatusPage}
                       onCheckedChange={() => toggleEnabled.mutate(p)}
-                      aria-label={`Enable ${p.name}`}
+                      aria-label={t("status.enable_toggle", { vars: { name: p.name } })}
                     />
                   </td>
                   <td className="px-3 py-2.5">
@@ -170,15 +172,15 @@ function StatusPagesPage() {
                     <code className="text-[11px] text-muted-foreground">/status/{p.slug}</code>
                   </td>
                   <td className="px-3 py-2.5 text-xs text-muted-foreground">
-                    {p.components.filter((c) => !c.hidden).length} shown / {p.components.length} · {p.historyDays}d
+                    {t("status.components_summary", { vars: { shown: p.components.filter((c) => !c.hidden).length, total: p.components.length, days: p.historyDays } })}
                   </td>
                   <td className="px-3 py-2.5">
                     {p.visibility === "token" ? (
                       <Badge variant="warning" className="gap-1">
-                        <KeyRound className="h-3 w-3" /> token
+                        <KeyRound className="h-3 w-3" /> {t("status.vis_token")}
                       </Badge>
                     ) : (
-                      <Badge variant="secondary">public</Badge>
+                      <Badge variant="secondary">{t("status.vis_public")}</Badge>
                     )}
                   </td>
                   <td className="px-3 py-2.5 text-xs text-muted-foreground">{relTime(p.updatedAt)}</td>
@@ -193,7 +195,7 @@ function StatusPagesPage() {
                           params={{ slug: p.slug }}
                           target="_blank"
                           className="text-muted-foreground hover:text-foreground"
-                          title="Open as a visitor"
+                          title={t("status.tt_open")}
                         >
                           <Eye className="h-4 w-4" />
                         </Link>
@@ -205,7 +207,7 @@ function StatusPagesPage() {
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7"
-                          title="Copy link"
+                          title={t("status.tt_copy_link")}
                           onClick={() => copy(window.location.origin + statusPageUrl(p.slug))}
                         >
                           <Copy className="h-3.5 w-3.5" />
@@ -217,7 +219,7 @@ function StatusPagesPage() {
                             size="icon"
                             variant="ghost"
                             className="h-7 w-7"
-                            title="Reveal the share link"
+                            title={t("status.tt_reveal")}
                             disabled={reveal.isPending}
                             onClick={() => reveal.mutate(p.id)}
                           >
@@ -227,7 +229,7 @@ function StatusPagesPage() {
                             size="icon"
                             variant="ghost"
                             className="h-7 w-7"
-                            title="Rotate the token (invalidates the old link)"
+                            title={t("status.tt_rotate")}
                             disabled={rotate.isPending}
                             onClick={() => rotate.mutate(p.id)}
                           >
@@ -241,7 +243,7 @@ function StatusPagesPage() {
                         </Button>
                       )}
                       {perms.canDeleteStatusPage && (
-                        <Button size="icon" variant="ghost" className="h-7 w-7" title="Delete" onClick={() => setDeleting(p)}>
+                        <Button size="icon" variant="ghost" className="h-7 w-7" title={t("status.tt_delete")} onClick={() => setDeleting(p)}>
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       )}
@@ -254,8 +256,7 @@ function StatusPagesPage() {
         </div>
 
         <p className="text-[11px] text-muted-foreground">
-          Every mutating action here is written to the audit log, including revealing or rotating a token and every refused visit to
-          a page.
+          {t("status.audit_note")}
         </p>
       </div>
 
@@ -276,15 +277,14 @@ function StatusPagesPage() {
       <AlertDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete "{deleting?.name}"?</AlertDialogTitle>
+            <AlertDialogTitle>{t("status.delete_title", { vars: { name: deleting?.name ?? "" } })}</AlertDialogTitle>
             <AlertDialogDescription>
-              The published URL stops answering immediately. The inventory and all history are untouched — a status page is only a
-              view onto them.
+              {t("status.delete_body")}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => deleting && remove.mutate(deleting.id)}>Delete</AlertDialogAction>
+            <AlertDialogCancel>{t("common.btn_cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => deleting && remove.mutate(deleting.id)}>{t("common.btn_delete")}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -315,30 +315,30 @@ function TokenDialog({
   onClose: () => void;
   onCopy: (t: string) => void;
 }) {
+  const t = useT();
   if (!secret) return null;
   const url = `${window.location.origin}/status/${secret.page.slug}?token=${secret.token}`;
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{secret.rotated ? "New access link" : "Access link"}</DialogTitle>
+          <DialogTitle>{secret.rotated ? t("status.token_new_title") : t("status.token_title")}</DialogTitle>
           <DialogDescription>
-            Anyone with this link can see the page. It is not stored in the clear anywhere you can read again, so copy it now —
-            Reveal shows it later, and Rotate replaces it.
+            {t("status.token_desc")}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">
           <div className="rounded-md border border-border/60 bg-muted/40 p-3 text-xs font-mono break-all">{url}</div>
           <div className="flex items-start gap-2 text-[11px] text-amber-400">
             <ShieldAlert className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-            This link is a credential. Do not post it in a public channel; rotate it if it leaks.
+            {t("status.token_warning")}
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onCopy(url)}>
-            <Copy className="h-4 w-4 mr-1" /> Copy link
+            <Copy className="h-4 w-4 mr-1" /> {t("status.tt_copy_link")}
           </Button>
-          <Button onClick={onClose}>Done</Button>
+          <Button onClick={onClose}>{t("status.btn_done")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

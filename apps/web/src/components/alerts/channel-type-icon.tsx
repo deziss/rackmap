@@ -2,6 +2,7 @@ import { Hash, Mail, MessageSquare, Send, Siren, Users, Webhook } from "lucide-r
 import type { AlertChannelType, AlertChannelHealth, AlertDeliveryStatus } from "@inv/shared";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { useT } from "@/i18n/LangProvider";
 
 /** Generic (non-brand) glyph per channel type. */
 export function ChannelTypeIcon({ type, className }: { type: AlertChannelType; className?: string }) {
@@ -10,23 +11,24 @@ export function ChannelTypeIcon({ type, className }: { type: AlertChannelType; c
 }
 
 export function HealthBadge({ status, title }: { status: AlertChannelHealth["status"]; title?: string }) {
+  const t = useT();
   if (status === "failing") {
     return (
       <Badge variant="destructive" className="text-[10px]" title={title}>
-        Failing
+        {t("alerts.health_failing")}
       </Badge>
     );
   }
   if (status === "ok") {
     return (
       <Badge variant="success" className="text-[10px]" title={title}>
-        Healthy
+        {t("alerts.health_ok")}
       </Badge>
     );
   }
   return (
     <Badge variant="outline" className="text-[10px] text-muted-foreground" title={title}>
-      No sends yet
+      {t("alerts.health_none")}
     </Badge>
   );
 }
