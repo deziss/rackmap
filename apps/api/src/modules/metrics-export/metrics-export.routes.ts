@@ -4,6 +4,7 @@ import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { byStatus, escapeLabel, renderMetric, type Sample } from "./prom-format.js";
+import { otelStats } from "../../lib/otel.js";
 import { renderGpuSeries } from "./gpu-series.js";
 
 /**
@@ -333,6 +334,46 @@ export const metricsExportRoutes = new Hono()
         "gauge",
         [{ value: activeGrants }],
       ),
+    );
+
+    // Tracing (T3-OTEL): the exporter is in-process and in-memory, so its
+    // counters are per-replica — like the other process gauges here, sum across
+    // instances. Numbers only: `lastError` is deliberately NOT exposed, because
+    // an export error names (or implies) the collector endpoint.
+    const otel = otelStats();
+    blocks.push(
+      renderMetric("rackmap_otel_enabled", "1 when OTel trace export is enabled on this instance (OTEL_ENABLED).", "gauge", [
+        { value: otel.enabled ? 1 : 0 },
+      ]),
+    );
+    blocks.push(
+      renderMetric(
+        "rackmap_otel_spans_total",
+        "Spans by exporter outcome (lifetime counter, reset on restart).",
+        "counter",
+        [
+          { labels: { outcome: "exported" }, value: otel.exportedSpans },
+          { labels: { outcome: "dropped_queue_full" }, value: otel.droppedQueueFull },
+          { labels: { outcome: "dropped_export_failed" }, value: otel.droppedFailed },
+        ],
+      ),
+    );
+    blocks.push(
+      renderMetric(
+        "rackmap_otel_export_batches_total",
+        "OTLP export batches by outcome, including retries (lifetime counter).",
+        "counter",
+        [
+          { labels: { outcome: "sent" }, value: otel.exportedBatches },
+          { labels: { outcome: "failed" }, value: otel.failedBatches },
+          { labels: { outcome: "retried" }, value: otel.retriedBatches },
+        ],
+      ),
+    );
+    blocks.push(
+      renderMetric("rackmap_otel_spans_queued", "Spans waiting in this instance's export queue (bounded by OTEL_BSP_MAX_QUEUE_SIZE).", "gauge", [
+        { value: otel.queued },
+      ]),
     );
 
     // GPU + inference sections. Read-only queries; a deployment with no GPU

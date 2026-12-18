@@ -27,6 +27,7 @@ import { env } from "../../env.js";
 import { writeAuditDirect, type AuditCtx } from "../../lib/audit.js";
 import { AppError, conflict, forbidden, notFound } from "../../lib/errors.js";
 import { can } from "../../lib/permissions.js";
+import { canonicalTraceparent } from "../../lib/otel.js";
 import type { SessionUser } from "../../middleware/session.js";
 import { emitAlert } from "../../services/alerting/emit.js";
 import { assertFeatureEnabled } from "../../services/license.service.js";
@@ -192,6 +193,7 @@ function toRunDto(r: RunRow): RunbookRunDto {
     error: r.error,
     createdAt: r.createdAt.toISOString(),
     approvalExpiresAt: r.status === "pending_approval" ? new Date(r.createdAt.getTime() + approvalTtlMs()).toISOString() : null,
+    traceParent: r.traceParent,
   };
 }
 
@@ -623,6 +625,12 @@ export interface UnattendedRunRequest {
   params: Record<string, string>;
   /** Merged into the audit `after` object (sourceId, inboundId, …). */
   auditExtra?: Record<string, unknown>;
+  /**
+   * Raw `traceparent` header from the webhook sender (T3-OTEL). Untrusted: it
+   * is canonicalized (parse + re-serialize) before storage and dropped when
+   * malformed. Only ids — never used for anything but trace linkage.
+   */
+  traceParent?: string | null;
 }
 
 /** The actor an unattended run is evaluated against: no id, no role, no rights. */
@@ -668,6 +676,7 @@ export async function requestUnattendedRun(
     requestedById: null,
     status,
     dryRun: false,
+    traceParentUpstream: canonicalTraceparent(input.traceParent),
   });
 
   await writeAuditDirect({

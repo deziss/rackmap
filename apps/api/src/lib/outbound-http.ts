@@ -63,9 +63,14 @@ export type OutboundMethod = "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH
  * host unnecessary.
  *
  * `discovery` is NOT in this union: active scanning is raw TCP, not HTTP, so it
-      * cannot ride `requestChecked`. It shares this file's address classification and
+ * cannot ride `requestChecked`. It shares this file's address classification and
  * gets `checkDiscoveryAddressAllowed()` instead, which is the same policy
  * decision in the shape a socket probe can consume.
+ *
+ * `otel` is the T3-OTEL exporter rule: OTLP/HTTP pushes to a collector, which
+ * in practice lives on the LAN. Unlike the other rules it is loopback/private-
+ * only — a public collector endpoint must go through a webhook-style rule, not
+ * this one. See `getOtelPolicy`.
  */
 export type OutboundRule =
   | "slack"
@@ -78,7 +83,8 @@ export type OutboundRule =
   | "bmc"
   | "netbox"
   | "objectstore"
-  | "cloud";
+  | "cloud"
+  | "otel";
 
 export interface ResolvedAddress {
   address: string;
@@ -250,6 +256,31 @@ let metricsPolicy: OutboundPolicy | null = null;
  */
 let bmcPolicy: OutboundPolicy | null = null;
 let objectStorePolicy: OutboundPolicy | null = null;
+let otelPolicy: OutboundPolicy | null = null;
+
+/**
+ * The OTLP/trace-exporter rule (T3-OTEL). It follows the `metrics`/INFERENCE
+ * precedent, not BMC's: a self-hosted collector almost always lives on a
+ * private LAN address over plain http, and the URL is typed in by an admin
+ * exactly like a probe endpoint — so `OTEL_OUTBOUND_ALLOW_PRIVATE` and
+ * `OTEL_OUTBOUND_ALLOW_HTTP` default to true, and a separate knob set keeps
+ * enabling trace export from silently widening what an alert webhook may
+ * reach. What is NOT relaxed: link-local/metadata/reserved addresses are
+ * refused even when allowlisted (an OTLP payload does not belong on a cloud
+ * metadata endpoint and neither does an attacker-selected one), every DNS
+ * answer is checked, the socket is pinned to the checked address, redirects
+ * are never followed, and the response body is capped.
+ */
+function getOtelPolicy(): OutboundPolicy {
+  otelPolicy ??= {
+    allowPrivate: env.OTEL_OUTBOUND_ALLOW_PRIVATE,
+    allowHttp: env.OTEL_OUTBOUND_ALLOW_HTTP,
+    allowlist: env.OTEL_OUTBOUND_ALLOWLIST.split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  };
+  return otelPolicy;
+}
 
 /**
  * The Redfish/BMC policy, computed on its own so the guard for every other
@@ -388,7 +419,9 @@ export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolic
   if (rule === "netbox") return getNetBoxPolicy();
   if (rule === "objectstore") return getObjectStorePolicy();
   if (rule === "cloud") return getCloudPolicy();
-  if (rule === "metrics") {    metricsPolicy ??= {
+  if (rule === "otel") return getOtelPolicy();
+  if (rule === "metrics") {
+    metricsPolicy ??= {
       allowPrivate: env.INFERENCE_OUTBOUND_ALLOW_PRIVATE,
       allowHttp: env.INFERENCE_OUTBOUND_ALLOW_HTTP,
       allowlist: env.INFERENCE_OUTBOUND_ALLOWLIST.split(",")
@@ -420,6 +453,11 @@ export function resetNetBoxPolicyCacheForTests(): void {
 /** Test-only: forget the memoised object-store policy so an env change takes effect. */
 export function resetObjectStorePolicyCacheForTests(): void {
   objectStorePolicy = null;
+}
+
+/** Test-only: forget the memoised OTEL policy so an env change takes effect. */
+export function resetOtelPolicyCacheForTests(): void {
+  otelPolicy = null;
 }
 
 /** Test-only: replace the process-wide policy (null restores the env policy). */
@@ -470,10 +508,12 @@ function envPrefixFor(rule: OutboundRule): string {
   if (rule === "netbox") return "NETBOX";
   if (rule === "objectstore") return "OBJECTSTORE";
   if (rule === "cloud") return "CLOUD_SYNC";
+  if (rule === "otel") return "OTEL";
   return "ALERT";
 }
 
-function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {  const cls = classifyAddress(address);
+function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {
+  const cls = classifyAddress(address);
   if (cls === "blocked") {
     throw new OutboundBlockedError("Destination address is link-local, metadata, multicast or reserved and is always refused");
   }
@@ -564,6 +604,10 @@ export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: Out
     case "objectstore":
       // Generic destination: the address class is still checked (see the tail
       // of this function), but no fixed-host requirement applies.
+      break;
+    case "otel":
+      // The otel policy (loopback/private-only, no redirects) is enforced in
+      // the tail of this function; no fixed-host requirement applies.
       break;
     case "bmc": {
       // Strictest rule here: https always, and the target must be allowlisted

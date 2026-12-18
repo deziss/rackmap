@@ -986,12 +986,25 @@ model RunbookRun {
   /// {total, succeeded, failed, timedOut, cancelled, skipped}
   summary           Json?
   error             String?
+  /// T3-OTEL: W3C traceparent of this run's ROOT span, set by the executor when
+  /// the run starts (null when tracing is off or the trace was not sampled).
+  /// Lets a support ticket quoting a run number be looked up in the operator's
+  /// collector. Carries ids only — trace ids are random, never derived.
+  traceParent  String?
+  /// Same trace id, stored for lookup from the collector side (indexed).
+  traceId      String?
+  /// A webhook sender's `traceparent`, stored at request time when it parsed
+  /// cleanly (see services/webhooks/inbound.ts). The executor continues this
+  /// trace: same trace id, upstream span as parent linkage, upstream sampled
+  /// flag honored. Null for every run not born from an inbound webhook.
+  traceParentUpstream String?
   hostResults       RunbookHostResult[]
   createdAt         DateTime            @default(now())
 
   @@index([status, createdAt])
   @@index([runbookId, createdAt])
   @@index([status, heartbeatAt])
+  @@index([traceId])
   @@map("runbook_run")
 }
 

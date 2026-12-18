@@ -27,6 +27,7 @@ import { startReportScheduler, stopReportScheduler } from "./services/reports/sc
 import { startComplianceScheduler, stopComplianceScheduler } from "./services/compliance/scheduler.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
+import { initOtel, shutdownOtel } from "./lib/otel.js";
 import type { Server } from "node:http";
 
 async function main() {
@@ -35,6 +36,11 @@ async function main() {
 
   // Auto-initialize Licencia license if LICENCIA_LICENSE_KEY is configured in .env
   await autoInitLicenseFromEnv();
+
+  // T3-OTEL: validate the trace exporter's config exactly once and say the
+  // verdict out loud. Off by default; a bad endpoint disables export rather
+  // than failing boot. No I/O happens here.
+  initOtel();
 
   // Mirror NOTIFY_* env configuration into env-managed alert channels.
   await syncEnvAlertChannels().catch((err) => console.error("[alerts] env channel sync failed:", err));
@@ -114,6 +120,10 @@ async function main() {
     stopReportScheduler();
     stopComplianceScheduler();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
+    // Flush the last trace batch AFTER runbook shutdown, so the spans the
+    // shutdown path just produced (hosts cancelled, runs marked lost) go out.
+    // Bounded by one export timeout; never blocks shutdown longer than that.
+    await shutdownOtel();
     (server as unknown as Server).close();
     await prisma.$disconnect().catch(() => {});
     process.exit(0);

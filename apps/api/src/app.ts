@@ -70,6 +70,8 @@ import { serverBmcRoutes, bmcCredentialRoutes } from "./modules/bmc/bmc.routes.j
 import { netboxRoutes } from "./modules/netbox/netbox.routes.js";
 import { objectStoreRoutes, objectStoreBackupRoutes } from "./modules/object-store/object-store.routes.js";
 
+import { otelRoutes } from "./modules/otel/otel.routes.js";
+
 export function createApp() {
   const app = new Hono();
 
@@ -266,6 +268,9 @@ export function createApp() {
   // T3-C cloud inventory sync: provider configs, connection test, sync runs.
   // `manage` (holds a token) is deliberately separate from `run`.
   app.route("/api/v1/cloud-sync", cloudSyncRoutes);
+
+  // T3-OTEL: exporter stats + (opt-in) dev-only span tail. Session + runbook:read.
+  app.route("/api/v1/otel", otelRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

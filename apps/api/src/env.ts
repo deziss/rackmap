@@ -622,6 +622,70 @@ export const EnvSchema = z.object({
   ALERT_OUTBOUND_ALLOWLIST: z.string().default(""),
   ALERT_DELIVERY_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
   ALERT_MAX_EVENT_AGE_MS: z.coerce.number().int().min(60_000).default(21_600_000),
+  // ── T3-OTEL: OpenTelemetry traces of runbook execution ─────────────────────
+  // OTLP/HTTP-JSON traces, hand-rolled (no SDK dependency). OFF by default in
+  // every dimension: OTEL_ENABLED=false means the instrumentation is a no-op
+  // and no span is ever built or sent. Enable only when you also set the
+  // endpoint. Traces carry ids, names, durations, exit codes and bounded error
+  // classes — never commands, parameters, output or credentials. Spans go to
+  // whatever collector you point at, unencrypted unless the endpoint is https;
+  // treat OTEL_EXPORTER_OTLP_HEADERS as a secret (it holds your collector
+  // credential in clear). Full contract in docs/CONFIGURATION.md.
+  OTEL_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  /** Base URL of the collector, e.g. http://otel.example.lan:4318 . The exporter POSTs OTLP/JSON to <endpoint>/v1/traces. Empty = no export (fail-closed, logged). */
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().default(""),
+  /** Extra headers ("k=v,k2=v2"), the standard OTLP name. May carry an `authorization` for the collector — store it like any other .env secret. */
+  OTEL_EXPORTER_OTLP_HEADERS: z.string().default(""),
+  /** resource service.name. */
+  OTEL_SERVICE_NAME: z.string().default("rackmap"),
+  /** resource service.version. Set to the image/app version you deploy; unset means the resource carries no version rather than a guessed one. */
+  OTEL_SERVICE_VERSION: z.string().default(""),
+  /** Extra resource attributes ("k=v,k2=v2"), the standard OTLP name. */
+  OTEL_RESOURCE_ATTRIBUTES: z.string().default(""),
+  /** Head-sampling ratio in [0,1] for runs that start their own trace (parent-based otherwise). Empty = sample everything. */
+  OTEL_TRACES_SAMPLER_ARG: z.string().default(""),
+  /** Bounded exporter queue. Spans beyond it are DROPPED and counted (rackmap_otel_dropped_total{reason="queue_full"}), never buffered without limit. */
+  OTEL_BSP_MAX_QUEUE_SIZE: z.coerce.number().int().min(128).max(200_000).default(4096),
+  OTEL_BSP_MAX_EXPORT_BATCH_SIZE: z.coerce.number().int().min(1).max(512).default(128),
+  /** Max span-end → send latency (the queue drains early when a batch fills). */
+  OTEL_BSP_SCHEDULE_DELAY_MS: z.coerce.number().int().min(200).max(600_000).default(5000),
+  /** Per-export HTTP budget, including any retry. */
+  OTEL_BSP_EXPORT_TIMEOUT_MS: z.coerce.number().int().min(500).max(60_000).default(10_000),
+  /** Total attempts per batch. Only 429/503 are retried, honouring Retry-After. */
+  OTEL_BSP_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(3).default(2),
+  /** Backoff used for 429/503 when the response carries no usable Retry-After. */
+  OTEL_BSP_RETRY_BACKOFF_MS: z.coerce.number().int().min(100).max(60_000).default(1000),
+  /** Cap on any wait a collector's Retry-After can impose. Longer = drop. */
+  OTEL_BSP_MAX_RETRY_WAIT_MS: z.coerce.number().int().min(100).max(60_000).default(10_000),
+  /** How much of the collector's response body is read (errors only; nothing is logged from it). */
+  OTEL_MAX_RESPONSE_BYTES: z.coerce.number().int().min(0).max(65_536).default(4096),
+  /** Keep a bounded in-memory ring of the last 200 spans for GET /api/v1/otel/tail (admin-only, dev aid). Costs one extra serialization per span; default off. */
+  OTEL_TAIL_RING_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  /** Destination policy for the collector — its own set, like INFERENCE_*'s. Self-hosted collectors usually live on private ranges, so private+http default ON (the metrics precedent); link-local/metadata stay refused whatever is set here. */
+  OTEL_OUTBOUND_ALLOW_PRIVATE: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  OTEL_OUTBOUND_ALLOW_HTTP: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  OTEL_OUTBOUND_ALLOWLIST: z.string().default(""),
+  /**
+   * Add the runbook parameter NAMES (never values, in any configuration) to the
+   * run span. Default false: even a name from a webhook-wired source is
+   * information an exported trace does not need. Values are never exported.
+   */
+  RUNBOOK_OTEL_ATTRIBUTE_PARAMS: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
   // ── T2-6 webhooks: outbound event bus ──────────────────────────────────────
   // The outbound side is deliberately NOT separately licensed or feature-flagged:
   // it is the same AlertEvents the channels already get, pushed to one more

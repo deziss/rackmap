@@ -83,6 +83,12 @@ export interface InsertRunInput {
   requestedById: string | null;
   status: "queued" | "pending_approval";
   dryRun: boolean;
+  /**
+   * A webhook sender's already-validated W3C `traceparent` (T3-OTEL). Stored so
+   * the executor continues the SENDER's trace instead of starting its own.
+   * Ids only; null for every run that was not born from an inbound webhook.
+   */
+  traceParentUpstream?: string | null;
 }
 
 /** Insert the run and one `pending` host row per target, atomically. Returns the run id. */
@@ -106,6 +112,7 @@ export async function insertRun(input: InsertRunInput): Promise<number> {
         dryRun: input.dryRun,
         requestedById: input.requestedById,
         status: input.status,
+        traceParentUpstream: input.traceParentUpstream ?? null,
       },
       select: { id: true },
     });

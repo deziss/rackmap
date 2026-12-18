@@ -132,6 +132,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     scoped element walk instead — a mis-parse there can only ever mean a bigger `absent` count,
     never an overwrite), no ARP/ICMP or service fingerprinting, and AWS SigV4 is not shared with
     object storage (`TODO(orchestrator)`: lift one copy into `lib/` if a second consumer appears).
+
+- **T3-OTEL: OpenTelemetry traces of runbook execution.** A runbook run across 200
+  hosts is already a distributed system, and until now it was observable only as
+  database rows. With `OTEL_ENABLED=true` (default **false**), RackMap exports
+  OTLP/HTTP-JSON traces to your collector — a root span per run, one span per host
+  attempt — including the things only the executor can see: time spent waiting on
+  the per-run and global SSH concurrency limits (events, not just durations),
+  approval wait, host timeouts, retries, exit codes, and the `errorCode` enum.
+  Tempo/Jaeger/Honeycomb become the timeline UI; RackMap builds no trace UI.
+  - **Zero new dependencies**: OTLP/HTTP protobuf-JSON hand-rolled on `node:crypto`
+    plus the shared outbound-HTTP guard (`lib/otel.ts`, `lib/otel-attrs.ts`).
+    HTTP/JSON traces only — no gRPC, no protobuf, no metrics/logs exporters, no
+    Prometheus exemplars. Sampling: parent-based plus an optional ratio
+    (`OTEL_TRACES_SAMPLER_ARG`).
+  - **Secrets cannot ride a span.** Attributes come from one module whose types
+    refuse command text, parameter values, and output (only parameter *names*, off
+    by default via `RUNBOOK_OTEL_ATTRIBUTE_PARAMS`). A status-message scrubber
+    redacts secret-shaped assignments, PEM bodies and long base64 blobs as the last
+    line of defense. Proven by a poison-marker test: a real executor run with a
+    poisoned secret parameter, poisoned script and poisoned output, tracing against
+    a fake collector — no marker appears in any request body, header or tail ring.
+  - **Off means off**: with the default the executor cost is one boolean per span
+    site, no allocation, no socket, and the run keeps `traceParent=null`. Export
+    failures (dead/slow/refusing collector) count drops on `/api/v1/metrics`
+    (`rackmap_otel_spans_total{outcome}`, `rackmap_otel_export_batches_total`,
+    `rackmap_otel_spans_queued`, `rackmap_otel_enabled`) and NEVER fail or delay a
+    run — bounded queue, batch + timer, single-flight, retry-once on 429/503
+    honouring `Retry-After`. Fail-closed endpoint validation at boot: a bad
+    endpoint disables export with a logged reason instead of crashing or leaking.
+  - **Correlation both ways** (migration `20261218150000_t3_otel_trace_link`):
+    `RunbookRun` gains `traceParent`, `traceId` (indexed) and
+    `traceParentUpstream`. A webhook sender's W3C `traceparent` is parsed strictly,
+    canonicalized, stored, and its trace CONTINUED (same trace id, upstream span as
+    parent, sender's sampled flag honored); malformed/oversized headers store
+    nothing. `traceParent` is exposed on the run DTO and the run detail page shows
+    the short trace id, so a ticket quoting run #123 opens directly in the
+    collector.
+  - **Ops surface**: destination policy is its own knob set (`OTEL_OUTBOUND_*`,
+    private+http default allowed like the metrics/collector precedent;
+    link-local/metadata refused whatever is set — SSRF tested). New
+    `GET /api/v1/otel/stats` (runbook:read) and dev-only
+    `GET /api/v1/otel/tail` (admin, behind `OTEL_TAIL_RING_ENABLED=false`; it is a
+    verification window over the last 200 spans, NOT a trace UI). The collector
+    sees run ids, runbook names and hostnames — same trust level as the metrics
+    scrape — and `OTEL_EXPORTER_OTLP_HEADERS` may hold a collector credential in
+    `.env`. Full contract in `docs/CONFIGURATION.md`.
 - **T2-5: Scheduled reports.** Inventory, patch-compliance, SSL-expiry and access-review
   reports rendered to PDF/CSV on a cron and emailed — from data the install already has, with
   the same queries the UI screens use, so a report and the screen cannot disagree.

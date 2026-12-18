@@ -1423,6 +1423,80 @@ RUNBOOK_OUTPUT_MAX_BYTES=262144
 RUNBOOK_APPROVAL_TTL_HOURS=24
 ```
 
+### Tracing (OpenTelemetry, T3-OTEL)
+
+RackMap can emit OpenTelemetry **traces of runbook execution** to your collector
+over OTLP/HTTP (JSON). It is **off by default**: with `OTEL_ENABLED=false` (the
+shipped default) the process behaves byte-for-byte as it did before this feature
+and opens no connection to any collector.
+
+What a trace contains: one root span per run and one span per host attempt —
+run/runbook ids and name, host id + hostname, timings (including the time spent
+waiting on the per-run and global SSH concurrency limits, which is where "the
+run was slow" usually actually lives), exit codes, the `errorCode` enum, counts.
+**What it never contains: script text, commands, parameter values, stdout/stderr,
+credentials.** Parameter *names* only, and only if you explicitly turn
+`RUNBOOK_OTEL_ATTRIBUTE_PARAMS` on (their values may be secrets, so the default
+and the recommendation are both off). Read this list before pointing traces at a
+collector you do not fully control: it ships run ids, runbook names and
+hostnames, and a webhook-triggered run continues the *sender's* trace id.
+
+```ini
+OTEL_ENABLED=false
+# Base URL of your collector; /v1/traces is appended if not already the path.
+# e.g. http://otel-collector:4318  |  https://otlp.honeycomb.io
+OTEL_EXPORTER_OTLP_ENDPOINT=
+# Static request headers ("k=v,k2=v2") — how you send a collector token.
+# It lives in .env like every other credential here; keep .env at 0600.
+OTEL_EXPORTER_OTLP_HEADERS=
+OTEL_SERVICE_NAME=rackmap
+# Recorded as service.version when set; empty omits it (invented versions lie).
+OTEL_SERVICE_VERSION=
+# Extra resource attributes ("k=v,k2=v2"), the standard OTLP name.
+OTEL_RESOURCE_ATTRIBUTES=
+# Head sampling for runs that start their own trace ([0,1]; empty = all).
+# Webhook-continued traces honor the SENDER's sampled flag instead.
+OTEL_TRACES_SAMPLER_ARG=
+
+# Bounded batch exporter (in-memory; spans are dropped, never blocked, when the
+# collector is down — drop counters are on /api/v1/metrics as rackmap_otel_*).
+OTEL_BSP_MAX_QUEUE_SIZE=4096
+OTEL_BSP_MAX_EXPORT_BATCH_SIZE=128
+OTEL_BSP_SCHEDULE_DELAY_MS=5000
+OTEL_BSP_EXPORT_TIMEOUT_MS=10000
+# 1 = never retry. 429/503 retry ONCE, honouring Retry-After.
+OTEL_BSP_MAX_ATTEMPTS=2
+OTEL_BSP_RETRY_BACKOFF_MS=1000
+OTEL_BSP_MAX_RETRY_WAIT_MS=10000
+OTEL_MAX_RESPONSE_BYTES=4096
+
+# Collector destination policy — its own knobs, like INFERENCE_*/BMC_*.
+# Self-hosted collectors usually live on private ranges, so both default true
+# (a collector on a PUBLIC host still needs at least allow-private semantics:
+# link-local/metadata addresses are refused whatever you set here).
+OTEL_OUTBOUND_ALLOW_PRIVATE=true
+OTEL_OUTBOUND_ALLOW_HTTP=true
+OTEL_OUTBOUND_ALLOWLIST=
+
+# Dev aid: keep the last 200 serialized spans in memory for
+# GET /api/v1/otel/tail (session + runbook:read). Costs one extra serialization
+# per span on every replica; leave off in production.
+OTEL_TAIL_RING_ENABLED=false
+
+# Names-only escape hatch, off by default (see the warning above).
+RUNBOOK_OTEL_ATTRIBUTE_PARAMS=false
+```
+
+Verified at boot, fail-closed: `OTEL_ENABLED=true` with a missing,
+unparseable, non-http(s) or credential-bearing endpoint **disables export** and
+logs the reason once — it never crashes the API and never sends anywhere.
+Tracing is also correlation, both directions: the run detail page shows the run's
+trace id (and the API exposes it as `traceParent` on the run DTO), so a ticket
+quoting run #123 can be opened directly in Tempo/Jaeger. This is not a trace
+backend: there is no span UI in RackMap, no metrics or logs exporter, and no
+gRPC/protobuf — OTLP/HTTP-JSON traces only, hand-rolled on purpose
+(zero new dependencies).
+
 ### Bulk / fleet actions (T2-3)
 
 ```ini

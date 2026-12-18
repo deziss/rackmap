@@ -22,6 +22,7 @@ import { env } from "../../env.js";
 import { conflict, notFound, validationError } from "../../lib/errors.js";
 import { decryptSecretDetailed, encryptSecret } from "../../lib/crypto.js";
 import { writeAuditDirect } from "../../lib/audit.js";
+import { canonicalTraceparent } from "../../lib/otel.js";
 import { verifyWebhookSignature } from "../alerting/formatters/webhook.js";
 import { sanitizeError, truncate } from "../alerting/formatters/common.js";
 import { requestUnattendedRun } from "../../modules/runbooks/runbook.service.js";
@@ -593,7 +594,11 @@ export async function ingest(req: IngestRequest): Promise<IngestResult> {
   }
 
   if (source.runbookId) {
-    const outcome = await dispatchRunbook(source, payload);
+    // T3-OTEL: a sender's `traceparent` is trace context, not payload. It is
+    // canonicalized here ( parse + re-serialize → null when malformed ) so an
+    // anonymous sender can never store an arbitrary-length string on the run,
+    // and it is NOT added to KEPT_HEADERS (inbound rows keep identity only).
+    const outcome = await dispatchRunbook(source, payload, canonicalTraceparent(req.headers["traceparent"]));
     actions.push(outcome.kind);
     runbookRunId = outcome.runId;
     attemptRows.push(outcome.attempt);
@@ -759,6 +764,7 @@ export function buildNote(template: string, payload: JsonValue): string {
 async function dispatchRunbook(
   source: { id: number; name: string; runbookId: number | null; runbookParams: unknown },
   payload: JsonValue,
+  traceParent: string | null,
 ): Promise<{ kind: WebhookActionKind; runId: number | null; attempt: Prisma.WebhookInboundAttemptCreateManyInboundInput }> {
   const runbookId = source.runbookId!;
   const rb = await prisma.runbook.findFirst({
@@ -793,6 +799,7 @@ async function dispatchRunbook(
       actorLabel: `webhook source "${source.name}" (#${source.id})`,
       params,
       auditExtra: { sourceId: source.id, webhookRequiredApproval: rb.requireApproval, webhookRunAs: rb.runAs },
+      traceParent,
     }, "webhook");
     return {
       kind: "runbook_dispatch",
