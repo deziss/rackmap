@@ -78,6 +78,7 @@ export const statement = {
    * scan, not the power to change anything on the host.
    */
   container: ["read", "manage"],
+  /**
    * T2-7 forecasting. `read` sees the projections; `manage` is the on-demand
    * "recompute this host now" action, which is a read-only SSH metrics fetch
    * plus derived rows — it changes nothing on the target host.
