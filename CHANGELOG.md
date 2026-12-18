@@ -8,6 +8,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **T4-IaC: declarative inventory from `rackmap.yaml`.** RackMap can now be
+  reconciled **from** a file kept in Git — locations, racks, servers, services,
+  tags and maintenance windows — the mirror image of the NetBox publisher. Like
+  that feature, the **plan is the product**: `POST /api/v1/iaac/plan` returns a
+  per-object create/update/restore/delete/protected/skip diff with field-level
+  `{from, to}` changes and a stated reason for every skip or protection (mirrors
+  the NetBox dry-run UX on purpose), and `POST /api/v1/iaac/apply` consumes a
+  planId exactly once before it expires (`IAC_PLAN_TTL_MINUTES`), or re-plans
+  the identical document and refuses anything it would not have shown you.
+  `confirm: true` is mandatory on every path.
+  - **`IacRun` / `IacRunItem` / `IacManaged`** (migration
+    `20261221000000_t4_iac_rackmap_file`). The run is the audit trail you can
+    replay (`GET /iaac/runs/:planId`): counts, per-object outcomes, reasons.
+    `IacManaged` is the **provenance table** carrying the one invariant the
+    feature is built on: a prune may delete only rows the importer itself
+    created. A hand-created row is `protected` and always will be, and a human
+    edit through the normal server / service / rack / window route clears a
+    managed row's provenance **at that moment** — the human took it over.
+  - **No secrets, by construction, at three layers.** A key-name deny-list
+    (`password`, `token`, `sshkey`, `passphrase`, … case- and
+    punctuation-insensitive at any depth) runs on the raw parsed tree and
+    refuses the whole document, echoing **paths only, never values**; Zod
+    admits no credential field beyond `credential: vault:<name>`, which is a
+    by-name **annotation** RackMap never resolves (servers store an opaque
+    sealed password, not a name — stated, not faked); and export never emits
+    credentials at all, so `pull` → commit → `apply` cannot move secret matter
+    in either direction. The file is always safe for Git.
+  - **Prune is three yeses deep**: `prune: true` on the request AND
+    `IAC_ALLOW_PRUNE=true` AND `iaac.apply` (admin-only). Servers and services
+    are **soft-deleted** only, deletes run in reverse dependency order, and a
+    rack / location / tag still in use is skipped with a reason rather than
+    force-deleted. Re-adding a pruned server to the file restores the same row
+    (never a twin).
+  - **A hand-rolled YAML subset, deliberately.** `rackmap-file.ts` (zero deps)
+    parses block mappings/sequences, flow lists, quoted scalars, bool/null/int/
+    float and comments — and refuses anchors, aliases, tags, merge keys,
+    multi-document streams, tabs, duplicate keys, flow mappings, `yes/no/on/
+    off` booleans and complex keys **with line numbers**. A general YAML library
+    is a bigger dependency than the rest of the API's surface and brings
+    alias-bombs and merge-key semantics an inventory file must not have; the
+    serializer is deterministic (fixed key order) so `git diff` on an exported
+    file shows only real changes, and round-trip stability is tested.
+  - **Creates reuse the existing services** (licence quota, slug and hash
+    paths included) — an over-quota licence skips individual servers with a
+    stated reason instead of half-applying. Objects may reference things the
+    same file creates (dependency order + virtual registry); unresolvable
+    references skip with reasons. `GET /iaac/export` is secret-free and
+    deterministic with optional `?location=`/`?tag=` filters and a
+    parents-closure. `apps/api/scripts/iaac.ts` (`pnpm iaac plan|apply|pull|
+    runs`) drives it all from CI. Permissions `iaac.read`/`.plan` (editor+) and
+    `iaac.apply` (admin); plan/apply/export audited; whole feature off with
+    `IAC_ENABLED=false`. 101 tests including format round-trip, secret-gate,
+    prune-safety (hand-created survival, human handoff) and route RBAC.
+    Format, semantics and honest v1 limits: [docs/iac.md](docs/iac.md).
 - **T3-A: Publish to NetBox.** RackMap becomes the collection layer for a NetBox
   CMDB: it PUSHES what it already knows (locations, racks, servers, their IPs,
   tags and services) into NetBox and never reads edits back. Push-only is a

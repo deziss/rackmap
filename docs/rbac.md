@@ -41,6 +41,9 @@ by the API; the UI hides what you cannot do.
 | Publish to NetBox (`netbox.read`): targets (masked), preview diff, test connection, run history | ✓ | ✓ | — |
 | Publish to NetBox (`netbox.manage`): target CRUD — attach/replace the sealed CMDB token | ✓ | — | — |
 | Publish to NetBox (`netbox.sync`): start and cancel a sync run | ✓ | — | — |
+| IaC (`iaac.read`): export `rackmap.yaml`, plan/apply run history — the export is secret-free by construction | ✓ | ✓ | — |
+| IaC (`iaac.plan`): dry-run a `rackmap.yaml` (writes nothing but the plan record) | ✓ | ✓ | — |
+| IaC (`iaac.apply`): consume a plan and change inventory; with `prune`, delete rows iaac itself created (also needs `IAC_ALLOW_PRUNE`) — a hand-created row is never deletable by anyone | ✓ | — | — |
 | Object storage (`objectStore.read`): where dumps go, copy counts, bucket listing, retention DRY run | ✓ | ✓ | — |
 | Object storage (`objectStore.test`): connection test, ship now (outbound calls) | ✓ | ✓ | — |
 | Object storage (`objectStore.manage`): point RackMap at a different bucket/endpoint | ✓ | — | — |

@@ -266,6 +266,19 @@ GET    /api/v1/netbox/syncs/:runId                         One run's counters
 GET    /api/v1/netbox/syncs/:runId/items                   Per-object results, in apply order, with exact payloads sent
 POST   /api/v1/netbox/syncs/:runId/cancel                  Cooperative cancel at the next object boundary
 
+# Infrastructure as Code (T4, iaac:read / :plan / :apply). rackmap.yaml IN: the file
+# is reconciled into RackMap. The plan is mandatory reading — apply consumes a planId
+# (or re-plans the same document) and needs confirm:true. No request or response ever
+# carries a secret value: a credential-looking KEY refuses the whole document (paths
+# only are echoed); credential: vault:<name> is a by-name annotation. Prune deletes
+# ONLY rows iaac created (provenance); a hand-created row is reported `protected`.
+# All three routes answer 403 unless IAC_ENABLED. docs/iac.md.
+POST   /api/v1/iaac/plan                                {text | document} (+prune?) -> diff + counts + planId (20/5min; audited; writes nothing but the plan record)
+POST   /api/v1/iaac/apply                               {planId | text/document} + confirm:true (+prune?) -> per-object results (5/10min; audited; plan usable once)
+GET    /api/v1/iaac/export                              Deterministic secret-free rackmap.yaml (?location=&tag=) (application/yaml attachment; 30/5min; audited)
+GET    /api/v1/iaac/runs                                Plan/apply history, newest first
+GET    /api/v1/iaac/runs/:planId                        One run: counts, per-object outcomes with reasons
+
 # Inbound ingest (anonymous; mounted BEFORE API-key auth so a sender's own
 # Authorization / X-Api-Key header is payload, not a credential RackMap checks)
 POST   /api/v1/events/ingest/:token                       Record, annotate, tag or dispatch. Never 401/403:

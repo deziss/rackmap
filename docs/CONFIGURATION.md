@@ -1003,6 +1003,38 @@ Periodic sync is not wired into the scheduler in this build: run it from the UI,
 `POST /api/v1/cloud-sync/configs/:id/sync` from cron with an API token. The `trigger:
 "scheduled"` path exists in the service for whoever wires it.
 
+### Infrastructure as Code — `rackmap.yaml` (T4)
+
+```ini
+# Master switch for the declarative-inventory feature (/api/v1/iaac, the iaac
+# CLI). false (not the default) makes every route answer 403 — the cheapest
+# "make this install inert" lever while a GitOps pipeline is being reviewed.
+IAC_ENABLED=true
+
+# Ceiling on the byte size of one rackmap.yaml, applied BEFORE parsing. 1 MiB
+# covers a 5000-host file with room for comments. Raise deliberately.
+IAC_MAX_FILE_BYTES=1048576
+
+# Second lock on deletion (the first is `prune: true` on the request, the
+# third is the iaac.apply permission). false means a prune NEVER deletes:
+# managed rows missing from the file are reported `protected` instead. Set it
+# false on an install where nothing may ever be deleted by a robot.
+IAC_ALLOW_PRUNE=true
+
+# How long a plan stays applicable. An expired plan is refused, not applied.
+IAC_PLAN_TTL_MINUTES=30
+
+# Most objects one plan (and therefore one apply) may cover.
+IAC_MAX_OBJECTS=10000
+```
+
+The file never carries secrets: any credential-looking key name refuses the
+whole document, and `credential: vault:<name>` is a by-name annotation that
+apply never resolves. Deletion (prune) touches only rows this feature created
+— a hand-created or human-taken-over row is protected by construction. Full
+format spec, semantics and the honest list of v1 limits:
+[iac.md](iac.md).
+
 ### Browser SSH terminal (admin-only)
 
 `SSH_ENABLED` gates **only** the interactive terminal; other features still run
