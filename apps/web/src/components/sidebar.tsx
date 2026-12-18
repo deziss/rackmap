@@ -30,6 +30,7 @@ import {
   HeartPulse,
   PlayCircle,
   PackageCheck,
+  Container,
   Cpu,
   GitCompareArrows,
   TimerReset,
@@ -68,6 +69,7 @@ type NavPath =
   | "/heartbeats"
   | "/runbooks"
   | "/patches"
+  | "/containers"
   | "/drift"
   | "/access-grants"
   | "/gpu"
@@ -119,6 +121,7 @@ const navSections: NavSection[] = [
       { to: "/runbooks", label: "Runbooks", icon: PlayCircle, roles: ["admin", "editor"] },
       { to: "/heartbeats", label: "Heartbeats", icon: HeartPulse },
       { to: "/patches", label: "Patches", icon: PackageCheck, roles: ["admin", "editor"] },
+      { to: "/containers", label: "Containers", icon: Container, permission: "container.read" },
       { to: "/drift", label: "Drift", icon: GitCompareArrows, roles: ["admin", "editor"] },
       { to: "/gpu", label: "GPU Fleet", icon: Cpu },
       { to: "/access-grants", label: "Access Grants", icon: TimerReset, roles: ["admin", "editor"] },
