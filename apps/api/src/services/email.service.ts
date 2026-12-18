@@ -25,6 +25,13 @@ export interface SendEmailOptions {
   subject: string;
   html: string;
   text?: string;
+  /**
+   * Binary attachments (T2-5 scheduled reports: the CSV/PDF artifacts).
+   * `content` is the file's bytes; nodemailer Base64-encodes it. Nothing here
+   * inspects or logs the content — a report body is fleet data, and the mail
+   * layer is not allowed to become a second copy of it.
+   */
+  attachments?: { filename: string; content: Buffer; contentType?: string }[];
 }
 
 /** SMTP is not configured at all: retrying will not help. */
@@ -51,6 +58,7 @@ function toMail(options: SendEmailOptions) {
     subject: options.subject,
     html: options.html,
     text: options.text || options.html.replace(/<[^>]+>/g, ""), // simple text fallback
+    ...(options.attachments?.length ? { attachments: options.attachments } : {}),
   };
 }
 

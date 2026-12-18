@@ -60,6 +60,7 @@ import { rackRoutes } from "./modules/racks/rack.routes.js";
 import { webhookIngestRoutes } from "./modules/webhooks/ingest.routes.js";
 import { webhookRoutes } from "./modules/webhooks/webhook.routes.js";
 import { forecastRoutes } from "./modules/forecasts/forecast.routes.js";
+import { reportRoutes } from "./modules/reports/report.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -228,6 +229,8 @@ export function createApp() {
   app.route("/api/v1/webhooks", webhookRoutes);
   // T2-7 forecasting: latest projection per server/mount plus load baselines.
   app.route("/api/v1/forecasts", forecastRoutes);
+  // T2-5 scheduled reports: definition CRUD, run history, generate-now, download.
+  app.route("/api/v1/reports", reportRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

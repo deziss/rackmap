@@ -211,8 +211,14 @@ export async function importServers(
   return result;
 }
 
-export async function exportServers(filters: Record<string, string | undefined>): Promise<Buffer> {
-  const where: Prisma.ServerWhereInput = {
+/**
+ * The WHERE clause behind every server extract (xlsx export, JSON export, and
+ * since T2-5 the scheduled asset-inventory report). Extracted so a report cannot
+ * drift from what the "Export" button produced: one list of supported filters,
+ * one predicate, three consumers.
+ */
+export function serverExportWhere(filters: Record<string, string | undefined>): Prisma.ServerWhereInput {
+  return {
     deletedAt: null,
     ...(filters.q ? {
       OR: [
@@ -232,7 +238,14 @@ export async function exportServers(filters: Record<string, string | undefined>)
     ...(filters.allocatedToId ? { allocatedToId: Number(filters.allocatedToId) } : {}),
     ...(filters.serverTypeId ? { serverTypeId: Number(filters.serverTypeId) } : {}),
     ...(filters.status ? { lastStatus: filters.status } : {}),
+    // Added for the T2-5 asset-inventory report, which scopes by environment.
+    // Additive: no existing caller passes it, so no existing export changes.
+    ...(filters.environment ? { environment: filters.environment } : {}),
   };
+}
+
+export async function exportServers(filters: Record<string, string | undefined>): Promise<Buffer> {
+  const where = serverExportWhere(filters);
 
   const servers = await prisma.server.findMany({
     where,
