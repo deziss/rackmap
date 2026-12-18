@@ -346,18 +346,21 @@ function normalisePorts(ports: number[], label: string): number[] {
 }
 
 /**
- * Largest host prefix (i.e. the smallest range) that still fits the ceiling.
- * Used only to phrase a refusal helpfully: "your /8 is too big; /22 is the
- * largest range this install will scan".
+ * The LARGEST range (smallest prefix) that still fits the ceiling. Used only to
+ * phrase a refusal helpfully: "your /8 is too big; /22 is the largest range this
+ * install will scan".
  */
 function prefixThatFits(family: 4 | 6, ceiling: number): number {
   const bits = family === 4 ? 32 : 128;
   const floorPrefix = family === 4 ? 0 : 64;
-  const max = BigInt(Math.max(1, ceiling));
-  for (let prefix = bits; prefix >= floorPrefix; prefix -= 1) {
+  const max = BigInt(Math.max(1, Math.floor(ceiling)));
+  // Ascending: the FIRST prefix whose count fits is the LARGEST range that fits,
+  // which is the advice an operator wants ("a /26 is the biggest I can ask for").
+  // Counting downwards would answer "/32 or smaller" — true, and useless.
+  for (let prefix = floorPrefix; prefix <= bits; prefix += 1) {
     if (2n ** BigInt(bits - prefix) <= max) return prefix;
   }
-  return floorPrefix;
+  return bits;
 }
 
 /**
@@ -370,8 +373,17 @@ export async function startScan(args: StartScanArgs): Promise<StartScanResult> {
     throw new ScanPolicyError("DISABLED", "Subnet discovery is disabled (set DISCOVERY_ENABLED=true to enable it)");
   }
   const ports = normalisePorts(args.ports, "ports");
-  const requestedBanner = args.sshBannerPorts ?? ports.filter((p) => DEFAULT_SSH_BANNER_PORTS.includes(p));
-  const sshBannerPorts = normalisePorts(requestedBanner, "sshBannerPorts").filter((p) => ports.includes(p));
+  /**
+   * Banner ports are allowed to be EMPTY — that simply means "read no banner",
+   * the normal case for a scan of [80, 443]. Only an explicitly supplied list is
+   * validated as a port list; the derived default (whichever of `ports` is 22)
+   * must not go through the "at least one port" rule, or scanning a non-SSH
+   * range would be impossible.
+   */
+  const sshBannerPorts =
+    args.sshBannerPorts === undefined
+      ? ports.filter((p) => DEFAULT_SSH_BANNER_PORTS.includes(p))
+      : normalisePorts(args.sshBannerPorts, "sshBannerPorts").filter((p) => ports.includes(p));
 
   let cidr: Cidr;
   try {
