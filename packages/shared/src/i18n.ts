@@ -170,8 +170,11 @@ export function validateTranslations(
   }
   for (const k of enKeys) {
     if (!(k in tr)) continue;
-    const enPh = placeholders(en[k] ?? "").join(",");
-    const trPh = placeholders(tr[k] ?? "").join(",");
+    // Compare placeholder *sets*, not order: interpolation is name-based, so
+    // "Showing {from}–{to} of {total}" legitimately reorders in other
+    // languages ("{total} में से {from}–{to}").
+    const enPh = [...placeholders(en[k] ?? "")].sort().join(",");
+    const trPh = [...placeholders(tr[k] ?? "")].sort().join(",");
     if (enPh !== trPh) {
       errors.push(`${locale}: placeholders for ${k} differ (en [${enPh}] vs ${locale} [${trPh}])`);
     }
