@@ -362,6 +362,43 @@ export const AUDIT_ACTIONS = [
   /** An inventory export was downloaded — a read, but of EVERYTHING, so it is
    * audited like the other bulk reads. */
   "iaac.export",
+
+  // ── T4-AUTH enterprise auth ───────────────────────────────────────────────
+  // IdP connection edits are audited WITHOUT secret material (secretEnc never
+  // enters the payload; DTOs carry hasSecret only).
+  "auth.idp_create",
+  "auth.idp_update",
+  "auth.idp_delete",
+  "auth.idp_test",
+  "auth.group_mapping_create",
+  "auth.group_mapping_delete",
+  "auth.policy_update",
+  "auth.scim_token_create",
+  "auth.scim_token_revoke",
+  /** SCIM write that landed (create/update/delete of a user or group member). */
+  "auth.scim_write",
+  "auth.passkey_create",
+  "auth.passkey_delete",
+  /** A passkey assertion (success or failure; failures carry the reason). */
+  "auth.passkey_authenticate",
+  /** A login that completed with a passkey instead of a password. */
+  "auth.sign_in_passkey",
+  /** A login that completed through SSO *session handoff* (audit anchor for
+   *  the callback route; auth.sso_sign_in carries the IdP-side detail). */
+  "auth.sign_in_sso",
+  /** Clone indicator: a passkey's sign counter went DOWN (spec §7.2). */
+  "security.sign_count_anomaly",
+  /** A sign-in that completed through an IdP rather than a password. */
+  "auth.sso_sign_in",
+  /** Password login refused by enforced-SSO; the refusal itself is the event. */
+  "auth.sso_login_refused",
+  /** JIT provisioning created an account (pending or active). */
+  "auth.jit_create",
+  "auth.jit_approve",
+  "auth.jit_reject",
+  /** Password login refused because the org MFA policy passed its deadline. */
+  "auth.mfa_enforced_refused",
+  "auth.recovery_codes_regenerate",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

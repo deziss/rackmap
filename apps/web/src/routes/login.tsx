@@ -1,12 +1,29 @@
 import { createFileRoute, Link, useRouter } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { authClient } from "@/lib/auth-client";
+import { signInWithPasskey, redeemOneTimeToken } from "@/lib/auth-admin-api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { Eye, EyeOff, Loader2, Sparkles } from "lucide-react";
+import { Eye, EyeOff, Fingerprint, Loader2, LogIn, Sparkles } from "lucide-react";
 import { RackMapLogo } from "@/components/rackmap-logo";
+
+/** T4-AUTH: what the sign-in page may offer, from the unauthenticated config. */
+interface PublicAuthConfig {
+  allowSelfSignup?: boolean;
+  passkeys?: boolean;
+  sso?: { id: string; displayName: string }[];
+}
+
+/** Fragments never reach server logs, which is why SSO/passkey handoffs report
+ *  through them (see sso.routes.ts). Map the codes to human sentences here —
+ *  the raw values are fixed codes, never IdP text. */
+const SSO_ERROR_TEXT: Record<string, string> = {
+  "idp-refused": "Your identity provider refused the sign-in.",
+  "missing-params": "The sign-in came back incomplete. Try again.",
+  "unknown-or-expired-sso-attempt": "That sign-in attempt expired. Start again.",
+};
 
 /**
  * Better Auth answers a request whose Origin is not trusted with 403 "Invalid origin" — two
@@ -36,18 +53,25 @@ function LoginPage() {
   const router = useRouter();
   const [mode, setMode] = useState<"signin" | "register">("signin");
   // Self-registration is opt-in (ALLOW_SELF_SIGNUP). Ask the server before
-  // offering a form that would only fail.
+  // offering a form that would only fail. T4-AUTH: the same config call also
+  // carries the SSO buttons and the passkey flag.
   const [allowSelfSignup, setAllowSelfSignup] = useState(false);
+  const [sso, setSso] = useState<{ id: string; displayName: string }[]>([]);
+  const [passkeysEnabled, setPasskeysEnabled] = useState(false);
+  const [hashNotice, setHashNotice] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     fetch("/api/v1/public/config", { credentials: "include" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((cfg) => {
-        if (!cancelled && cfg && typeof cfg.allowSelfSignup === "boolean") {
+      .then((cfg: PublicAuthConfig | null) => {
+        if (cancelled || !cfg) return;
+        if (typeof cfg.allowSelfSignup === "boolean") {
           setAllowSelfSignup(cfg.allowSelfSignup);
           if (!cfg.allowSelfSignup) setMode("signin");
         }
+        if (Array.isArray(cfg.sso)) setSso(cfg.sso);
+        if (typeof cfg.passkeys === "boolean") setPasskeysEnabled(cfg.passkeys);
       })
       .catch(() => {
         /* keep registration hidden when the flag cannot be read */
@@ -56,11 +80,34 @@ function LoginPage() {
       cancelled = true;
     };
   }, []);
+
+  // T4-AUTH handoff fragments: `#ott=` (SSO succeeded), `#ssoPending=1`
+  // (JIT approval queue), `#ssoError=` (refusal). Redeem the OTP immediately,
+  // then strip it so a refresh or a shared URL cannot replay a dead token.
+  useEffect(() => {
+    const hash = typeof window === "undefined" ? "" : window.location.hash;
+    if (!hash) return;
+    const params = new URLSearchParams(hash.replace(/^#/, ""));
+    const ott = params.get("ott");
+    const ssoError = params.get("ssoError");
+    const pending = params.get("ssoPending");
+    if (!ott && !ssoError && !pending) return;
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (ssoError) setHashNotice(SSO_ERROR_TEXT[ssoError] ?? "Single sign-on failed. Try again or use another method.");
+    else if (pending) setHashNotice("Your account is waiting for an administrator to approve it. You can sign in once it is approved.");
+    else if (ott) {
+      redeemOneTimeToken(ott)
+        .then(() => void router.navigate({ to: "/" }))
+        .catch(() => setHashNotice("That sign-in link expired. Start again."));
+    }
+  }, [router]);
+
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
 
   async function handleSignIn(e: React.FormEvent) {
     e.preventDefault();
@@ -76,6 +123,21 @@ function LoginPage() {
       toast.error("Sign in failed");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handlePasskeySignIn() {
+    setPasskeyBusy(true);
+    try {
+      // Discoverable-credential mode: pass the typed email when present so an
+      // account with many keys can narrow the prompt (the server filters by it).
+      await signInWithPasskey(email.trim() || undefined);
+      await router.navigate({ to: "/" });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Passkey sign-in failed";
+      if (!/cancel/i.test(msg)) toast.error(msg);
+    } finally {
+      setPasskeyBusy(false);
     }
   }
 
@@ -195,6 +257,42 @@ function LoginPage() {
               )}
             </Button>
           </form>
+
+          {/* T4-AUTH: hash-delivered notices (SSO refusal / JIT approval queue) */}
+          {hashNotice && (
+            <div className="mt-4 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-600 dark:text-amber-400">
+              {hashNotice}
+            </div>
+          )}
+
+          {/* T4-AUTH: passwordless options. SSO buttons only render when an
+              admin enabled a connection; passkeys are free on every plan. */}
+          {!isRegister && (sso.length > 0 || passkeysEnabled) && (
+            <div className="mt-5 space-y-2.5">
+              {(sso.length > 0 || passkeysEnabled) && <div className="flex items-center gap-3 text-[11px] uppercase tracking-wide text-muted-foreground"><div className="h-px flex-1 bg-border" />or<div className="h-px flex-1 bg-border" /></div>}
+              {sso.map((p) => (
+                <Button
+                  key={p.id}
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  onClick={() => {
+                    const back = encodeURIComponent(window.location.pathname + window.location.search);
+                    window.location.href = `/api/v1/public/sso/start/${encodeURIComponent(p.id)}?returnTo=${back}`;
+                  }}
+                >
+                  <LogIn className="h-4 w-4 mr-2" />
+                  Continue with {p.displayName}
+                </Button>
+              ))}
+              {passkeysEnabled && (
+                <Button type="button" variant="outline" className="w-full" disabled={passkeyBusy} onClick={() => void handlePasskeySignIn()}>
+                  {passkeyBusy ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Fingerprint className="h-4 w-4 mr-2" />}
+                  Sign in with a passkey
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
         <p className="mt-4 text-center text-sm text-muted-foreground">

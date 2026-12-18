@@ -284,7 +284,7 @@ export function deleteService(id: number) {
 }
 
 export function fetchMe() {
-  return apiFetch<{ id: string; email: string; name: string; role: string; can: Record<string, any>; features: { sshEnabled: boolean } }>("/api/v1/me");
+  return apiFetch<{ id: string; email: string; name: string; role: string; can: Record<string, any>; features: { sshEnabled: boolean }; mfaDeadlineAt?: string | null }>("/api/v1/me");
 }
 
 export function fetchPreferences() {

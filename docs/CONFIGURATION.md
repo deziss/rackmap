@@ -273,6 +273,57 @@ AUTH_LOGIN_ACCOUNT_RATE_LIMIT_WINDOW=60
 ALLOW_SELF_SIGNUP=false
 ```
 
+### Enterprise authentication (passkeys, SSO, SCIM, MFA)
+
+Everything here is **off by default** — with these unset, RackMap behaves exactly as
+it did before enterprise auth existed. These values seed the policy row on first use;
+after that, **Admin → Authentication** edits the row and the page shows which fields
+these variables keep pinned. IdP sign-in, SSO enforcement, JIT, group mapping, SCIM
+and MFA enforcement additionally require the licence tier named in
+[docs/auth.md](auth.md#licence-gates); passkeys are free and always on.
+
+```ini
+# Policy defaults (the admin page is the source of truth afterwards).
+AUTH_OIDC_ENABLED=false
+AUTH_SSO_ENFORCED=false
+AUTH_JIT_PROVISIONING=false
+AUTH_JIT_REQUIRE_APPROVAL=true
+AUTH_DEFAULT_JIT_ROLE=viewer
+AUTH_GROUP_MAPPING_ENABLED=false
+AUTH_SCIM_ENABLED=false
+AUTH_MFA_REQUIRED=false
+AUTH_MFA_GRACE_DAYS=14
+
+# Comma-separated. UNSET/empty = any domain may still use a password
+# (pre-enterprise behaviour). Set it before turning on SSO enforcement.
+# AUTH_ALLOWED_EMAIL_DOMAINS=corp.example.com
+
+# One email exempt from SSO + MFA enforcement. Last-resort door: read fresh on
+# every sign-in, so setting it and restarting the API recovers a lockout with no
+# DB access. Unset it again once the IdP is healthy.
+# AUTH_BREAK_GLASS_USER=you@corp.example.com
+
+# Passkey rpId/name. Set AUTH_WEBAUTHN_RP_ID when a CDN or several hostnames
+# front the instance; otherwise the request origin's host is used.
+# AUTH_WEBAUTHN_RP_ID=rackmap.example.com
+AUTH_WEBAUTHN_RP_NAME=RackMap
+
+# Outbound policy for IdP traffic (discovery, JWKS, token exchange). Default is
+# closed: an admin-typed issuer reaching 169.254.169.254 is an SSRF that steals
+# cloud credentials. A private/self-hosted IdP is an explicit opt-in.
+AUTH_IDP_OUTBOUND_ALLOW_PRIVATE=false
+AUTH_IDP_OUTBOUND_ALLOW_HTTP=false
+# AUTH_IDP_OUTBOUND_ALLOWLIST=idp.internal.example.com
+AUTH_IDP_TIMEOUT_MS=5000
+```
+
+The OIDC redirect URI to register at the IdP is
+`https://<your-rackmap-origin>/api/v1/public/sso/callback`, and SCIM lives at
+`https://<your-rackmap-origin>/scim/v2` — the SCIM base URL must therefore be
+reachable by the IdP without an `/api/v1` rewrite. Per-IdP recipes (Keycloak, Entra
+ID, Google Workspace, Okta), the break-glass runbook and SCIM curl examples are in
+[docs/auth.md](auth.md).
+
 ### Encryption & passphrases
 
 **Tier 1 — database at-rest encryption.** Accepts either a 32-byte base64 key

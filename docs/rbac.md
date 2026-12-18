@@ -61,6 +61,9 @@ by the API; the UI hides what you cannot do.
 | Runbooks: view, preview targets, run, cancel, rerun | ✓ | ✓ ⁴ | — |
 | Runbooks: author, edit, delete | ✓ | — | — |
 | Runbooks: approve a run (not your own) | ✓ | — | — |
+| Authentication (`authConfig.read`): policy, IdP connections (`hasSecret` only, never the secret), mappings, JIT approvals, SCIM tokens | ✓ | — | — |
+| Authentication (`authConfig.manage`): policy writes, IdP CRUD + secret rotation, mapping CRUD, approve/reject JIT, issue/revoke SCIM tokens | ✓ | — | — |
+| Your own passkeys: register, list, remove; sign in with a passkey | ✓ | ✓ | ✓ |
 | Tracing: exporter stats (`/api/v1/otel/stats`, `runbook.read`) | ✓ | ✓ | — |
 | Tracing: dev span tail (`/api/v1/otel/tail`; admin, and only with `OTEL_TAIL_RING_ENABLED`) | ✓ | — | — |
 | MCP: view settings & token book, `/api/v1/mcp-admin` reads (`mcp.read`) | ✓ | — | — |

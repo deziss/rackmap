@@ -51,3 +51,5 @@ export * from "./schemas/cloud-sync.js";
 export * from "./schemas/mcp.js";
 
 export * from "./schemas/iaac.js";
+
+export * from "./schemas/auth.js";

@@ -132,6 +132,9 @@ export function buildPermissionMap(role: string): Record<string, boolean> {
     ["iaac.read", "iaac", "read"],
     ["iaac.plan", "iaac", "plan"],
     ["iaac.apply", "iaac", "apply"],
+
+    ["authConfig.read", "authConfig", "read"],
+    ["authConfig.manage", "authConfig", "manage"],
   ];
   return Object.fromEntries(checks.map(([key, r, a]) => [key, can(role, r, a)]));
 }

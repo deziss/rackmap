@@ -76,6 +76,12 @@ import { otelRoutes } from "./modules/otel/otel.routes.js";
 import { mcpRoutes, llmsRoutes } from "./modules/mcp/mcp.routes.js";
 import { mcpAdminRoutes } from "./modules/mcp/mcp-admin.routes.js";
 
+// ── T4-AUTH enterprise auth ──────────────────────────────────────────────
+import { ssoPublicRoutes } from "./modules/enterprise-auth/sso.routes.js";
+import { scimRoutes } from "./modules/enterprise-auth/scim.routes.js";
+import { authAdminRoutes } from "./modules/enterprise-auth/auth-admin.routes.js";
+import { passkeyRoutes } from "./modules/enterprise-auth/passkey.routes.js";
+
 export function createApp() {
   const app = new Hono();
 
@@ -195,6 +201,17 @@ export function createApp() {
   // 401 by RackMap's API-key layer before the ingest handler sees the token.
   app.route("/api/v1/events/ingest", webhookIngestRoutes);
 
+  // T4-AUTH SSO entry/callbacks: PUBLIC (an unauthenticated browser starts a
+  // sign-in), mounted before apiKeyAuth for the same reason as the three above.
+  app.route("/api/v1/public", ssoPublicRoutes);
+
+  // T4-AUTH SCIM 2.0 server: mounted BEFORE apiKeyAuth because SCIM senders
+  // carry their OWN Authorization header (the bearer token is the SCIM
+  // credential); RackMap's API-key layer must never see it first — same mount
+  // argument as the webhook ingest comment above. The gate inside re-checks
+  // licence/policy per request; a disabled server validates nothing at all.
+  app.route("/scim/v2", scimRoutes);
+
   // Accept `Authorization: Bearer sk_...` anywhere under /api/v1. This only
   // ATTACHES a user when a valid key is presented; `requireSession` on each
   // route group still decides whether authentication is required, so public
@@ -296,6 +313,10 @@ export function createApp() {
   // T4-MCP: admin book for MCP tokens + the settings view. Session + `mcp:read`
   // /`mcp:manage` per route; the machine-facing half is mounted above.
   app.route("/api/v1/mcp-admin", mcpAdminRoutes);
+
+  // T4-AUTH: admin Authentication page surface + the user-facing passkey list.
+  app.route("/api/v1/auth-admin", authAdminRoutes);
+  app.route("/api/v1/passkeys", passkeyRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

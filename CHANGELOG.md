@@ -651,6 +651,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 9 new `OBJECTSTORE_*` environment variables, documented with bounds and
     reasoning in `docs/CONFIGURATION.md`; `docs/{deployment,api,rbac}.md` updated.
 
+- **T4-AUTH: enterprise authentication — passkeys, OIDC SSO, JIT, group mapping, SCIM,
+  enforced MFA.** The single-admin login becomes a login an organisation can govern,
+  with **no new runtime dependency**: the WebAuthn ceremony, the OIDC relying party, the
+  SCIM server and the licence gate are written on `node:crypto`, `fetch` and the pieces
+  Better Auth 1.7.30 already ships (`oneTimeToken`, `twoFactor` with recovery codes,
+  `multiSession`). better-auth 1.7.30 ships **no** passkey, SAML or SCIM plugin, which is
+  why these are in-tree rather than a plugin list.
+  - **`AuthPolicy` / `IdpConnection` / `IdpGroupMapping` / `AuthPendingUser` /
+    `Passkey` / `PasskeyChallenge` / `SsoFlow` / `ScimToken`** (migration
+    `20261221000000_t4_enterprise_auth`). One policy row, seeded from `AUTH_*` env and
+    edited afterwards in the UI; the row reports `locked` so the page disables any input
+    an env-imposed floor pins.
+  - **Passkeys, free on every tier** (`lib/webauthn.ts`, `/api/v1/passkeys/*`). WebAuthn
+    Level 3 by hand: minimal CBOR decoder, attestation-object handling, authenticator-data
+    parser, ES256/RS256 verification, `rpId`/origin checks derived from the request (or
+    `AUTH_WEBAUTHN_RP_ID`). A credential's signature counter is stored, so a *decreasing*
+    counter raises `security.sign_count_anomaly` — the clone signal — without blocking the
+    sign-in, because bricking someone's only key on a pass-manager counter bug is the
+    worse failure. Sign-in ends in a **one-time token** (hashed at rest, 60 s, one shot,
+    redeemed at `/api/auth/one-time-token/verify`) carried in a **URL fragment**, since a
+    fragment never reaches a `Referer:` header or a server log. Deliberate limits are
+    documented, not hidden: no attestation trust roots / AAGUID allow-list, `fido-u2f` and
+    `EdDSA` recognised on the wire but refused rather than "verified" by a path that does
+    not verify them.
+  - **OIDC SSO** (`services/idp.service.ts`, `/api/v1/public/sso/*`). Discovery, **PKCE
+    `S256`**, `state`, `nonce`, JWKS fetch with a cache, `id_token` verification (RS256 +
+    ES256), and a one-shot 10-minute `SsoFlow` row for the redirect. Any failure leaves the
+    API on `${WEB_ORIGIN}/login#ssoError=…` — the API never renders an HTML error page. The
+    client secret is **sealed into the vault envelope** (AAD bound to the connection) and no
+    endpoint can return it: DTOs carry `hasSecret`, and rotation is write-only, so
+    `authConfig.read` is not credential theft. IdP traffic gets its **own outbound rule**
+    (`idp`) — private/link-local and plain `http://` issuers refused unless explicitly
+    allowed, because an admin-typed issuer reaching `169.254.169.254` is the SSRF shape that
+    drains cloud credentials.
+  - **JIT provisioning + approval queue, group → role mapping, enforced SSO.** Unknown SSO
+    subject ⇒ account at `jitDefaultRole` (default `viewer`), optionally pre-disabled and
+    waiting in Approvals. Mapping matches exactly or by `prefix:*` subtree, highest
+    `precedence` wins with ties resolving to the more restrictive role, `admin` requires
+    `allowSuperAdmin` on the matched rule, and **mapping on with no match falls back to the
+    JIT default** — which is what makes leaving an IdP group demote you. A `mappings/preview`
+    endpoint runs a draft rule set against pasted claims, so nobody tests governance by
+    logging in as themselves. Enforced SSO refuses passwords in a *before*-hook, so the
+    password is never compared, with one identical message for unknown and governed
+    addresses (no existence oracle), and it leaves exactly two doors: **accounts that own a
+    passkey** — a WebAuthn assertion is a phishing-resistant proof whose origin check lives
+    inside the signature, and it does not need the IdP to be reachable, which is the shape
+    Entra and Google document for enforced-SSO rollouts — and **`AUTH_BREAK_GLASS_USER`**,
+    read fresh per sign-in so a dead IdP is recovered by editing the environment and
+    restarting, with no database access required.
+  - **SCIM 2.0 server at `/scim/v2`** (`modules/enterprise-auth/scim.routes.ts`,
+    `services/scim.service.ts`): discovery documents, `Users` CRUD with filters and
+    `startIndex`/`count` pagination, `PATCH` add/replace/remove, `204`-idempotent delete
+    (soft ban, never a hard delete), and **read-only derived `Groups`** (`role:admin` /
+    `role:editor` / `role:viewer`) — a role-changing `PATCH` is refused with `403` rather
+    than accepted and ignored. Gate order is policy-then-token, so with SCIM off a garbage
+    token gets `403`, never `401`: no oracle. Okta's full-sync `PUT` without `active`
+    preserves an existing SCIM ban instead of quietly re-enabling someone, and the
+    break-glass account cannot be deprovisioned over SCIM at all. Bearer tokens are
+    reveal-once, SHA-256 at rest, instantly revocable, and are the **audit actor**
+    (`scim:okta-prod`) rather than a phantom user.
+  - **MFA enforcement with grace.** `mfaRequired` stamps `mfaDeadlineAt` at sign-in
+    (anchored on the policy-enable date, not on each login, so grace cannot be refreshed by
+    logging out and back in) and the Security page shows the countdown. Past the deadline the
+    hook deletes the session the sign-in just created and calls better-auth's own
+    `deleteSessionCookie` so the `403` cannot smuggle a live cookie onto the wire. People who
+    already had 2FA are untouched; recovery codes stay better-auth's.
+  - **UI**: new **Admin → Authentication** page (Policy / Identity providers with a
+    per-connection mapping dialog and live-claims preview / Approvals / SCIM tokens with
+    reveal-once), passkey management and the MFA banner on **Settings → Security**, and SSO
+    buttons + a passkey sign-in button on the login page, all driven by the public config.
+  - **RBAC:** new `authConfig` family, **admin-only on both halves** — it is the
+    privilege-escalation primitive (an IdP connection with `admin` group mapping is a
+    self-service admin maker), so neither editor nor viewer holds it. All 23 new audit
+    actions are `security`-category and audited, including every policy diff.
+  - **Licence gate is a second axis**, not a 13th `LicenseFeature`: `AuthFeature` in
+    `packages/shared/src/schemas/auth.ts` (`free` = passkeys;
+    `pro` = +`sso_oidc`, `jit_provisioning`; `enterprise` = +`sso_enforced`,
+    `group_mapping`, `scim`, `mfa_enforced`), resolved table-driven like
+    `license.service.ts`. Gated **writes** fail closed with an upgrade sentence; every
+    **read** keeps working, so a lapsed licence never disables auth or blocks debugging it,
+    and `passkeys` never reaches a gate.
+  - 17 new `AUTH_*` environment variables, documented with bounds and reasoning in
+    `docs/CONFIGURATION.md`; new **`docs/auth.md`** (per-IdP recipes for Keycloak, Entra ID,
+    Google Workspace and Okta, the redirect URI, SCIM curl examples, the break-glass
+    runbook, and the SAML omission stated as an omission), plus `docs/{features,rbac,open-core}.md`.
+  - **SAML is not implemented and says so.** No plugin ships, and hand-rolled XML
+    signature canonicalisation is the historical CVE factory; an OIDC↔SAML broker
+    registered as a connection covers the same admin jobs. See `docs/auth.md`.
+
 ### Changed
 - **Network Traffic panel rebuilt to match the CPU and Memory panels.** The Live Metrics
   net card was a flat list of every interface with raw RX/TX numbers — unusable on a box
@@ -706,6 +795,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   suite).
 
 ### Tests
+- **Enterprise auth (T4-AUTH).** 122 new tests in five suites, all against the real
+  database and the real crypto, with **no outbound network at all**: an in-process fake
+  OIDC IdP (`http.createServer` + a generated RS256 keypair and JWKS) drives the whole
+  SSO flow including expired/wrong-issuer/wrong-nonce/wrong-audience tokens, and an
+  in-test fake WebAuthn authenticator (hand-written CBOR encoder, authenticator-data
+  builder, real ES256 signatures) registers and asserts credentials. Suites: policy and
+  licence gates (22), SSO end-to-end (17), passkeys (36), SCIM (30), enforced SSO + MFA
+  deadline (17). Writing them found **two real production bugs**, both in crypto calls:
+  `node:crypto`'s `verify(algorithm, data, key, signature)` was being invoked with the
+  signature and key swapped (so a correct SSO/passkey signature could never verify —
+  fixed in `idp.service.ts` and `lib/webauthn.ts`), and `parseAuthData` sliced the
+  `rpIdHash` as 16 bytes where SHA-256 is 32 (fixed). Both are pinned by tests that fail
+  on the old line.
 - 179 new tests (33 outbound event bus, 74 per-route guards and secret redaction,
   72 inbound ingest). Full API suite: **2239 passed / 85 files** (from a 2060/82 baseline).
   Every production fix above is mutation-checked: removing the behaviour fails the tests.

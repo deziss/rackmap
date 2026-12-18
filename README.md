@@ -170,6 +170,7 @@ covers what Cockpit, Uptime Kuma, NetBox, JumpServer, Lansweeper, Pulseway and V
 | **[API overview](docs/api.md)** | Every REST endpoint group and the role or permission it demands |
 | **[Roles and permissions](docs/rbac.md)** | The full admin / editor / viewer matrix and the approval flows |
 | **[Encryption & vault](docs/encryption.md)** | At-rest encryption, envelope encryption, passphrase change and recovery |
+| **[Authentication](docs/auth.md)** | Passkeys, OIDC SSO (Keycloak/Entra/Google/Okta recipes), JIT + group mapping, SCIM 2.0, MFA enforcement, break-glass runbook |
 | **[Architecture](docs/architecture.md)** | Monorepo layout, data flows, tech stack |
 | **[Webhooks](docs/webhooks.md)** | Inbound and outbound trust model, signing, replay, the runbook mark |
 | **[API keys & integrations](docs/integrations.md)** | Scoped keys, Ansible dynamic inventory, Prometheus exporter and SD |
