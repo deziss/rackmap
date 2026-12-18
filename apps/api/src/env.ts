@@ -1045,6 +1045,30 @@ export const EnvSchema = z.object({
    * manual editor save is NEVER debounced (an operator expects their save).
    */
   FILES_VERSION_MIN_INTERVAL_SEC: z.coerce.number().int().min(0).max(86_400).default(0),
+
+  // ── T5-FM-TRANSFER: generated rsync/scp/rclone/aws commands + transfer tokens ──
+  /**
+   * Sub-switch for the transfer-command surface. Unset (or "auto") = follow
+   * FILES_ENABLED, resolved after the parse like FILES_EDIT_ENABLED. When
+   * false, POST /files/roots/:ident/transfer-commands answers 404 like an
+   * unmounted path — generating commands is part of the feature, not separate
+   * from it.
+   */
+  FILES_TRANSFER_ENABLED: z.enum(["true", "false", "auto"]).optional(),
+  /**
+   * Lifetime of a short-lived download token minted by the transfer dialog
+   * (curl + `${RACKMAP_TOKEN}` flow). It rides the existing API-keys seam:
+   * sha256-hashed at rest, revoked or expired like any key, role-capped at
+   * viewer. Bounded to 24 h — a transfer credential that outlives the transfer
+   * is how standing secrets are born.
+   */
+  FILES_TRANSFER_TOKEN_TTL_MIN: z.coerce.number().int().min(1).max(1440).default(15),
+  /**
+   * Hard cap on paths per generated request. A 10 000-argument rsync line is
+   * not a copy-pasteable command, it is an ARG_MAX incident; the dialog shows
+   * one command block per path, so this also bounds the response size.
+   */
+  FILES_TRANSFER_MAX_PATHS: z.coerce.number().int().min(1).max(200).default(200),
 }).refine(
   (data) => {
     const raw = (data.APP_ENCRYPTION_PASSPHRASE || data.APP_ENCRYPTION_KEY || "").trim();
@@ -1135,8 +1159,17 @@ const filesEditEnabled =
       ? false
       : parsed.data.FILES_ENABLED;
 
+// T5-FM-TRANSFER: same tri-state idiom — unset follows the master switch.
+const filesTransferEnabled =
+  parsed.data.FILES_TRANSFER_ENABLED === "true"
+    ? true
+    : parsed.data.FILES_TRANSFER_ENABLED === "false"
+      ? false
+      : parsed.data.FILES_ENABLED;
+
 export const env = {
   ...parsed.data,
   FILES_EDIT_ENABLED: filesEditEnabled,
+  FILES_TRANSFER_ENABLED: filesTransferEnabled,
   TRUSTED_ORIGINS: resolvedTrustedOrigins,
 };

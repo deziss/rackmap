@@ -328,6 +328,18 @@ export const AUDIT_ACTIONS = [
   "file.version_diff",
   "file.blob_gc",
   "file.store_over_budget",
+  // T5-FM-TRANSFER: generated transfer commands and the short-lived download
+  // tokens that make them runnable. `file.command` names the tool set, the
+  // direction and the REDACTED command text (see auditSafeText — the same
+  // function the response DTO passes through, so there is one redaction and
+  // therefore one thing to audit). Paths are included on purpose: a command can
+  // only be generated where the operator can already browse.
+  "file.command",
+  /** A short-lived (default 15 min) viewer-scoped download token was minted.
+   * Revocation is NOT a files action: it goes through DELETE /api/v1/api-keys
+   * /:id and audits api_key.revoke like every other token, so there is no
+   * second revoke verb here. */
+  "file.transfer_token",
   /** Remote retention run. Emitted once per run (dry-run included) with prefix, age and outcomes. */
   "object_store.retention_prune",
   /** Retention refused to run (missing/unsafe prefix, disabled destination). A near-miss worth keeping. */

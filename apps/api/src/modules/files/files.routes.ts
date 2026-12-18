@@ -20,6 +20,7 @@ import { rootsRoutes } from "./roots.routes.js";
 import { browseRoutes } from "./browse.routes.js";
 import { previewRoutes } from "./preview.routes.js";
 import { editRoutes } from "./edit.routes.js";
+import { transferRoutes } from "./transfer.routes.js";
 
 export const filesRoutes = new Hono()
   .route("/roots", rootsRoutes)
@@ -28,4 +29,7 @@ export const filesRoutes = new Hono()
   // the read-only ssh mounts/block-device view of a server (docs/files.md).
   .route("/", previewRoutes)
   // fm-edit: text editing over CAS + the local version store (docs/files.md §10).
-  .route("/", editRoutes);
+  .route("/", editRoutes)
+  // fm-transfer: generated rsync/scp/rclone/aws commands + short-lived pull
+  // tokens, assembled from RackMap rows only (docs/files.md "Moving files…").
+  .route("/", transferRoutes);
