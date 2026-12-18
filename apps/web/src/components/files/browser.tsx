@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff } from "lucide-react";
+import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff, Images, List, HardDrive } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -8,8 +8,13 @@ import { useT } from "@/i18n/LangProvider";
 import { fmtBytes, fmtDateTime } from "@/i18n/format";
 import { getActiveLocale } from "@/i18n/t";
 import { cn } from "@/lib/utils";
+import { fetchPreferences, updatePreferences } from "@/lib/queries";
 import { browseList, browseDownloadUrl, filesKeys, type FileRootDto, type VfsEntry } from "@/lib/files-api";
 import { kindOf } from "./kinds";
+import { Gallery } from "./gallery";
+import { Lightbox } from "./lightbox";
+import { MountsView } from "./mounts-view";
+import { emptySelection, selectAllIn, toggleInSelection, type FileSelection } from "./selection";
 
 /**
  * One-pane file browser over a single root.
@@ -27,7 +32,7 @@ import { kindOf } from "./kinds";
  * carries an attachment disposition + CSP sandbox + nosniff, so no JS blob
  * round trip is needed and a middle click behaves.
  */
-export function Browser({ root }: { root: FileRootDto }) {
+export function Browser({ root, onSelectRoot }: { root: FileRootDto; onSelectRoot?: (slug: string) => void }) {
   const t = useT();
   const locale = getActiveLocale();
   const [dir, setDir] = useState("");
@@ -35,6 +40,23 @@ export function Browser({ root }: { root: FileRootDto }) {
   // more pages OR not loaded; the token value itself drives the second query).
   const [tokens, setTokens] = useState<Record<string, string>>({});
   const [hidden, setHidden] = useState(false);
+  // fm-view: view mode (list ⇄ gallery, per-user preference) + mounts panel +
+  // lightbox target. Gallery is an OPERATOR PREFERENCE (files.viewMode), stored
+  // through the existing /me/preferences seam like every other saved view —
+  // never localStorage-only, per the slice brief.
+  type ViewMode = "list" | "gallery" | "mounts";
+  const [view, setView] = useState<ViewMode>("list");
+  const [openPath, setOpenPath] = useState<string | null>(null);
+  const [selection, setSelection] = useState<FileSelection>(emptySelection);
+  const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferences, staleTime: 300_000 });
+  useEffect(() => {
+    const v = prefs.data?.filesViewMode;
+    if (v === "gallery" || v === "list") setView(v);
+  }, [prefs.data]);
+  function switchView(next: ViewMode) {
+    setView(next);
+    if (next !== "mounts") void updatePreferences({ filesViewMode: next }).catch(() => {});
+  }
 
   const token = dir in tokens ? tokens[dir] : undefined;
   const first = useQuery({
@@ -110,6 +132,19 @@ export function Browser({ root }: { root: FileRootDto }) {
           );
         })}
         <span className="flex-1" />
+        <div className="flex items-center rounded-md border border-white/10 p-0.5" role="group" aria-label={t("files.gallery_toggle")}>
+          <Button variant={view === "list" ? "secondary" : "ghost"} size="sm" onClick={() => switchView("list")} title={t("files.gallery_back_to_list")} aria-pressed={view === "list"}>
+            <List className={cn("h-4 w-4", view === "list" && "text-primary")} />
+          </Button>
+          <Button variant={view === "gallery" ? "secondary" : "ghost"} size="sm" onClick={() => switchView("gallery")} title={t("files.gallery_toggle")} aria-pressed={view === "gallery"}>
+            <Images className={cn("h-4 w-4", view === "gallery" && "text-primary")} />
+          </Button>
+          {root.kind === "ssh" && root.serverId != null && (
+            <Button variant={view === "mounts" ? "secondary" : "ghost"} size="sm" onClick={() => setView("mounts")} title={t("files.mounts_meta")} aria-pressed={view === "mounts"}>
+              <HardDrive className={cn("h-4 w-4", view === "mounts" && "text-primary")} />
+            </Button>
+          )}
+        </div>
         <Button variant="ghost" size="sm" onClick={() => setHidden((v) => !v)} title={t("files.list.toggle_hidden")}>
           <EyeOff className={cn("h-4 w-4", hidden && "text-amber-400")} />
         </Button>
@@ -119,29 +154,74 @@ export function Browser({ root }: { root: FileRootDto }) {
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto">
-        <table className="w-full text-sm">
-          <thead className="sticky top-0 bg-card/90 backdrop-blur text-left text-xs uppercase tracking-wide text-muted-foreground">
-            <tr>
-              <th className="px-4 py-2 font-medium">{t("files.list.name")}</th>
-              <th className="px-4 py-2 font-medium text-right">{t("files.list.size")}</th>
-              <th className="px-4 py-2 font-medium text-right">{t("files.list.modified")}</th>
-              <th className="px-4 py-2" />
-            </tr>
-          </thead>
-          <tbody>
-            {entries.length === 0 && (
+        {view === "mounts" && root.kind === "ssh" ? (
+          <MountsView root={root} onOpenRoot={onSelectRoot} />
+        ) : view === "gallery" ? (
+          <Gallery
+            root={root}
+            entries={entries}
+            canRead
+            featureOff={false}
+            loading={false}
+            hasMore={!!merged?.first.nextToken}
+            selection={selection}
+            onSelectionChange={setSelection}
+            onOpen={(e) => setOpenPath(e.path)}
+            pageKey={`${root.slug}:${dir}`}
+          />
+        ) : (
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 bg-card/90 backdrop-blur text-left text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
-                <td colSpan={4} className="px-4 py-10 text-center text-muted-foreground">
-                  {t("files.list.empty")}
-                </td>
+                <th className="w-8 px-4 py-2">
+                  <button
+                    type="button"
+                    className="text-xs text-muted-foreground hover:text-foreground"
+                    onClick={() => setSelection((s) => (s.count >= entries.length ? emptySelection() : selectAllIn(entries)))}
+                    title={t("files.gallery_select_all")}
+                    aria-label={t("files.gallery_select_all")}
+                  >
+                    ☑
+                  </button>
+                </th>
+                <th className="px-4 py-2 font-medium">{t("files.list.name")}</th>
+                <th className="px-4 py-2 font-medium text-right">{t("files.list.size")}</th>
+                <th className="px-4 py-2 font-medium text-right">{t("files.list.modified")}</th>
+                <th className="px-4 py-2" />
               </tr>
-            )}
-            {entries.map((e) => (
-              <Row key={e.path} entry={e} root={root} locale={locale} onOpen={openDir} />
-            ))}
-          </tbody>
-        </table>
-        {merged?.first.nextToken && (
+            </thead>
+            <tbody>
+              {entries.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-10 text-center text-muted-foreground">
+                    {t("files.list.empty")}
+                  </td>
+                </tr>
+              )}
+              {entries.map((e) => (
+                <Row
+                  key={e.path}
+                  entry={e}
+                  root={root}
+                  locale={locale}
+                  onOpen={openDir}
+                  selected={selection.has(e.path)}
+                  onToggle={
+                    e.type === "file"
+                      ? (shift) =>
+                          setSelection((s) => {
+                            void shift;
+                            return toggleInSelection(s, e.path);
+                          })
+                      : undefined
+                  }
+                  onPreview={(entry) => setOpenPath(entry.path)}
+                />
+              ))}
+            </tbody>
+          </table>
+        )}
+        {view !== "mounts" && merged?.first.nextToken && (
           <div className="p-3 text-center">
             <Button variant="outline" size="sm" onClick={loadMore} disabled={next.isFetching}>
               {next.isFetching ? t("common.btn_saving") : t("files.list.load_more")}
@@ -149,27 +229,74 @@ export function Browser({ root }: { root: FileRootDto }) {
           </div>
         )}
       </div>
+      {selection.count > 0 && (
+        <div className="flex items-center gap-2 border-t border-white/10 bg-card/60 px-4 py-2 text-xs" role="status">
+          {/* selection lives here so fm-ops's dialogs get one obvious mount point */}
+          <span>{t("files.gallery_selected_n", { count: selection.count })}</span>
+          <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => setSelection(emptySelection())}>
+            ✕
+          </button>
+        </div>
+      )}
+      <Lightbox root={root} entries={entries} openPath={openPath} onOpenPath={setOpenPath} />
     </div>
   );
 }
 
-function Row({ entry, root, locale, onOpen }: { entry: VfsEntry; root: FileRootDto; locale: string; onOpen: (p: string) => void }) {
+function Row({
+  entry,
+  root,
+  locale,
+  onOpen,
+  selected,
+  onToggle,
+  onPreview,
+}: {
+  entry: VfsEntry;
+  root: FileRootDto;
+  locale: string;
+  onOpen: (p: string) => void;
+  selected: boolean;
+  onToggle?: (shift: boolean) => void;
+  onPreview?: (e: VfsEntry) => void;
+}) {
   const t = useT();
   const isDir = entry.type === "dir";
   const kind = useMemo(() => (isDir ? "dir" : kindOf(entry.name, entry.mimeType).kind), [isDir, entry.name, entry.mimeType]);
   const Icon = isDir ? (entry.virtualDir ? Folder : FolderOpen) : entry.symlink ? FileIcon : kind === "text" || kind === "code" ? FileText : FileIcon;
+  // A row is preview-openable when fm-view would even try: kinds core calls
+  // previewable are the cheap ones; pdf/video/audio open in the lightbox too
+  // (the lightbox decides render-vs-card from the API verdict), archives and
+  // symlinks never.
+  const previewable = !isDir && !entry.symlink && !entry.virtualDir && kind !== "archive" && kind !== "binary";
 
   return (
-    <tr
-      className={cn("border-t border-white/5 hover:bg-white/5", isDir && "cursor-pointer")}
-      onClick={isDir ? () => onOpen(entry.path) : undefined}
-    >
+    <tr className={cn("border-t border-white/5 hover:bg-white/5", isDir && "cursor-pointer", selected && "bg-primary/10")} onClick={isDir ? () => onOpen(entry.path) : undefined}>
+      <td className="w-8 px-4 py-1.5" onClick={(ev) => ev.stopPropagation()}>
+        {/* checkbox column keeps selection symmetric with the gallery; fm-ops
+            dialogs receive the identical FileSelection model from both views */}
+        {!isDir && onToggle && (
+          <input
+            type="checkbox"
+            checked={selected}
+            onChange={(ev) => onToggle((ev.nativeEvent as MouseEvent).shiftKey)}
+            aria-label={t("files.gallery_select", { name: entry.name })}
+            className="h-3.5 w-3.5 accent-primary"
+          />
+        )}
+      </td>
       <td className="px-4 py-1.5">
         <span className="flex items-center gap-2 min-w-0">
           <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-          <span className="truncate" dir="auto" title={entry.path}>
-            {entry.name}
-          </span>
+          {previewable && onPreview ? (
+            <button type="button" className="truncate text-left hover:underline" dir="auto" title={entry.path} onClick={(ev) => (ev.stopPropagation(), onPreview(entry))}>
+              {entry.name}
+            </button>
+          ) : (
+            <span className="truncate" dir="auto" title={entry.path}>
+              {entry.name}
+            </span>
+          )}
           {entry.virtualDir && <Badge variant="outline" className="shrink-0 text-[10px]">{t("files.list.virtual")}</Badge>}
           {entry.symlink && (
             <Badge variant="outline" className="shrink-0 text-[10px]" title={entry.symlinkTarget ?? ""}>
