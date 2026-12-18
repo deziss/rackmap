@@ -124,16 +124,19 @@ Nothing is installed on the machines you manage. That makes it a good fit for:
 | **Self-hosted, AGPL-3.0** | Your inventory stays on your infrastructure. One `make up`, PostgreSQL 18 included. |
 ---
 
-## 🆕 Since 1.4.0
+## 🆕 Since 1.5.0
 
-RackMap 1.4.0 is the biggest release to date: bulk/fleet actions, compliance policies
-with evidence packs, IPMI/Redfish out-of-band management, scheduled PDF/CSV reports,
-DCIM-lite racks, webhooks in both directions, container inventory, disk-full forecasts,
-publish-to-NetBox, S3-compatible backup storage, subnet discovery + cloud inventory sync,
-OpenTelemetry trace export for runbooks, an MCP server for AI agents (`/api/v1/mcp`), and
-declarative inventory via `rackmap.yaml` (plan → apply → prune, secrets never in the file).
+RackMap 1.5.0 is the **Files release** — a file manager built for a server room:
+browse allow-listed host directories, S3 prefixes and managed servers (SFTP,
+agentless) from one pane; edit text files on a local content-addressed version
+store with yours/theirs/diff conflict resolution; previews and a gallery that can
+never script your own origin; compress/extract/copy/move/delete with no `tar` or
+`gzip` in the container; a transfer dialog that hands you the exact
+`rsync`/`scp`/`rclone` command instead of proxying your bytes; and cron backup
+jobs whose live preview and 03:00 run consume the same filter engine. All of it
+off by default, RBAC-gated, audited.
 
-Details in the [Changelog](CHANGELOG.md).
+Details in the [Changelog](CHANGELOG.md) and [docs/files.md](docs/files.md).
 
 ---
 
