@@ -3442,6 +3442,7 @@ model Tenant {
   heartbeats        Heartbeat[]         @relation("HeartbeatTenant")
   fileRoots         FileRoot[]          @relation("FileRootTenant")
   fileEntries       FileEntry[]         @relation("FileEntryTenant")
+  fileBackupJobs    FileBackupJob[]     @relation("FileBackupJobTenant")
   members           UserTenantRole[]
 
   @@map("tenant")
@@ -3541,6 +3542,11 @@ model FileRoot {
   @@index([kind, enabled])
   @@map("file_root")
 
+  // T5-FM-JOBS: a root is a source or a destination of backup jobs. Restrict on
+  // the FK side (see FileBackupJob): the operator removes the job first.
+  backupJobsAsSource FileBackupJob[] @relation("FileBackupJobSource")
+  backupJobsAsDest   FileBackupJob[] @relation("FileBackupJobDest")
+
   // T5-FM-EDIT: version rows hang off the root; deleting a root deletes its
   // pointer rows (and via them the version rows) — the DISK blobs are reclaimed
   // by the GC sweep, never by Postgres.
@@ -3633,4 +3639,160 @@ model FileVersion {
   @@index([blobHash])                    /// GC refcount lookup
   @@index([rootId, pathHash, createdAt]) /// pruning by age inside a path
   @@map("file_version")
+}
+
+/// T5-FM-JOBS: a scheduled backup of one path inside one FileRoot into a
+/// directory inside another (or the same) FileRoot. This is the product answer
+/// to "add a cronjob for a specific file or dir to take backup in compressed or
+/// direct form into another dir, with filters" — a first-class row, not a shell
+/// snippet: no shell is spawned anywhere (the API image has no tar/gzip/rsync),
+/// the filter is the SAME compiled engine the transfer UI previews with
+/// (lib/file-filters.ts, RESEARCH §8), and every run is a row with a snapshot of
+/// the spec that produced it.
+///
+/// ── Tenancy (T4-MSP block, DiscoveryScan/FileRoot form) ────────────────────
+/// `@@unique([tenantId, name])`, never `@@unique([name])`: two tenants may both
+/// have a job called "nightly-etc". `@@index([tenantId])` follows the house rule
+/// for every tenant-scoped table.
+///
+/// ── Why the roots are `Restrict`, not `Cascade` ─────────────────────────────
+/// A job that outlives its root would fire into a void (or worse, into a
+/// *different* root that reused the id). Deleting a root instead fails with the
+/// FK error and the operator removes/disable the job first — an explicit,
+/// explainable order of operations, which is also what FileRoot does with its
+/// ObjectStoreConfig. Runs DO cascade: run history belongs to the job.
+///
+/// ── What is deliberately NOT stored ─────────────────────────────────────────
+/// No absolute paths (only root id + root-relative path, the same shape the
+/// audit rows already carry), no credentials (a root owns its own), and no
+/// archive contents. `lastError`/`error` go through `safeErrorDetail()` so a
+/// backend message can never park a password in a list view.
+model FileBackupJob {
+  id       Int @id @default(autoincrement())
+  tenantId Int @default(1)
+  tenant   Tenant @relation("FileBackupJobTenant", fields: [tenantId], references: [id], onDelete: Restrict)
+
+  /// Unique per tenant (see above). Also the human key the UI sorts by.
+  name    String
+  /// Master switch PER JOB; the whole subsystem additionally needs
+  /// FILES_BACKUP_ENABLED, so a disabled feature arms nothing at all.
+  enabled Boolean @default(true)
+
+  sourceRootId Int
+  sourceRoot   FileRoot @relation("FileBackupJobSource", fields: [sourceRootId], references: [id], onDelete: Restrict)
+  /// Root-relative dir or file ("" = the root itself). Validated by
+  /// `sanitizeRelativePath` on the way in and RE-validated at every run: a root's
+  /// config can change under a job.
+  sourcePath   String
+
+  destRootId Int
+  destRoot   FileRoot @relation("FileBackupJobDest", fields: [destRootId], references: [id], onDelete: Restrict)
+  /// Root-relative DESTINATION DIRECTORY (never a file name: the run stamps its
+  /// own chronological name). Refused when it resolves to the root itself —
+  /// rotate-into-`/` is the foot-gun this column's validation exists for.
+  destPath   String
+
+  /// "compressed" (one archive per run) | "copy" (per-file mirror of the tree).
+  /// String, not enum: repo style for `kind`-shaped columns.
+  mode   String @default("compressed")
+  /// tar.gz | tar | tar.zst | zip — only meaningful when mode = "compressed".
+  /// tar.zst leans on Node's experimental zstd, so the UI says so and the docs
+  /// forbid it as the ONLY copy of anything (RESEARCH §1).
+  format String @default("tar.gz")
+
+  /// Rotation of THIS JOB's outputs inside destPath. 0 = keep all (no deletes).
+  /// Rows of FileBackupRun have their own, separate ceiling (FILES_BACKUP_RUN_KEEP).
+  keep Int @default(14)
+
+  /// `FilterSpec` as saved by `parseFilterSpec()` — normalised, never raw input.
+  /// The job compiles it with `compileFilter()` on every run; the preview route
+  /// compiles the SAME shape with the SAME function, which is what makes the
+  /// UI's "matches N files" promise true (RESEARCH §8).
+  filtersJson Json
+  /// 5-field croner expression, validated on save and on every save of an edit.
+  schedule    String
+  /// IANA zone; "" = the server's zone. DST resolves the way croner does (first
+  /// valid instant through a spring-forward gap; once through an overlap), the
+  /// same documented behaviour reports/scheduler.ts relies on.
+  timezone    String @default("")
+  /// { perms, times, includeHidden, onConflict, maxFiles, maxBytes } — all
+  /// optional, all clamped to the FILES_BACKUP_* ceilings on read.
+  optionsJson Json?
+
+  /// Stable output-name stem, fixed at creation from `name` (safeFileStem).
+  /// A rename deliberately does NOT change it: rotation identifies this job's
+  /// outputs by this prefix, so renaming a job must never orphan the archives it
+  /// already wrote (or worse, make it eligible to delete another job's files).
+  stem String
+
+  lastRunAt  DateTime?
+  /// "ok" | "partial" | "failed" | "skipped-overlap". `ok` is ONLY reachable
+  /// after the destination has been re-stat'ed and verified (see backup-jobs.ts).
+  lastStatus String?
+  lastError  String?
+  /// Dest path of the newest verified output (compressed mode). Display + the
+  /// rotation anchor; never trusted as proof of existence.
+  lastOutput String?
+  /// Consecutive non-ok results; an alert fires when it reaches
+  /// FILES_BACKUP_ALERT_AFTER_FAILURES, because a silently-dead backup is the
+  /// real failure mode. Reset by any ok/partial run.
+  consecutiveFailures Int     @default(0)
+  /// Computed after every save/run so the UI shows "next run" without importing
+  /// croner into the browser.
+  nextRunAt           DateTime?
+
+  runs      FileBackupRun[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@index([enabled, nextRunAt])
+  @@map("file_backup_job")
+}
+
+/// One execution of one FileBackupJob — scheduled, manual ("Run now") or the
+/// overlap-refusal of a trigger that arrived while the previous run still held
+/// the job's lock. Rows are append-only history: nothing here is edited after
+/// `finishedAt`, so a run is a record of what happened, not a status page.
+model FileBackupRun {
+  id    Int @id @default(autoincrement())
+  jobId Int
+  /// Cascade: run history belongs to the job. Deleting the job never leaves
+  /// orphans, and the bytes it wrote are the operator's to rotate, not rows.
+  job       FileBackupJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  startedAt DateTime      @default(now())
+  finishedAt DateTime?
+
+  /// "running" | "ok" | "partial" | "failed". partial = it stopped early on
+  /// purpose (a cap, a per-file refusal) with a stated `stopReason`; an
+  /// unverified destination is never ok.
+  status String
+  /// Files whose verdict the compiled filter said "copy".
+  matched Int?
+  copied  Int?
+  skipped Int?
+  /// BIGINT on purpose: a backup set passes 2 GiB easily and `Int` would wrap
+  /// into a lie. Serialised as strings in every DTO (Prisma 7 + BigInt).
+  bytesIn  BigInt?
+  bytesOut BigInt?
+  /// Dest path of the produced archive (compressed mode; null for copy mode).
+  archiveKey String?
+  /// Credential-free, single-line (`safeErrorDetail`).
+  error      String?
+  /// Why a partial stopped: "maxFiles" | "maxBytes" | "archive-cap" |
+  /// "deadline" | "per-file-errors". The UI shows this instead of a shrug.
+  stopReason String?
+  /// SNAPSHOT of the filter spec this run actually executed, taken when the run
+  /// row was created. Editing a job's filters must never rewrite history, so
+  /// "why did Tuesday's run copy only 3 files" is answerable forever.
+  filtersSnapshot Json?
+  /// Bounded per-item results ({path, ok, reason, bytes}) — truncated honestly
+  /// with `detailTruncated` rather than silently cut (the cron-diff precedent).
+  detailJson Json?
+  /// True when `detailJson` holds only the first slice of the per-item results.
+  detailTruncated Boolean @default(false)
+
+  @@index([jobId, startedAt])
+  @@map("file_backup_run")
 }
