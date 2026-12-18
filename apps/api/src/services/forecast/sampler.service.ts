@@ -62,7 +62,16 @@ function isExcluded(mount: string, prefixes: string[]): boolean {
 export function shouldRecordSample(key: string, nowMs: number, intervalMs: number = env.FORECAST_SAMPLE_INTERVAL_MS): boolean {
   if (intervalMs <= 0) return true;
   const last = lastSampleAt.get(key);
-  return last === undefined || nowMs - last >= intervalMs;
+  if (last === undefined) return true;
+  // Negative elapsed means the clock moved backwards past the last timestamp we
+  // recorded (an NTP step, or a host rebuilt with a wrong clock and later
+  // corrected). Admitting the sample is the safe direction: thinning degrades to
+  // the sweep's own cadence, which is a bounded amount of extra writing and
+  // exactly what this feature cost before it existed. Refusing would keep the gate
+  // shut until wall-clock time caught up with the stale future timestamp, i.e. the
+  // series quietly stops growing and every forecast on that host decays to
+  // insufficient_data with no error anywhere.
+  return nowMs - last <= 0 || nowMs - last >= intervalMs;
 }
 
 /** Callers that write rows must stamp the sampler, or thinning never engages. */

@@ -54,6 +54,7 @@ import { maintenanceWindowRoutes, serviceMaintenanceRoutes, serverMaintenanceRou
 import { escalationPolicyRoutes, escalationRunRoutes } from "./modules/maintenance/escalation.routes.js";
 import { statusPageRoutes } from "./modules/maintenance/status-page.routes.js";
 import { publicStatusRoutes } from "./modules/public/public-status.routes.js";
+import { forecastRoutes } from "./modules/forecasts/forecast.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -207,6 +208,8 @@ export function createApp() {
   app.route("/api/v1/escalation-policies", escalationPolicyRoutes);
   app.route("/api/v1/escalation-runs", escalationRunRoutes);
   app.route("/api/v1/status-pages", statusPageRoutes);
+  // T2-7 forecasting: latest projection per server/mount plus load baselines.
+  app.route("/api/v1/forecasts", forecastRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

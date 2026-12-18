@@ -1869,8 +1869,9 @@ model ServerForecast {
   kind      String
   /// The mount point for kind="disk"; "" for kind="cpu" (one per host).
   targetKey String @default("")
-  /// "projection" | "insufficient_data" | "flat" | "not_filling" | "stale" |
+  /// "projection" | "insufficient_data" | "flat" | "not_filling" | "uncertain" |
   /// "normal" | "abnormal" | "no_data" — see services/forecast/analytics.ts.
+  /// Mirrored by FORECAST_OUTCOMES in packages/shared/src/schemas/forecast.ts.
   /// Everything that is NOT projection|abnormal means "we are not predicting",
   /// and the UI renders those states differently on purpose.
   outcome   String

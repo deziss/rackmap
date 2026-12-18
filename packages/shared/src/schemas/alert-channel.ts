@@ -56,6 +56,7 @@ export const ALERT_EVENT_LABELS: Record<AlertEventType, string> = {
   service_down: "Service down",
   service_up: "Service recovered",
   metric_alert: "Metric threshold (CPU/RAM/disk/GPU)",
+  forecast_risk: "Forecast: disk filling / abnormal load",
   access_request: "Access requests",
   heartbeat_late: "Heartbeat late",
   heartbeat_fail: "Heartbeat failed / missed",
@@ -79,7 +80,7 @@ export const ALERT_EVENT_LABELS: Record<AlertEventType, string> = {
 export const ALERT_EVENT_GROUPS: { label: string; events: AlertEventType[] }[] = [
   { label: "Servers & services", events: ["server_down", "server_up", "service_down", "service_up"] },
   { label: "Maintenance & escalation", events: ["maintenance", "escalation"] },
-  { label: "Metrics & certificates", events: ["metric_alert", "ssl_expiring"] },
+  { label: "Metrics & certificates", events: ["metric_alert", "forecast_risk", "ssl_expiring"] },
   { label: "Cron heartbeats", events: ["heartbeat_late", "heartbeat_fail", "heartbeat_recover"] },
   { label: "Runbooks", events: ["runbook_failed", "runbook_succeeded", "runbook_approval"] },
   { label: "Patching & drift", events: ["patch_available", "reboot_required", "drift_detected"] },
@@ -92,6 +93,14 @@ const CHAT_DEFAULT_EVENTS: AlertEventType[] = [
   "service_down",
   "service_up",
   "metric_alert",
+  // Subscribed by default on chat channels: a projection is lead time, and lead
+  // time is only useful if it reaches a humans-read channel. Deliberately NOT
+  // added to the PagerDuty defaults below — PagerDuty pages a human immediately,
+  // and an event whose whole purpose is "this is not urgent yet" should not be
+  // paged on by default; a channel owner can still opt in. Also not added to
+  // LEGACY_ENV_ALERT_EVENTS, so an existing env-notifying install's behaviour is
+  // unchanged by this feature.
+  "forecast_risk",
   "ssl_expiring",
   "heartbeat_fail",
   "heartbeat_recover",
