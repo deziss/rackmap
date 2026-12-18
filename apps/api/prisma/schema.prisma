@@ -287,6 +287,13 @@ model Server {
   rackSize          Int            @default(1)
   /// Which side of the rack the device is visible on. "both" collides with both.
   rackFace          String         @default("front")
+  // ── T2-2 out-of-band management (both optional — a server without a BMC is normal) ──
+  /// Address of the baseboard management controller (iDRAC / iLO / XClarity /
+  /// AST2500). Plain IP or DNS name, NO scheme, NO port: the port is on the
+  /// BmcCredential.
+  bmcAddress        String?
+  bmcCredentialId   Int?
+  bmcCredential     BmcCredential? @relation(fields: [bmcCredentialId], references: [id], onDelete: SetNull)
   serverTypeId      Int?
   serverType        ServerType?    @relation(fields: [serverTypeId], references: [id], onDelete: Restrict)
   networkTypeId     Int?
@@ -347,6 +354,7 @@ model Server {
   @@index([hostname])
   @@index([ip])
   @@index([rackId])
+  @@index([bmcCredentialId])
 }
 
 /// One stored probe sample. Rows exist for servers *and* services: `serverId`
@@ -2265,4 +2273,40 @@ model ServerForecast {
   @@index([kind, outcome, daysRemaining])
   @@index([computedAt])
   @@map("server_forecast")
+}
+
+// ─── T2-2 Out-of-band management (IPMI / Redfish / iLO) ─────────────────────
+/// Credentials for a baseboard management controller, SEPARATE from the SSH
+/// credentials on `Server` on purpose: a BMC is a different device with a
+/// different credential, it is reachable when the host OS is dead, and a leaked
+/// BMC login (which can power off or re-image a production machine) must never
+/// be the same row an operator reveals to debug a cron job. Many BMCs share one
+/// fleet password, so one credential row deliberately serves many servers.
+model BmcCredential {
+  id       Int    @id @default(autoincrement())
+  name     String
+  /// "redfish" (HTTPS to the BMC) | "ipmi" (ipmitool LAN over UDP 623).
+  provider String
+  /// Optional port override; 0 = provider default (Redfish 443, IPMI 623).
+  port     Int    @default(0)
+  username String
+  /// AES-256-GCM blob, vault-sealed like Server.passwordEnc. NEVER returned by
+  /// any endpoint — responses carry `hasPassword` only, like the vault redacts
+  /// server passwords.
+  passwordEnc String?
+  /// Redfish TLS verification: null = secure (verify, the default);
+  /// "insecure" = skip certificate verification, per-credential opt-in that
+  /// ships with a loud warning (BMCs ship self-signed; this exists for them,
+  /// not to make the guard optional). "ipmi" ignores this.
+  tlsMode         String?
+  /// Per-credential Redfish System id override ("/redfish/v1/Systems/{id}").
+  /// Null = discover it from /redfish/v1/Systems.
+  redfishSystemId String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  servers Server[]
+
+  @@index([provider])
+  @@map("bmc_credential")
 }
