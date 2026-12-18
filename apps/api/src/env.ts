@@ -213,6 +213,35 @@ export const EnvSchema = z.object({
     .transform((v) => v === "true"),
   INFERENCE_OUTBOUND_ALLOWLIST: z.string().default(""),
 
+  // ── T3-B object storage (S3-compatible backups / report artifacts) ─────────
+  // The destination itself (endpoint/bucket/keys) is configured through the
+  // admin UI (persisted, secret sealed like a BMC password). What lives here is
+  // (a) the OUTBOUND POLICY for the `objectstore` rule — its own switch set so
+  // opening a LAN MinIO cannot widen what an alert webhook may reach — and
+  // (b) the numeric bounds. See lib/outbound-http.ts `getObjectStorePolicy`.
+  // MinIO on a LAN is private (and often plain http on that LAN); both opts-in
+  // here, both default false, and link-local/metadata stays refused whatever
+  // they say.
+  OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  OBJECTSTORE_OUTBOUND_ALLOW_HTTP: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  OBJECTSTORE_OUTBOUND_ALLOWLIST: z.string().default(""),
+  /** One request/response round trip budget; big dumps want this raised. */
+  OBJECTSTORE_TIMEOUT_MS: z.coerce.number().int().min(1_000).default(30_000),
+  /** Ceiling for ONE buffered GET (restore download). Bounds memory, not the bucket. */
+  OBJECTSTORE_MAX_DOWNLOAD_MB: z.coerce.number().int().min(1).max(8_192).default(512),
+  /** A dump larger than this ships as a multipart upload instead of a single PUT. */
+  OBJECTSTORE_MULTIPART_MIN_MB: z.coerce.number().int().min(5).default(64),
+  /** Part size for that multipart upload (S3's own minimum is 5 MB). */
+  OBJECTSTORE_PART_MB: z.coerce.number().int().min(5).max(5_120).default(32),
+  /** Remote copies older than this are pruned by the hourly sweep (audited). */
+  OBJECTSTORE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(30),
+
   // ── T2-2 out-of-band management (IPMI / Redfish / iLO) ──────────────────────
   // Deliberately its own allowlist-only rule, with NO `..._ALLOW_PRIVATE`
   // sibling: see lib/outbound-http.ts `getBmcPolicy`. In short — a blanket

@@ -136,13 +136,21 @@ export function canonicalHeaders(headers: Record<string, string>): { canonical: 
 
 export interface CanonicalRequestArgs {
   method: string;
-  /** Raw (un-encoded) path; canonicalised here. */
+  /** Raw (un-encoded) path; canonicalised here — unless canonicalPath is given. */
   path: string;
   query?: Record<string, string | null | undefined>;
   /** Headers to sign, including host and x-amz-date. */
   headers: Record<string, string>;
   /** Hex SHA-256 of the exact body bytes on the wire (EMPTY_PAYLOAD_SHA256 for none). */
   payloadHash: string;
+  /**
+   * Pre-encoded canonical path/query, used VERBATIM. For clients that build the
+   * wire URL themselves with the strict encoder: re-encoding an already-encoded
+   * path would sign `%2520` where the wire says `%20` — a signature mismatch
+   * and nothing else. When set, `path`/`query` are ignored.
+   */
+  canonicalPath?: string;
+  canonicalQuery?: string;
 }
 
 /** The exact six-part canonical request string. */
@@ -150,8 +158,8 @@ export function canonicalRequest(args: CanonicalRequestArgs): string {
   const { canonical, signed } = canonicalHeaders(args.headers);
   return [
     args.method.toUpperCase(),
-    canonicalUri(args.path),
-    canonicalQuery(args.query),
+    args.canonicalPath ?? canonicalUri(args.path),
+    args.canonicalQuery ?? canonicalQuery(args.query),
     canonical,
     signed.join(";"),
     args.payloadHash,
@@ -228,6 +236,15 @@ export interface SignRequestInput {
    * `aws-sigv4.test.ts` turns it off to reproduce those byte-for-byte.
    */
   contentHashHeader?: boolean;
+  /**
+   * Pre-encoded canonical path + raw query to sign VERBATIM (see
+   * `CanonicalRequestArgs`). The S3 client uses these because it builds the
+   * wire URL with strict encoding itself and needs the canonical request to be
+   * the same bytes; deriving them from `url` would double-encode `%`. Set
+   * `canonicalQuery` to the same string you put after `?` on the wire.
+   */
+  canonicalPath?: string;
+  canonicalQuery?: string;
 }
 
 export interface SignedRequest {
@@ -270,7 +287,9 @@ export function signRequest(input: SignRequestInput): SignedRequest {
   const canonical = canonicalRequest({
     method: input.method,
     path: input.url.pathname,
-    query,
+    ...(input.canonicalPath !== undefined
+      ? { canonicalPath: input.canonicalPath, canonicalQuery: input.canonicalQuery ?? "" }
+      : { query }),
     headers: toSign,
     payloadHash,
   });
