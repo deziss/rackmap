@@ -66,6 +66,7 @@ import { complianceRoutes } from "./modules/compliance/compliance.routes.js";
 import { serverComplianceRoutes } from "./modules/compliance/server-compliance.routes.js";
 import { serverBmcRoutes, bmcCredentialRoutes } from "./modules/bmc/bmc.routes.js";
 import { netboxRoutes } from "./modules/netbox/netbox.routes.js";
+import { objectStoreRoutes, objectStoreBackupRoutes } from "./modules/object-store/object-store.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -197,6 +198,13 @@ export function createApp() {
   // additionally require a consumed approval (lib/bmc-approval.ts).
   app.route("/api/v1/servers", serverBmcRoutes);
   app.route("/api/v1/bmc-credentials", bmcCredentialRoutes);
+
+  // T3-B S3-compatible object storage: where nightly dumps go off-volume. The
+  // bucket is a DESTINATION chosen by an admin, so config and deletion are
+  // admin-only; the download route is separate because it returns bytes and is
+  // audited per file (modules/object-store/object-store.routes.ts).
+  app.route("/api/v1/object-store", objectStoreRoutes);
+  app.route("/api/v1/object-store/backups", objectStoreBackupRoutes);
 
   // Same for services
   app.route("/api/v1/services", serviceImportRoutes);

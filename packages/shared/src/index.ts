@@ -44,3 +44,4 @@ export * from "./schemas/bulk.js";
 export * from "./schemas/compliance.js";
 export * from "./schemas/bmc.js";
 export * from "./schemas/netbox.js";
+export * from "./schemas/object-store.js";

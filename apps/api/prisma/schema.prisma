@@ -2664,3 +2664,112 @@ model NetBoxSyncItem {
   @@index([runId, order])
   @@map("netbox_sync_item")
 }
+
+// ─── T3-B S3-compatible object storage (off-volume backup copies) ───────────
+
+/// One object-storage destination for RackMap's own artefacts. Deliberately a
+/// SINGLE row (id 1): "where do our backups go" is one deployment decision, not
+/// a list, and a singleton makes it impossible to ship a dump to the bucket an
+/// operator meant to disable. Multi-destination fan-out would be a real feature
+/// with its own precedence questions, and is not this feature.
+///
+/// The secret is a vault-sealed AES-256-GCM blob exactly like
+/// `BmcCredential.passwordEnc`, and no endpoint ever returns it: a DTO carries
+/// `hasSecret` instead. Unlike a BMC password there is no "reveal" route at all,
+/// because nothing in the product needs to display an S3 secret — it is only
+/// ever used to sign a request, never echoed.
+///
+/// Nothing here is a secret an attacker can use without the encryption key, but
+/// `endpoint` + `bucket` + `accessKeyId` is still reconnaissance worth hiding:
+/// they are admin-only reads, not public /health output.
+model ObjectStoreConfig {
+  id       Int  @id @default(1)
+  /// e.g. https://s3.eu-central-1.amazonaws.com or http://minio.lan:9000.
+  /// Validated by the outbound guard at USE time, not trusted here.
+  endpoint String
+  region   String
+  bucket   String
+  /// true = `endpoint/bucket/key` (MinIO, Ceph, Wasabi), false = `bucket.endpoint/key`.
+  pathStyle              Boolean  @default(true)
+  /// Dedicated prefix for RackMap objects, e.g. "backups". Retention REFUSES to
+  /// run without one — see assertPrunablePrefix in lib/object-store.ts.
+  prefix                 String   @default("backups")
+  accessKeyId            String
+  /// Vault-sealed AES-256-GCM blob. Never returned, never logged, never audited.
+  secretAccessKeyEnc     String
+  /// Per-object `x-amz-storage-class` (e.g. "STANDARD_IA"). Empty = endpoint default.
+  storageClass           String   @default("")
+  /// `x-amz-server-side-encryption`: "" | "AES256" | "aws:kms". Server-side only —
+  /// RackMap does no client-side encryption, so this is not a substitute for TLS.
+  serverSideEncryption   String   @default("")
+  /// `x-amz-server-side-encryption-aws-kms-key-id`, only used with aws:kms.
+  ssekmsKeyId            String   @default("")
+  /// Off-volume shipping and retention both honour this single switch, so
+  /// disabling the destination cannot leave the retention job deleting from it.
+  enabled                Boolean  @default(false)
+  /// Remote objects older than this are prunable. 0 = use OBJECTSTORE_RETENTION_DAYS.
+  retentionDays          Int      @default(0)
+  /// Last "test connection" outcome, deliberately coarse and credential-free:
+  /// the DTO can expose this verbatim without a masking step to get wrong.
+  lastVerifiedAt         DateTime?
+  lastVerifyStatus       String?
+  /// Human-readable, sanitizer-written, secrets-stripped message.
+  lastVerifyMessage      String?
+  /// True when the last verify also wrote+read+deleted a probe object, i.e. the
+  /// bucket is writable and not merely reachable. A read-only key is a common
+  /// misconfiguration and a "connection OK" that then fails the nightly upload.
+  lastVerifyWritable     Boolean?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  copies BackupObjectCopy[]
+
+  @@map("object_store_config")
+}
+
+/// One local dump that was copied off the RackMap volume, and — crucially —
+/// whether that copy was VERIFIED after upload. A row only ever reaches
+/// `verified` after a HEAD confirmed the byte size (and an ETag when the store
+/// supplied one); a failed or unverified upload stays `failed`/`uploaded`, so
+/// "we have an off-volume copy" is a claim backed by a check, not by an attempt.
+///
+/// Keyed by the local dump's file name, because that is the name an operator
+/// restoring a fresh install types, and the dump name sorts chronologically.
+model BackupObjectCopy {
+  id       Int  @id @default(autoincrement())
+  /// Configuration this copy was written under. Kept as text rather than a
+  /// required FK: changing or deleting an endpoint must not erase the record of
+  /// what was shipped where, and `storeLabel` alone would leave a restore guess.
+  configId Int?
+  config   ObjectStoreConfig? @relation(fields: [configId], references: [id], onDelete: SetNull)
+  /// `rackmap-<stamp>.dump`, i.e. `ObjectStore` key sans prefix. Always produced
+  /// by the backup service, never by user input.
+  fileName String  @unique
+  /// Full storage key including the configured prefix at upload time. A later
+  /// prefix rename does not move old objects, so this is what a restore must use.
+  key      String
+  /// "fs" | "s3", and a credential-free label (host+bucket+prefix, no keys).
+  storeKind  String
+  storeLabel String
+  bytes      Int
+  /// Store-supplied ETag, or `sha256:<hex>` for a filesystem copy. Compare only
+  /// within the same store kind: an S3 multipart ETag is not an MD5 of the body.
+  etag       String?
+  /// "uploaded" (written, not yet confirmed) -> "verified" (size confirmed by a
+  /// fresh HEAD) | "failed" (upload or verify failed; nothing is claimed).
+  status     String
+  /// Verification detail: expected vs observed size, and the check that ran.
+  verifyNote String?
+  /// Failure reason, truncated and sanitizer-written. Set when status="failed".
+  error      String?
+  /// When the copy became "verified". Null unless it is verified, so a missing
+  /// timestamp is exactly as trustworthy as a missing status.
+  verifiedAt DateTime?
+  createdAt  DateTime @default(now())
+  /// Set by retention when the REMOTE object was deleted. The local file may
+  /// still exist and its own rotation is independent.
+  remoteDeletedAt DateTime?
+
+  @@index([status, createdAt])
+  @@index([storeKind, createdAt])
+  @@map("backup_object_copy")}

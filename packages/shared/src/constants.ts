@@ -289,6 +289,26 @@ export const AUDIT_ACTIONS = [
   "netbox.sync_finish",
   /** An operator requested cancellation of a running sync. */
   "netbox.sync_cancel",
+
+  // ── T3-B S3-compatible object storage (off-volume backup copies) ──────────
+  /**
+   * Saving the singleton object-storage configuration. The `after` payload is a
+   * field-name list plus non-secret values; the secret access key is never part
+   * of before/after because it is never held in plaintext here.
+   */
+  "object_store.config_update",
+  /** A "test connection" round trip, including its outcome and write capability. */
+  "object_store.test",
+  /** The outbound policy refused the configured endpoint. Separate so a refusal is greppable. */
+  "object_store.target_blocked",
+  /** One dump copied off-volume and VERIFIED (or the failure). `after` carries sizes, never keys with credentials. */
+  "object_store.backup_copy",
+  /** A remote object was downloaded through RackMap — i.e. someone fetched a database dump. */
+  "object_store.backup_download",
+  /** Remote retention run. Emitted once per run (dry-run included) with prefix, age and outcomes. */
+  "object_store.retention_prune",
+  /** Retention refused to run (missing/unsafe prefix, disabled destination). A near-miss worth keeping. */
+  "object_store.retention_refused",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

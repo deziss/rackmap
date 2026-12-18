@@ -325,6 +325,99 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     it mounts *before* API-key auth).
   - 15 new `WEBHOOK_*` environment variables, all documented with bounds in
     `docs/CONFIGURATION.md`.
+- **T3-B: off-volume backups to S3-compatible object storage.** Every
+  `rackmap-*.dump` is copied to a bucket after the nightly dump, so a dead disk no
+  longer takes the database and its backups together. **No new dependency**: the
+  client is RackMap's own AWS Signature Version 4 signer plus the existing outbound
+  guard, so AWS S3, MinIO, R2, Wasabi, B2 and Ceph RGW are all just configuration.
+  - **`ObjectStoreConfig` / `BackupObjectCopy`** (migration
+    `20261218160000_t3_s3_object_storage`). One singleton destination row (endpoint,
+    region, bucket, path-style, prefix, access key id, storage class, SSE, retention
+    days, last-test outcome) with the secret sealed like a BMC credential; and one
+    row per upload attempt (`uploaded` → `verified`/`failed`/`blocked`), so the
+    history of what left the box survives a re-configured destination.
+  - **SigV4 verified against the published vectors**, not against itself
+    (`lib/aws-sigv4.ts`, 25 tests, fixed clock). From the AWS credential test suite
+    (the vectors every SDK is checked against): `get-vanilla`,
+    `get-header-key-duplicate`, `get-header-value-trim`, `get-unreserved`,
+    `get-vanilla-query-order-key-case`, `get-vanilla-empty-query-key`, `post-vanilla`
+    and `post-x-www-form-urlencoded-parameters`, each asserting the `.creq` bytes,
+    the `.sts` bytes AND the signature hex, plus the key-derivation chain step by
+    step on a path that does not go through `signRequest()`. From the S3 API
+    reference's walkthroughs (`service=s3`, signed `x-amz-content-sha256`): the GET
+    Object, PUT Object and GET Bucket Lifecycle examples — honestly, only their
+    canonical request and StringToSign, because those examples do not publish a
+    secret key (asserting their signature hexes would mean guessing one, and a test
+    that guessed the key and "matched" would be tautological); the signature-
+    verifying fake S3 server closes that loop end to end instead. Honest gaps stated
+    in the test file: the published suite has no `get-header-value-multiline` and no
+    `put-binary-data` vector, so folding is asserted against the written spec and
+    binary payload hashing is exercised end-to-end rather than against a vector.
+  - **An object is a copy only when it has been verified.** After a `PUT` is
+    accepted, a fresh `HEAD` must agree on the byte size (and on the ETag when the
+    store supplied one) before the row becomes `verified` and before anything claims
+    the dump is off-volume. Proven against a fake bucket that stores the body and
+    then lies in `HEAD` (`missingOnHead`, `headReportsBytes`): a lying store never
+    produces a `verified` row. The verify step also records the STORED key, not the
+    caller-relative one the seam returns — caught by test, since a relative key
+    makes the row's restore pointer point at an object that does not exist.
+  - **`ObjectStore` seam** (`lib/object-store.ts` + `services/object-store/{fs-store,s3}.ts`):
+    `put/head/get/list/remove/Stat` with the prefix containment enforced in ONE
+    place, strictly encoded keys and query strings (the canonical query signed and
+    the raw query sent are the same string by construction, because a `URL` +
+    `searchParams` round trip re-encodes `%` and `+` differently from SigV4),
+    multipart above `OBJECTSTORE_MULTIPART_MIN_MB` with `AbortMultipartUpload` on
+    any failure, and error kinds translated (`NotFound`/`Denied`/`Unavailable`/
+    `Blocked`/`Prefix`) instead of string-matched. A filesystem implementation
+    mirrors it, tested for parity with what `backup.service.ts` writes to disk today.
+  - **The fake S3 server in the tests verifies signatures** (`tests/fake-s3-server.ts`,
+    re-deriving SigV4 server-side, rejecting a body whose `x-amz-content-sha256`
+    disagrees) and has knobs for the failure shapes that matter: redirects to a sink
+    host (proving the `Authorization` header never follows a 307), a wrong secret, a
+    read-only key, a lying `HEAD`, `ListObjectsV2` that ignores the requested prefix
+    (the client re-checks containment itself and refuses), paged listings, and
+    multipart part/complete failures.
+  - **Retention cannot wipe a bucket.** An empty prefix, `/`, `.`, `..`, any `..`
+    segment, a wildcard or a prefix containing whitespace is refused before a single
+    list call, per-run delete cap (default 50) with an honest "only 2 of 5" note, a
+    1-day age floor, objects without `Last-Modified` never deleted, dry run by
+    DEFAULT, real deletes needing `objectStore:prune`, and exactly one audit row per
+    run either way. Pinned by a table of 7 hostile prefixes plus one ugly-but-legal
+    prefix that must stay scoped to itself.
+  - **Its own outbound policy** (`objectstore` rule in `lib/outbound-http.ts`):
+    `OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE` / `_ALLOW_HTTP` / `_ALLOWLIST`, deliberately
+    not shared with webhooks or BMC probes, so running MinIO on a LAN does not widen
+    what an alert webhook may reach. Link-local and cloud-metadata addresses stay
+    refused regardless, TLS is always verified (there is no insecure opt-in for this
+    rule), redirects are never followed, and responses are read into STRICT buffers —
+    a truncated `ListObjectsV2` page would make a retention run believe objects were
+    already deleted.
+  - **Honest limits, stated in the docs rather than discovered on restore day:** no
+    client-side encryption (SSE is a header the endpoint may honour; `http://` shows
+    a plaintext warning in the UI, and `https` is required unless opted in); uploads
+    and downloads are buffered, so `OBJECTSTORE_MAX_UPLOAD_MB`/`_MAX_DOWNLOAD_MB`
+    refuse an oversized dump instead of OOM-killing the API; database dumps only are
+    shipped (recorded sessions and report artifacts deliberately are not); no
+    presigned URLs, no `UNSIGNED-PAYLOAD`, no reveal endpoint for the secret; and
+    nothing deletes remotely on a schedule.
+  - **`apps/api/scripts/fetch-object.ts`** — the restore recipe's fetch step, in the
+    repo and typechecked, usable with no SDK and **no running API** (on restore day
+    the API is the thing that is missing). `docs/deployment.md` prints it verbatim and
+    a test asserts the two cannot drift.
+  - **Admin UI** (Settings → Object Storage, gated on `objectStore.read` so editors
+    can diagnose a nightly failure): destination form with a write-only secret (blank
+    = unchanged), enable switch, connection-test result showing writability, TLS and
+    latency as data, the verified/failed/unverified counters, a bucket listing with
+    per-object size agreement, "Ship now", the copy-record table, and retention with
+    dry run first and real deletes behind a confirmation. No reveal control anywhere,
+    because the API has no endpoint that could answer one.
+  - **RBAC:** new `objectStore` family — viewer nothing; editor `read`+`test`; admin
+    `read`+`test`+`manage`+`prune`. Repointing the destination is admin-only because
+    it is a one-click way to copy every future dump into an attacker's bucket. The
+    four keys were also missing from `buildPermissionMap`, which is what `/api/v1/me`
+    returns as `can`.
+  - 9 new `OBJECTSTORE_*` environment variables, documented with bounds and
+    reasoning in `docs/CONFIGURATION.md`; `docs/{deployment,api,rbac}.md` updated.
 
 ### Changed
 - **Network Traffic panel rebuilt to match the CPU and Memory panels.** The Live Metrics

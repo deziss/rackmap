@@ -36,6 +36,10 @@ by the API; the UI hides what you cannot do.
 | Publish to NetBox (`netbox.read`): targets (masked), preview diff, test connection, run history | ✓ | ✓ | — |
 | Publish to NetBox (`netbox.manage`): target CRUD — attach/replace the sealed CMDB token | ✓ | — | — |
 | Publish to NetBox (`netbox.sync`): start and cancel a sync run | ✓ | — | — |
+| Object storage (`objectStore.read`): where dumps go, copy counts, bucket listing, retention DRY run | ✓ | ✓ | — |
+| Object storage (`objectStore.test`): connection test, ship now (outbound calls) | ✓ | ✓ | — |
+| Object storage (`objectStore.manage`): point RackMap at a different bucket/endpoint | ✓ | — | — |
+| Object storage (`objectStore.prune`): delete objects from the bucket | ✓ | — | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |
 | Drift: accept a new baseline | ✓ | — | — |
 | Compliance (`compliance.read` / `compliance.scan`): policies, verdicts, score, evidence CSV, scan now | ✓ | ✓ | — |

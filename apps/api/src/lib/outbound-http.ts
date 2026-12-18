@@ -48,9 +48,20 @@ import { env } from "../env.js";
  * private network, so the allowlist is expected to contain RFC1918 CIDRs.
  * See `getNetBoxPolicy`.
  */
-export type OutboundRule = "slack" | "teams" | "discord" | "pagerduty" | "telegram" | "webhook" | "metrics" | "bmc" | "netbox";
+export type OutboundMethod = "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "PATCH";
 
-export interface ResolvedAddress {
+export type OutboundRule =
+  | "slack"
+  | "teams"
+  | "discord"
+  | "pagerduty"
+  | "telegram"
+  | "webhook"
+  | "metrics"
+  | "bmc"
+  | "netbox"
+  | "objectstore";
+port interface ResolvedAddress {
   address: string;
   family: 4 | 6;
 }
@@ -69,10 +80,10 @@ export interface OutboundPolicy {
   /**
    * TLS certificate verification. UNSET means verify, and that is the only
    * sensible default: an uncertified TLS connection to a management controller
-   * hands the chassis password to whoever is listening. Only the `bmc` rule can
+   * hands the chassis password to whoever is listening. Only the `bmc` and `netbox` rules can
    * ever set this false, only through an explicit operator opt-in (a
    * credential's `tlsMode: "insecure"`, or BMC_TLS_INSECURE_DEFAULT), and
-   * `sendRequest` hard-refuses to honour it for any other rule.
+   * `requestChecked` hard-refuses to honour it for any other rule.
    */
   tlsVerify?: boolean;
 }
@@ -219,6 +230,7 @@ let metricsPolicy: OutboundPolicy | null = null;
  * the response size cap.
  */
 let bmcPolicy: OutboundPolicy | null = null;
+let objectStorePolicy: OutboundPolicy | null = null;
 
 /**
  * The Redfish/BMC policy, computed on its own so the guard for every other
@@ -284,11 +296,32 @@ function getNetBoxPolicy(): OutboundPolicy {
   return netboxPolicy;
 }
 
+/**
+ * The T3-B object-storage policy. Deliberately a THIRD switch set (its own
+ * `_ALLOW_PRIVATE` / `_ALLOW_HTTP` / `_ALLOWLIST`) rather than a reuse of the
+ * webhook or metrics one: an install running MinIO on the LAN has to open
+ * private addresses for object storage, and that must not silently widen where
+ * an alert webhook or an inference probe may be pointed. What is NOT relaxed
+ * for it, unchanged from every other rule: link-local / metadata / reserved
+ * refusal even when allowlisted, DNS answers all checked, socket pinned,
+ * redirects never followed, TLS always verified (no insecure opt-in exists for
+ * this rule — a plaintext endpoint is opted into via `_ALLOW_HTTP` and says so
+ * in the docs), and responses bounded by the caller.
+ */
+function getObjectStorePolicy(): OutboundPolicy {
+  objectStorePolicy ??= {
+    allowPrivate: env.OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE,
+    allowHttp: env.OBJECTSTORE_OUTBOUND_ALLOW_HTTP,
+    allowlist: env.OBJECTSTORE_OUTBOUND_ALLOWLIST.split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  };
+  return objectStorePolicy;
 export function getOutboundPolicy(rule: OutboundRule = "webhook"): OutboundPolicy {
   if (policyOverride) return policyOverride;
   if (rule === "bmc") return getBmcPolicy();
   if (rule === "netbox") return getNetBoxPolicy();
-  if (rule === "metrics") {
+  if (rule === "objectstore") return getObjectStorePolicy();f (rule === "metrics") {
     metricsPolicy ??= {
       allowPrivate: env.INFERENCE_OUTBOUND_ALLOW_PRIVATE,
       allowHttp: env.INFERENCE_OUTBOUND_ALLOW_HTTP,
@@ -316,9 +349,9 @@ export function resetBmcPolicyCacheForTests(): void {
 /** Test-only: forget the memoised NetBox policy so an env change takes effect. */
 export function resetNetBoxPolicyCacheForTests(): void {
   netboxPolicy = null;
-}
-
-/** Test-only: replace the process-wide policy (null restores the env policy). */
+/** Test-only: forget the memoised object-store policy so an env change takes effect. */
+export function resetObjectStorePolicyCacheForTests(): void {
+  objectStorePolicy = null;/** Test-only: replace the process-wide policy (null restores the env policy). */
 export function setOutboundPolicyForTests(policy: OutboundPolicy | null): void {
   policyOverride = policy;
 }
@@ -365,9 +398,7 @@ function envPrefixFor(rule: OutboundRule): string {
   // ever reached for a non-allowlisted address.
   if (rule === "netbox") return "NETBOX";
   return "ALERT";
-}
-
-function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {
+  return rule === "metrics" ? "INFERENCE" : rule === "bmc" ? "BMC" : rule === "objectstore" ? "OBJECTSTORE" : "ALERT";function assertAddressAllowed(address: string, policy: OutboundPolicy, hostIsAllowlisted: boolean, envPrefix = "ALERT"): void {
   const cls = classifyAddress(address);
   if (cls === "blocked") {
     throw new OutboundBlockedError("Destination address is link-local, metadata, multicast or reserved and is always refused");
@@ -456,6 +487,9 @@ export function checkOutboundUrl(rawUrl: string, rule: OutboundRule, policy: Out
       break;
     case "webhook":
     case "metrics":
+    case "objectstore":
+      // Generic destination: the address class is still checked (see the tail
+      // of this function), but no fixed-host requirement applies.
       break;
     case "bmc": {
       // Strictest rule here: https always, and the target must be allowlisted
@@ -499,7 +533,7 @@ async function defaultLookup(hostname: string): Promise<ResolvedAddress[]> {
 
 /**
  * Address-level check for the REDFISH-INDEPENDENT half of T2-2: the IPMI lane
- * (`ipmitool` over UDP/623) cannot go through `sendRequest`, so it gets the same
+ * (`ipmitool` over UDP/623) cannot go through `requestChecked`, so it gets the same
  * policy decision by asking this function instead.
  *
  * It reuses the `bmc` rule verbatim — the same `BMC_OUTBOUND_ALLOWLIST`, the same
@@ -614,26 +648,58 @@ export function resetInsecureTlsWarningForTests(): void {
 }
 
 /**
- * Policy-checked, address-pinned HTTP request. `body` non-null sends a POST with
- * a JSON content type; null sends a GET with no body. Resolves with any HTTP
- * status (the caller classifies it); rejects with OutboundBlockedError (policy)
- * or OutboundNetworkError (wire). Redirects are never followed — a 3xx comes
- * back as a status for the caller to refuse.
+ * Policy-checked, address-pinned HTTP request. `body` non-null sends a request
+ * with that body; null sends none. Resolves with any HTTP status (the caller
+ * classifies it); rejects with OutboundBlockedError (policy) or
+ * OutboundNetworkError (wire). Redirects are never followed — a 3xx comes back
+ * as a status for the caller to refuse.
+ *
+ * The shared internals behind every outbound entry point, so the SSRF guard
+ * exists exactly ONCE: no caller can reach the socket without going through
+ * `assertAllowedOutboundUrl`, and the method list is the closed
+ * `OutboundMethod` union rather than an arbitrary string.
  */
-async function sendRequest(rawUrl: string, method: "GET" | "POST" | "PATCH", body: string | null, opts: OutboundRequestOptions): Promise<OutboundResponse> {
+async function requestChecked(
+  rawUrl: string,
+  method: OutboundMethod,
+  body: string | Buffer | null,
+  opts: OutboundRequestOptions & {
+    /**
+     * "text" (default) decodes up to `maxResponseBytes` as UTF-8 and TRUNCATES
+     * silently — fine for an alert webhook's 4 KB classification window.
+     * "buffer" keeps the bytes verbatim and, together with `strictMaxBytes`,
+     * reports an oversized answer instead of truncating it: a half-read backup
+     * download that looks complete is worse than a failed one.
+     */
+    responseMode?: "text" | "buffer";
+    strictMaxBytes?: boolean;
+    /** Extra headers not to be shadowed by the JSON content-type default (object storage sets its own). */
+    rawHeaders?: boolean;
+  },
+): Promise<OutboundResponse & { bodyBuffer?: Buffer; maxBytesExceeded?: boolean }> {
   const policy = opts.policy ?? getOutboundPolicy(opts.rule);
   const { url, host, pinned } = await assertAllowedOutboundUrl(rawUrl, opts.rule, policy);
-  const timeoutMs = opts.timeoutMs ?? (opts.rule === "bmc" ? env.BMC_REDFISH_TIMEOUT_MS : opts.rule === "netbox" ? env.NETBOX_TIMEOUT_MS : env.ALERT_OUTBOUND_TIMEOUT_MS);
-  const maxBytes = opts.maxResponseBytes ?? 4096;
+  const timeoutMs =
+    opts.timeoutMs ??
+    (opts.rule === "bmc"
+      ? env.BMC_REDFISH_TIMEOUT_MS
+      : opts.rule === "netbox"
+        ? env.NETBOX_TIMEOUT_MS
+        : opts.rule === "objectstore"
+          ? env.OBJECTSTORE_TIMEOUT_MS
+          : env.ALERT_OUTBOUND_TIMEOUT_MS);onst maxBytes = opts.maxResponseBytes ?? 4096;
   const isHttps = url.protocol === "https:";
   const transport = isHttps ? https : http;
+  const asBuffer = opts.responseMode === "buffer";
+  const strict = asBuffer && opts.strictMaxBytes === true;
 
   // TLS verification. Verified unless the policy explicitly turns it off, and
   // only ever for the `bmc` and `netbox` rules: no other purpose can opt out
   // even with an injected policy, so relaxing their TLS cannot leak into alert
-  // delivery.
+  // delivery — and it categorically cannot leak into object storage, whose
+  // SigV4 Authorization header is worth more than a Redfish login.
   const insecureAllowed = (opts.rule === "bmc" || opts.rule === "netbox") && policy.tlsVerify === false;
-  if (insecureAllowed) {
+f (insecureAllowed) {
     // Loud, and once per process: this is a real downgrade, not a tuning knob.
     warnInsecureTlsOnce();
   }
@@ -645,7 +711,7 @@ async function sendRequest(rawUrl: string, method: "GET" | "POST" | "PATCH", bod
     else cb(null, pinned.address, pinned.family);
   }) as unknown as net.LookupFunction;
 
-  return new Promise<OutboundResponse>((resolve, reject) => {
+  return new Promise<OutboundResponse & { bodyBuffer?: Buffer; maxBytesExceeded?: boolean }>((resolve, reject) => {
     let settled = false;
     const finish = (fn: () => void) => {
       if (settled) return;
@@ -656,7 +722,10 @@ async function sendRequest(rawUrl: string, method: "GET" | "POST" | "PATCH", bod
 
     const headers: Record<string, string | number> = { "user-agent": "RackMap/1.0", ...opts.headers };
     if (body !== null) {
-      headers["content-type"] = "application/json";
+      // A JSON content-type is right for postJson and wrong for a pg_dump
+      // upload; `rawHeaders` (the object-store path) keeps whatever the caller
+      // signed. content-length is always the true byte length of THIS body.
+      if (!opts.rawHeaders) headers["content-type"] = "application/json";
       headers["content-length"] = String(Buffer.byteLength(body));
     }
 
@@ -676,15 +745,35 @@ async function sendRequest(rawUrl: string, method: "GET" | "POST" | "PATCH", bod
       (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
+        let overflow = false;
         const done = () =>
           finish(() => {
             const outHeaders: Record<string, string> = {};
             for (const [k, v] of Object.entries(res.headers)) {
               if (v !== undefined) outHeaders[k.toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
             }
-            resolve({ status: res.statusCode ?? 0, headers: outHeaders, body: Buffer.concat(chunks).toString("utf8") });
+            const raw = Buffer.concat(chunks);
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: outHeaders,
+              body: raw.toString("utf8"),
+              ...(asBuffer ? { bodyBuffer: raw, maxBytesExceeded: overflow } : {}),
+            });
           });
         res.on("data", (chunk: Buffer) => {
+          if (strict) {
+            // A strict caller treats "bigger than the cap" as failure, so an
+            // oversized download can never masquerade as a complete one.
+            if (size + chunk.length > maxBytes) {
+              overflow = true;
+              done();
+              res.destroy();
+              return;
+            }
+            chunks.push(chunk);
+            size += chunk.length;
+            return;
+          }
           if (size >= maxBytes) return;
           const room = maxBytes - size;
           const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
@@ -720,7 +809,7 @@ async function sendRequest(rawUrl: string, method: "GET" | "POST" | "PATCH", bod
  * Kept as its own entry point because alert channels depend on it.
  */
 export async function postJson(rawUrl: string, body: string, opts: PostJsonOptions): Promise<OutboundResponse> {
-  return sendRequest(rawUrl, "POST", body, opts);
+  return requestChecked(rawUrl, "POST", body, opts);
 }
 
 /**
@@ -728,7 +817,7 @@ export async function postJson(rawUrl: string, body: string, opts: PostJsonOptio
  * same guard, same caps, same refusal of metadata addresses.
  */
 export async function patchJson(rawUrl: string, body: string, opts: PostJsonOptions): Promise<OutboundResponse> {
-  return sendRequest(rawUrl, "PATCH", body, opts);
+  return requestChecked(rawUrl, "PATCH", body, opts);
 }
 
 /**
@@ -736,5 +825,52 @@ export async function patchJson(rawUrl: string, body: string, opts: PostJsonOpti
  * (GPU metrics endpoints). Same caps, same refusal of metadata addresses.
  */
 export async function getBounded(rawUrl: string, opts: OutboundRequestOptions): Promise<OutboundResponse> {
-  return sendRequest(rawUrl, "GET", null, opts);
+  return requestChecked(rawUrl, "GET", null, opts);
+}
+
+export interface ObjectRequestOptions extends Omit<OutboundRequestOptions, "rule"> {
+  /** Buffer the response bytes verbatim and FAIL (maxBytesExceeded) on overflow instead of truncating. */
+  binary?: boolean;
+}
+
+export interface ObjectResponse extends OutboundResponse {
+  /** Present when `binary: true`: the exact bytes received. */
+  bodyBuffer?: Buffer;
+  /** True when `binary: true` and the peer sent more than `maxResponseBytes`. */
+  maxBytesExceeded?: boolean;
+}
+
+/**
+ * The object-storage entry point (T3-B). Same single guard as everything else —
+ * allowlisted/address-class-checked destination, every DNS answer verified,
+ * socket pinned, redirects never followed, TLS verified — plus the pieces the
+ * S3 API needs that `postJson`/`getBounded` cannot express:
+ *
+ *   - the method set S3 uses (GET/HEAD/POST/PUT/DELETE);
+ *   - a binary request body signed by the caller (the SAME Buffer is what goes
+ *     on the wire, so its sha256 equals the `x-amz-content-sha256` that was
+ *     signed — the fake S3 server in the object-store tests rejects a mismatch);
+ *   - caller-controlled headers that are NOT rewritten (a PUT whose
+ *     content-type silently changed after signing would fail signature
+ *     validation);
+ *   - a strict byte cap for downloads: an oversized response is reported as
+ *     `maxBytesExceeded`, never as a truncated success.
+ *
+ * A 3xx comes back as a status to be refused, and this function has no way to
+ * follow it. The "a redirect cannot leak the Authorization header" property is
+ * asserted in object-store tests by a fake server that answers PUT/GET with a
+ * 307 to a sink host and checks the sink never saw the credential.
+ */
+export async function objectRequest(
+  rawUrl: string,
+  method: OutboundMethod,
+  body: Buffer | null,
+  opts: ObjectRequestOptions,
+): Promise<ObjectResponse> {
+  return requestChecked(rawUrl, method, body, {
+    ...opts,
+    rule: "objectstore",
+    rawHeaders: true,
+    ...(opts.binary ? { responseMode: "buffer" as const, strictMaxBytes: true } : {}),
+  });
 }

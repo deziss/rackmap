@@ -4,6 +4,17 @@ import { join } from "node:path";
 import { Cron } from "croner";
 import { env } from "../env.js";
 import { withJobLock } from "./job-lock.service.js";
+import { runShippingPass } from "./object-store/shipping.service.js";
+
+/**
+ * The ship step, factored out so `backup.service.ts` stays about dumping and the
+ * shipping pass keeps its own lease. `runShippingPass` is a no-op (with a reason)
+ * when no S3 destination is enabled.
+ */
+async function shipScheduledBackups(): Promise<Awaited<ReturnType<typeof runShippingPass>>> {
+  // holdLease: the scheduled pass runs on every replica at the same minute.
+  return runShippingPass(undefined, { holdLease: true });
+}
 
 const LOCK_NAME = "backup:nightly";
 
@@ -238,14 +249,43 @@ export async function runBackup(): Promise<{ ok: boolean; file?: string; error?:
 /**
  * The scheduled backup: `runBackup()` behind the cross-replica lease, so exactly
  * one instance dumps the database per scheduled run.
+ *
+ * When object storage is enabled, the successful dump is then COPIED off-volume
+ * and verified (services/object-store/shipping.service.ts). Two ordering rules:
+ *
+ *  - Shipping runs only after the dump succeeded. There is nothing to ship
+ *    otherwise, and shipping a partial file is exactly what the dot-partial+rename
+ *    in `runBackup` exists to prevent.
+ *  - A shipping failure NEVER turns the backup into a failure. The local dump
+ *    exists and is good — reporting it as failed would be wrong in the other
+ *    direction — so the outcome is logged and recorded on `backup_object_copy`,
+ *    where the panel and `GET /object-store/copies` surface it. What is never
+ *    recorded is a `verified` copy that was not verified.
  */
 async function runScheduledBackup(): Promise<void> {
+  let result: Awaited<ReturnType<typeof runBackup>> | null = null;
   try {
-    await withJobLock(LOCK_NAME, BACKUP_LOCK_TTL_MS, async () => runBackup(), { holdUntilExpiry: true });
+    const locked = await withJobLock(LOCK_NAME, BACKUP_LOCK_TTL_MS, async () => runBackup(), { holdUntilExpiry: true });
+    if (!locked.acquired) return;
+    result = locked.result ?? null;
   } catch (err) {
     // Lease failure only (runBackup handles its own errors). Never let it
     // escape into croner, or the schedule would report the job as crashed.
     console.error("[backup] lock error:", (err as Error).message);
+    return;
+  }
+
+  if (!result?.ok) return;
+  try {
+    const shipped = await shipScheduledBackups();
+    if (shipped.skipped) {
+      // Expected on every install that has no bucket configured: one line, no noise.
+      if (!/not enabled/.test(shipped.skipped)) console.log(`[backup] shipping skipped: ${shipped.skipped}`);
+    } else {
+      console.log(`[backup] off-volume copies: ${shipped.verified} verified, ${shipped.failed} failed`);
+    }
+  } catch (err) {
+    console.error("[backup] shipping errored (the local dump is unaffected):", (err as Error).message);
   }
 }
 
