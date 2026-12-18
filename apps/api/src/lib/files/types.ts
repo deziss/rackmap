@@ -218,6 +218,15 @@ export class VfsNotSupportedError extends Error {
   }
 }
 
+/**
+ * Alias kept because the slice brief names it: an SSH root whose sshd exports no
+ * `sftp` subsystem raises exactly this (mapped to 409 with a hint). One class,
+ * two names — a single "the backend cannot" verdict, so no caller can branch
+ * wrongly. Nothing is ever installed in response (the agentless guarantee).
+ */
+export const VfsUnsupportedError = VfsNotSupportedError;
+export type VfsUnsupportedError = VfsNotSupportedError;
+
 /** The backend refused the operation in a way the operator can fix (409: exists, not empty, CAS mismatch). */
 export class VfsConflictError extends Error {
   readonly code = "VFS_CONFLICT";

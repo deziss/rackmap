@@ -399,6 +399,8 @@ model Server {
   // ── T1-2 SSH CA / session governance ──
   sshCertificates    SshUserCertificate[] @relation("SshCertServer")
   sshSessions        SshSessionRecord[]   @relation("SshSessionServer")
+  /// T5-FILES: ssh roots whose server this is (cascade on hard delete).
+  fileRoots          FileRoot[]           @relation("FileRootServer")
 
   @@index([cloudProviderId])
   @@index([gpuTypeId])
@@ -2824,6 +2826,8 @@ model ObjectStoreConfig {
 
   copies BackupObjectCopy[]
 
+  /// T5-FILES: roots pinning a prefix inside this destination.
+  fileRoots FileRoot[] @relation("FileRootObjectStore")
   @@map("object_store_config")
 }
 
@@ -3436,6 +3440,7 @@ model Tenant {
   bmcCredentials    BmcCredential[]     @relation("BmcCredentialTenant")
   services          Service[]           @relation("ServiceTenant")
   heartbeats        Heartbeat[]         @relation("HeartbeatTenant")
+  fileRoots         FileRoot[]          @relation("FileRootTenant")
   members           UserTenantRole[]
 
   @@map("tenant")
@@ -3460,4 +3465,78 @@ model UserTenantRole {
   @@unique([userId, tenantId])
   @@index([tenantId])
   @@map("user_tenant_role")
+}
+
+/// T5-FILES: one registered storage root the Files page may browse. Three kinds
+/// (`local` | `s3` | `ssh`), discriminated by `kind` and validated by zod at the
+/// route — a DB enum would make a new kind a migration (repo style, and what
+/// every other `kind`-shaped column here already does). A root is NOT a share
+/// link: every read is confined to it, every mutation is audited, and reaching
+/// ANY root additionally requires `file.read` (and FILES_ENABLED).
+model FileRoot {
+  id       Int    @id @default(autoincrement())
+  // T4-MSP tenancy (DiscoveryScan block verbatim): the row belongs to the tenant
+  // whose admin registered it. A `local` root lives on the SHARED RackMap host,
+  // so "which tenant may see it" is exactly the decision that must be explicit.
+  tenantId Int    @default(1)
+  tenant   Tenant @relation("FileRootTenant", fields: [tenantId], references: [id], onDelete: Restrict)
+  /// Display name, unique PER TENANT: two tenants may both register "Backups".
+  /// `@@unique([tenantId, name])` is the T4-MSP form — do NOT "fix" it back to
+  /// `@@unique([name])`, which would make tenant B's registration fail with a
+  /// collision it cannot explain.
+  name     String
+  /// Safe, stable ASCII identifier used in deep-links and locks (safeFileStem +
+  /// dedupe). Never derived from the base path: a slug encoding
+  /// `/data/s3-backups/eu` would leak host layout into URLs, audit rows and
+  /// generated rsync commands (SFTPGo's virtual-path discipline).
+  slug     String @unique
+  /// "local" | "s3" | "ssh"
+  kind     String
+  /// Off until an admin says it is browsable; a disabled root answers 409 with
+  /// "disabled" rather than pretending the storage vanished.
+  enabled  Boolean @default(true)
+  /// Enforced ONCE in lib/files/context.ts, not per feature: a read-only root
+  /// refuses every mutation regardless of the caller's file:write.
+  readOnly Boolean @default(false)
+  /// local: absolute realpath INSIDE a FILES_ROOT_ALLOW_DIRS entry, validated by
+  /// `resolveAllowedBasePath()` at registration (rejects relative paths, `~` and
+  /// symlink bases). Stored RESOLVED so a later symlink swap cannot move it.
+  localBasePath String?
+  /// s3: FK to the SINGLE global ObjectStoreConfig row. A FileRoot never stores a
+  /// credential — only a pointer to the one place they live (vault-sealed).
+  /// Restrict: deleting the config under a live root would silently
+  /// un-browsable it, so the operator removes the root first.
+  s3ConfigId Int?
+  s3Config   ObjectStoreConfig? @relation("FileRootObjectStore", fields: [s3ConfigId], references: [id], onDelete: Restrict)
+  /// s3: prefix pinned INSIDE the configured scope; browse/download cannot cross
+  /// it. Null = the whole configured scope.
+  s3Prefix String?
+  /// ssh: a server RackMap ALREADY manages (Files introduces no new host and
+  /// installs nothing). Cascade: when the server leaves the inventory the root is
+  /// meaningless, and a row pointing at a removed host would only rot.
+  serverId Int?
+  server   Server? @relation("FileRootServer", fields: [serverId], references: [id], onDelete: Cascade)
+  /// ssh: absolute path on that server, never under /proc, /sys, /dev, /run or
+  /// /boot (zod at registration + probe). All I/O goes THROUGH this path over
+  /// SFTP; a raw block device is never a writable root (the block-device listing
+  /// is read-only metadata, owned by fm-view).
+  sshBasePath String?
+  /// Ordering inside a kind group in the root picker.
+  sortOrder Int @default(0)
+  /// Free text: what this root is for ("nginx logs, read-only"). Tooltip material.
+  note      String?
+  /// Last `POST /roots/:id/probe`. Coarse and CREDENTIAL-FREE, mirroring
+  /// ObjectStoreConfig.lastVerify* for the same reason: these strings are stored
+  /// AND rendered, so only `ok | warn | error` plus short sanitised text are ever
+  /// written here — never an exception message, a stack, or a path with secrets.
+  lastProbeAt      DateTime?
+  lastProbeStatus  String?
+  lastProbeMessage String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@index([kind, enabled])
+  @@map("file_root")
 }
