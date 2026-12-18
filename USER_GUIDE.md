@@ -75,6 +75,7 @@ The sidebar is grouped into sections. Items you cannot use are hidden.
 | | Heartbeats | everyone |
 | | Patches, Drift, Access Grants | admins and editors |
 | Management | Lookups | admins and editors |
+| | Racks | everyone (elevations are read-only); create/edit for editors, delete for admins |
 | | Access Requests (badge: pending requests), Users | admins |
 | Observability | Reports, Audit Log | admins |
 | | Security, Settings, Product Portal | everyone |
@@ -130,6 +131,7 @@ Click **Add Server** (top-right). Fill in:
 | Domain | No | e.g. `example.com` |
 | Environment | No | e.g. production, staging, on-premise, cloud |
 | Cloud Provider, Location, Allocated To, GPU Type, Network Type | No | From the lookup tables |
+| Rack, Start U, Size (U), Face | No | DCIM-lite placement — see [Racks](#racks). The rack picker only offers racks in the selected location |
 | GPU Count | No | Number of GPUs |
 | CPU / RAM / Total Storage | No | Free text, e.g. "2 × Xeon", "128 GB", "1TB NVMe" |
 | OS Type | No | e.g. `Ubuntu 22.04` |
@@ -169,6 +171,32 @@ tags, and live metrics. Close it with × or Escape.
 
 The page also carries the **Vault** badge (unlock the credential vault for your session) and the key / password login
 controls: *Test Key Login*, *Test Password Login*, *Set / Change Password*, and adding a custom SSH key.
+
+---
+
+## Racks
+
+RackMap tracks *where a server is physically mounted* — nothing more. Power, weight, cabling and IPAM are
+deliberately out of scope; deep DCIM belongs to tools like NetBox.
+
+**Rack list (`/racks`)** — every rack with its location, device count, capacity bar and "24/42U used, longest
+contiguous free run 6U". Editors add and edit racks (name, short code, location, height in U); rack names are unique
+per location. Deleting a rack requires unmounting its servers first (admins).
+
+**Elevation view** — click a rack for its front/back elevation: U numbered top-down, device blocks sized by their U
+height, coloured by last probe status, hover for details, click through to the server. The view is read-only;
+placements change where servers are edited.
+
+**Mounting a server** — the server form's *Rack* section lists only racks in the server's chosen location. Pick a
+rack, optionally the bottom U (1-based), the size in U and the face (front / back / both). Rules the API enforces:
+
+- The U range must fit inside the rack's height.
+- Two devices may not overlap on the same face; front and back never collide, `both` collides with either side.
+- Leaving start U empty is fine — the rack is known, the position is simply not marked.
+
+The Excel/CSV import and export carry `RACK`, `RACK_UNIT_START`, `RACK_SIZE_U` and `RACK_FACE`; the dry run reports
+collisions and unknown rack names per row before anything is written. Every placement change is an audit event
+(`server.placement_update`) with old and new positions.
 
 ---
 

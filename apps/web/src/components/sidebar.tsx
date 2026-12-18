@@ -38,6 +38,7 @@ import {
   MonitorDot,
   ShieldCheck,
   FileClock,
+  ServerCog,
 } from "lucide-react";
 
 interface User {
@@ -54,6 +55,7 @@ interface SidebarProps {
 type NavPath =
   | "/"
   | "/servers"
+  | "/racks"
   | "/services"
   | "/ssl"
   | "/lookups"
@@ -106,6 +108,7 @@ const navSections: NavSection[] = [
     title: "Infrastructure",
     items: [
       { to: "/servers", label: "Servers", icon: Server },
+      { to: "/racks", label: "Racks", icon: ServerCog, permission: "rack.read" },
       { to: "/services", label: "Services", icon: Globe },
       { to: "/ssl", label: "SSL Certs", icon: Lock },
       { to: "/ssh", label: "SSH Terminal", icon: Terminal, roles: ["admin"] },

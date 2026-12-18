@@ -3,6 +3,7 @@ import { prisma } from "../../db.js";
 import type { Prisma } from "@prisma/client";
 import { encryptSecret } from "../../lib/crypto.js";
 import { writeAudit, type AuditCtx } from "../../lib/audit.js";
+import { validatePlacement } from "../racks/rack.service.js";
 
 interface ColMapping {
   hostname?: string;
@@ -21,6 +22,10 @@ interface ColMapping {
   allocatedTo?: string;
   location?: string;
   serverType?: string;
+  rack?: string;
+  rackUnitStart?: string;
+  rackSize?: string;
+  rackFace?: string;
 }
 
 interface ImportRowResult {
@@ -106,6 +111,43 @@ export async function importServers(
       const locationName = mapping.location ? String(row[mapping.location] ?? "").trim() : null;
       const serverTypeName = mapping.serverType ? String(row[mapping.serverType] ?? "").trim() : null;
 
+      // ── T2-12 rack placement columns (all optional) ──
+      // Unlike lookups, a missing rack is an ERROR, not an auto-create: a rack
+      // carries a height, and inventing one at the default 42U from a typo in a
+      // spreadsheet would silently mis-shelving devices.
+      const rackName = mapping.rack ? String(row[mapping.rack] ?? "").trim() : "";
+      const rackUnitRaw = mapping.rackUnitStart ? String(row[mapping.rackUnitStart] ?? "").trim() : "";
+      const rackSizeRaw = mapping.rackSize ? String(row[mapping.rackSize] ?? "").trim() : "";
+      const rackFaceRaw = mapping.rackFace ? String(row[mapping.rackFace] ?? "").trim().toLowerCase() : "";
+      let rackPlacement: { rackUnitStart: number | null; rackSize: number; rackFace: "front" | "back" | "both" } | null = null;
+      if (rackName) {
+        const unit = rackUnitRaw ? Number(rackUnitRaw) : null;
+        if (unit !== null && (!Number.isInteger(unit) || unit < 1)) {
+          throw new Error(`Rack Start U "${rackUnitRaw}" is not a positive integer`);
+        }
+        const size = rackSizeRaw ? Number(rackSizeRaw) : 1;
+        if (!Number.isInteger(size) || size < 1) throw new Error(`Rack Size "${rackSizeRaw}" is not a positive integer`);
+        const face = (rackFaceRaw || "front") as "front" | "back" | "both";
+        if (!["front", "back", "both"].includes(face)) throw new Error(`Rack Face "${rackFaceRaw}" must be front, back or both`);
+        rackPlacement = { rackUnitStart: unit, rackSize: size, rackFace: face };
+      } else if (rackUnitRaw || rackSizeRaw || rackFaceRaw) {
+        throw new Error("rack placement columns need a rack name");
+      }
+
+      let rackId: number | null = null;
+      if (rackName && rackPlacement) {
+        // Racks are unique per location. Resolve the row's location by NAME
+        // (findFirst — never auto-create here) so the same lookup works in a
+        // dry run, where the create path's resolveOrCreate has not run yet.
+        const rowLocation = locationName ? await prisma.location.findFirst({ where: { name: locationName } }) : null;
+        const rack = rowLocation
+          ? await prisma.rack.findFirst({ where: { name: rackName, locationId: rowLocation.id } })
+          : await prisma.rack.findFirst({ where: { name: rackName } });
+        if (!rack) throw new Error(`Rack "${rackName}" not found${rowLocation ? " in this location" : ""}`);
+        await validatePlacement({ rackId: rack.id, ...rackPlacement, locationId: rack.locationId });
+        rackId = rack.id;
+      }
+
       if (!dryRun) {
         const [cloudProviderId, gpuTypeId, allocatedToId, locationId, serverTypeId] = await Promise.all([
           resolveOrCreate(prisma.cloudProvider, cloudProviderName),
@@ -139,6 +181,9 @@ export async function importServers(
               allocatedToId,
               locationId,
               serverTypeId,
+              ...(rackId !== null && rackPlacement
+                ? { rackId, rackUnitStart: rackPlacement.rackUnitStart, rackSize: rackPlacement.rackSize, rackFace: rackPlacement.rackFace }
+                : {}),
             },
           });
           await tx.auditLog.create({
@@ -215,6 +260,10 @@ export async function exportServers(filters: Record<string, string | undefined>)
       location: { select: { name: true } },
       networkType: { select: { name: true } },
       serverType: { select: { name: true } },
+      rack: { select: { name: true } },
+      rackUnitStart: true,
+      rackSize: true,
+      rackFace: true,
       tags: { select: { tag: { select: { name: true } } } },
     },
   });
@@ -236,6 +285,10 @@ export async function exportServers(filters: Record<string, string | undefined>)
     NETWORK: s.networkType?.name ?? "",
     LOCATION: s.location?.name ?? "",
     "SERVER TYPE": s.serverType?.name ?? "",
+    RACK: s.rack?.name ?? "",
+    RACK_UNIT_START: s.rack?.name ? s.rackUnitStart ?? "" : "",
+    RACK_SIZE_U: s.rack?.name ? s.rackSize : "",
+    RACK_FACE: s.rack?.name ? s.rackFace : "",
     TAGS: s.tags.map((t) => t.tag.name).join(", "),
     STATUS: s.lastStatus ?? "",
     "LAST CHECKED": s.lastCheckedAt?.toISOString() ?? "",
@@ -287,6 +340,10 @@ export async function exportServersJson(filters: Record<string, string | undefin
       location: { select: { name: true } },
       networkType: { select: { name: true } },
       serverType: { select: { name: true } },
+      rack: { select: { name: true } },
+      rackUnitStart: true,
+      rackSize: true,
+      rackFace: true,
       tags: { select: { tag: { select: { name: true } } } },
     },
   });
@@ -300,6 +357,7 @@ export async function exportServersJson(filters: Record<string, string | undefin
     networkType: s.networkType?.name ?? null,
     location: s.location?.name ?? null,
     serverType: s.serverType?.name ?? null,
+    rack: s.rack?.name ?? null, rackUnitStart: s.rackUnitStart, rackSize: s.rackSize, rackFace: s.rackFace,
     cpu: s.cpu, ram: s.ram,
     tags: s.tags.map((t) => t.tag.name),
     status: s.lastStatus,

@@ -6,8 +6,9 @@ import {
   decryptPasswordWithVault,
   reencryptPasswordForStorage,
 } from "../../services/vault.service.js";
-import { notFound, conflict } from "../../lib/errors.js";
+import { notFound, conflict, validationError } from "../../lib/errors.js";
 import { writeAudit, redact, type AuditCtx } from "../../lib/audit.js";
+import { validatePlacement } from "../racks/rack.service.js";
 import type { ServerCreateInput, ServerUpdateInput, ServerListQuery, ServerDto } from "@inv/shared";
 
 // Single shared select — passwordEnc NEVER included
@@ -30,6 +31,10 @@ export const serverSelect = {
   location: { select: { id: true, name: true } },
   serverType: { select: { id: true, name: true } },
   networkType: { select: { id: true, name: true } },
+  rack: { select: { id: true, name: true, code: true } },
+  rackUnitStart: true,
+  rackSize: true,
+  rackFace: true,
   tags: { select: { tag: { select: { id: true, name: true, color: true } } } },
   lastStatus: true,
   lastCheckedAt: true,
@@ -179,6 +184,15 @@ export async function getServer(id: number) {
 
 export async function createServer(input: ServerCreateInput, ctx: AuditCtx = {}, sessionToken?: string) {
   const { password, tagIds, ...data } = input;
+  // Racks are validated before the transaction: a bad placement is a 400 with
+  // a human message, never a half-created server.
+  await validatePlacement({
+    rackId: data.rackId ?? null,
+    rackUnitStart: data.rackUnitStart ?? null,
+    rackSize: data.rackSize ?? 1,
+    rackFace: data.rackFace ?? "front",
+    locationId: data.locationId ?? null,
+  });
   const server = await prisma.$transaction(async (tx) => {
     const hasGpu = (data.gpuCount !== null && data.gpuCount !== undefined && data.gpuCount > 0) || (data.gpuTypeId !== null && data.gpuTypeId !== undefined);
     const typeName = hasGpu ? "GPU Server" : "CPU Server";
@@ -221,6 +235,43 @@ export async function updateServer(id: number, input: ServerUpdateInput, ctx: Au
   if (!existing || existing.deletedAt) throw notFound("Server");
 
   const { password, tagIds, ...data } = input;
+
+  // ── Rack placement: merge with the stored row, then validate the result ──
+  // A partial PATCH must be judged against the *final* placement, and moving a
+  // server to a different rack clears a stale unit (the old U means nothing in
+  // the new rack) unless the caller supplies a new one in the same request.
+  const finalRackId = data.rackId !== undefined ? data.rackId : existing.rackId;
+  const rackChanged = data.rackId !== undefined && data.rackId !== existing.rackId;
+  const finalUnitStart =
+    finalRackId === null ? null
+    : rackChanged ? (data.rackUnitStart ?? null)
+    : data.rackUnitStart !== undefined ? data.rackUnitStart
+    : existing.rackUnitStart;
+  const finalSize = data.rackSize ?? existing.rackSize;
+  const finalFace = data.rackFace ?? existing.rackFace;
+  const finalLocationId = data.locationId !== undefined ? data.locationId : existing.locationId;
+  const placementTouched =
+    data.rackId !== undefined || data.rackUnitStart !== undefined ||
+    data.rackSize !== undefined || data.rackFace !== undefined ||
+    // Moving the server to another site must not leave it mounted in a rack
+    // that belongs to the old one.
+    (finalRackId !== null && data.locationId !== undefined);
+  if (placementTouched) {
+    await validatePlacement({
+      serverId: id,
+      rackId: finalRackId,
+      rackUnitStart: finalUnitStart,
+      rackSize: finalSize,
+      rackFace: finalFace,
+      locationId: finalLocationId,
+    });
+  }
+  // Keep the stored unit consistent with the rack column: no rack => no unit.
+  if (finalRackId === null && existing.rackUnitStart !== null) {
+    data.rackUnitStart = null;
+  } else if (rackChanged || data.rackUnitStart !== undefined) {
+    data.rackUnitStart = finalUnitStart;
+  }
 
   // password: undefined = unchanged, null = clear, string = re-encrypt
   const passwordEnc =
@@ -301,6 +352,34 @@ export async function updateServer(id: number, input: ServerUpdateInput, ctx: Au
           actorId: ctx.actorId ?? null,
           actorEmail: ctx.actorEmail ?? null,
           afterJson: JSON.stringify({ old: oldProj?.name ?? "None", new: newProj?.name ?? "None" }),
+          ip: ctx.ip ?? null,
+        },
+      });
+    }
+
+    // Rack placement gets its own audit row (old → new) like network/project
+    // changes: "who moved what into which U" is the question asked after the fact.
+    if (
+      placementTouched &&
+      (finalRackId !== existing.rackId || finalUnitStart !== existing.rackUnitStart ||
+        finalSize !== existing.rackSize || finalFace !== existing.rackFace)
+    ) {
+      const oldRack = existing.rackId ? await tx.rack.findUnique({ where: { id: existing.rackId } }) : null;
+      const newRack = finalRackId ? await tx.rack.findUnique({ where: { id: finalRackId } }) : null;
+      const fmt = (rackName: string | null, u: number | null, size: number, face: string) =>
+        rackName ? `${rackName} @ U${u ?? "?"}${size > 1 ? `+${size - 1}U` : ""} (${face})` : "unmounted";
+      await tx.auditLog.create({
+        data: {
+          category: "data",
+          action: "server.placement_update",
+          entity: "server",
+          entityId: String(id),
+          actorId: ctx.actorId ?? null,
+          actorEmail: ctx.actorEmail ?? null,
+          afterJson: JSON.stringify({
+            old: fmt(oldRack?.name ?? null, existing.rackUnitStart, existing.rackSize, existing.rackFace),
+            new: fmt(newRack?.name ?? null, finalUnitStart, finalSize, finalFace),
+          }),
           ip: ctx.ip ?? null,
         },
       });

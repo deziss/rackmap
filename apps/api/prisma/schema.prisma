@@ -190,6 +190,30 @@ model Location {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   servers   Server[]
+  racks     Rack[]
+}
+
+/// DCIM-lite rack (T2-12). Deliberately minimal — the question it answers is
+/// "where is it mounted", nothing more. Power, weight, cabling and IPAM stay
+/// out of scope on purpose (roadmap §7: we do not compete with NetBox on DCIM).
+model Rack {
+  id         Int       @id @default(autoincrement())
+  name       String
+  /// Short label for elevation headers and pickers, e.g. "R04". Optional.
+  code       String?
+  locationId Int
+  location   Location  @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  /// Height in rack units (U). 42U is the common default; range enforced in Zod.
+  heightU    Int       @default(42)
+  /// Optional physical depth in mm — documentation only, never validated against devices.
+  depthMm    Int?
+  notes      String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  servers    Server[]
+
+  @@unique([locationId, name])
+  @@index([locationId])
 }
 
 model ServerType {
@@ -251,6 +275,15 @@ model Server {
   allocatedTo       AllocatedTo?   @relation(fields: [allocatedToId], references: [id], onDelete: Restrict)
   locationId        Int?
   location          Location?      @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  // ── T2-12 DCIM-lite rack placement (all optional — an unplaced server is normal) ──
+  rackId            Int?
+  rack              Rack?          @relation(fields: [rackId], references: [id], onDelete: Restrict)
+  /// Bottom U of the device, 1-based. Null = no placement.
+  rackUnitStart     Int?
+  /// Device height in U.
+  rackSize          Int            @default(1)
+  /// Which side of the rack the device is visible on. "both" collides with both.
+  rackFace          String         @default("front")
   serverTypeId      Int?
   serverType        ServerType?    @relation(fields: [serverTypeId], references: [id], onDelete: Restrict)
   networkTypeId     Int?
@@ -303,6 +336,7 @@ model Server {
   @@index([deletedAt])
   @@index([hostname])
   @@index([ip])
+  @@index([rackId])
 }
 
 /// One stored probe sample. Rows exist for servers *and* services: `serverId`

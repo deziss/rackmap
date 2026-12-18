@@ -27,6 +27,12 @@ export const statement = {
     "systemd",
     "patch",
   ],
+  /**
+   * DCIM-lite racks (T2-12). Plain inventory CRUD on the same class of data as
+   * servers, so the roles that can edit servers can edit racks; placement edits
+   * go through `server.update`.
+   */
+  rack: ["read", "create", "update", "delete"],
   lookup: ["create", "update", "delete"],
   tag: ["create", "delete"],
   audit: ["read"],
@@ -80,6 +86,7 @@ export const ac = createAccessControl(statement);
 /** Read-only: every authenticated, non-banned user can read. */
 export const viewer = ac.newRole({
   server: ["read"],
+  rack: ["read"],
   vault: ["status"],
   heartbeat: ["read"],
   gpu: ["read"],
@@ -97,6 +104,8 @@ export const viewer = ac.newRole({
 
 export const editor = ac.newRole({
   server: ["read", "create", "update", "revealPassword", "check", "metrics", "discover", "osUsers", "logs", "atop", "cron", "systemd", "patch"],
+  // Same shape as editor's server rights: racks are editable inventory, deletion stays admin-only.
+  rack: ["read", "create", "update"],
   lookup: ["create", "update"],
   tag: ["create"],
   vault: ["unlock", "status"],
@@ -139,6 +148,7 @@ export const admin = ac.newRole({
     "systemd",
     "patch",
   ],
+  rack: ["read", "create", "update", "delete"],
   lookup: ["create", "update", "delete"],
   tag: ["create", "delete"],
   audit: ["read"],

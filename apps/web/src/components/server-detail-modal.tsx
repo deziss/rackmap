@@ -290,6 +290,16 @@ export function ServerDetailModal({ serverId, onClose }: ServerDetailModalProps)
                   <InfoRow label="Environment" value={server.environment} />
                   <InfoRow label="Cloud Provider" value={(server.cloudProvider as { name?: string } | null)?.name} />
                   <InfoRow label="Location" value={(server.location as { name?: string } | null)?.name} />
+                  <InfoRow
+                    label="Rack"
+                    value={
+                      server.rack
+                        ? `${server.rack.name}${server.rackUnitStart != null
+                            ? ` · U${server.rackUnitStart}${server.rackSize > 1 ? `–U${server.rackUnitStart + server.rackSize - 1}` : ""} (${server.rackFace})`
+                            : " · position not marked"}`
+                        : null
+                    }
+                  />
                   <InfoRow label="Allocated To" value={(server.allocatedTo as { name?: string } | null)?.name} />
                   <InfoRow label="Created By" value={server.createdBy} />
                 </CardContent>

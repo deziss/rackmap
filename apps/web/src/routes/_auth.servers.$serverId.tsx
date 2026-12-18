@@ -544,6 +544,19 @@ function ServerDetailPage() {
             {server.location && (
               <span>Location: <strong className="text-foreground">{server.location.name}</strong></span>
             )}
+            {server.rack && (
+              <span>
+                Rack:{" "}
+                <Link to="/racks/$rackId" params={{ rackId: String(server.rack.id) }} className="hover:underline">
+                  <strong className="text-foreground">
+                    {server.rack.name}
+                    {server.rackUnitStart != null
+                      ? ` · U${server.rackUnitStart}${server.rackSize > 1 ? `–U${server.rackUnitStart + server.rackSize - 1}` : ""} (${server.rackFace})`
+                      : " · position not marked"}
+                  </strong>
+                </Link>
+              </span>
+            )}
             {server.purpose && (
               <span>Purpose: <strong className="text-foreground">{server.purpose}</strong></span>
             )}
