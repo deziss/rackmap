@@ -30,6 +30,7 @@ functional without it — the Free Community Edition is the default when no lice
 | **Scheduled reports** (`/api/v1/reports/*`) | — | ✓ | ✓ | ✓ |
 | **Compliance policies + evidence pack** (`/api/v1/compliance/*`) | — | ✓ | ✓ | ✓ |
 | **Out-of-band management** (`/api/v1/servers/:id/bmc*`, `/api/v1/bmc-credentials`) | — | ✓ | ✓ | ✓ |
+| **MSP multi-tenancy** (`/api/v1/tenants/*`, tenancy routing, per-tenant branding) | `msp` | — | — | ✓ |
 
 ¹ Free allows one channel of type Slack, Discord, Telegram, email, or webhook, without filters or custom templates,
 plus the legacy `NOTIFY_*` channels and per-user email preferences. Pro adds unlimited channels, Microsoft Teams,

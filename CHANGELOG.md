@@ -8,6 +8,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **T4-MSP: multi-tenancy and white-labelling (Enterprise `msp`).** One install
+  can now serve several clients ("tenants") without leaking between them, and
+  each client sees its own brand. Gated by the Enterprise `msp` licence flag
+  with `MSP_ENABLED=false` as a belt-and-braces off switch; **flag-off
+  behaviour is byte-identical to today** — no header is read, no query grows a
+  filter, `/me` gains no keys — enforced by a dedicated regression suite.
+  - **`Tenant` / `UserTenantRole` + narrowly-scoped `tenantId` columns**
+    (single migration `20261221000000_t4_msp_tenancy`). Users stay GLOBAL —
+    one login, per-tenant role assignments; a tenantId appears only on the 17
+    tables whose rows are client property (inventory, alerts, heartbeats,
+    windows, runbooks, status pages, compliance policies, BMC credentials,
+    discovery, cloud-sync configs, audit log). Existing rows backfill to the
+    default tenant created by the same migration. Subsystems that model
+    instance-wide machinery (escalation policies, webhooks, reports, SSH,
+    containers) deliberately stay global; `docs/msp.md` states the boundary
+    and its two acknowledged leak surfaces plainly.
+  - **One enforcement seam, audited.** `tenantScope()` resolves the tenant once
+    per request (trusting `X-Rackmap-Tenant` header → `?tenant=` → default
+    tenant), reconciles it against `UserTenantRole`, and refuses outsiders with
+    an audited `tenant.forbidden` row. Every list query flows through
+    `tenantWhere()`; every `/api/v1/.../:id` family rides 29 mounts of a single
+    `scopedRowGuard` factory that answers the seam's 404 for foreign rows —
+    indistinguishable from non-existent ids, permission errors never inferable
+    from ids. A route-table coverage suite parses the mount table out of
+    `app.ts` itself and probes real detail and sub-path routes in both
+    directions; 142 MSP tests in total read like leak attempts.
+  - **Tenant console + switcher.** Admin CRUD with slug rules and an
+    `MSP_MAX_TENANTS` ceiling (counted on ENABLED tenants; a limit change
+    never deletes), per-tenant membership (global users, admin/editor/viewer
+    per tenant), per-tenant usage counts, and branding: name, logo (sniffed
+    image ≤ 256 KiB served at a public path), accent colour, e-mail
+    from-address, status-page brand. Branding reaches alert e-mail, the public
+    status page, and the web footer. The switcher and the `/tenants` page
+    render only when `/me` reports `features.mspEnabled` — flag-off users see
+    nothing new.
+  - **Licence accounting stays instance-global by design**: each tenant page
+    shows its own host count against the single install licence; the feature
+    is display-only, not a per-tenant paywall. `docs/msp.md` documents custom
+    domains/TLS, per-tenant licence enforcement, hard delete, and cross-tenant
+    aggregate views as stated omissions.
+  - Fix folded in from the coverage suite: `POST /servers` and `POST /services`
+    write their audit rows through a raw transaction insert that bypassed
+    `writeAudit` and never stamped `tenantId`; they now stamp the resolved
+    tenant (`null` when the flag is off — behaviour unchanged).
+
 - **T3-A: Publish to NetBox.** RackMap becomes the collection layer for a NetBox
   CMDB: it PUSHES what it already knows (locations, racks, servers, their IPs,
   tags and services) into NetBox and never reads edits back. Push-only is a
