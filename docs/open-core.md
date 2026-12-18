@@ -116,7 +116,6 @@ constraint so it stays true.
 
 Three naming constraints to keep, because they are what makes the above credible rather than
 generous-but-hollow:
-
 1. **"Free" must not mean "nagware".** Unlimited hosts with 30-day retention and one UI alert
    channel is a complete daily driver, and the README, this file and the pricing page must be
    able to say so without an asterisk. Do not gate anything a free user would consider
@@ -128,6 +127,30 @@ generous-but-hollow:
 3. **Say "no license fees, no growth tax" only if the host gate is truly gone.** Zabbix's
    framing earns trust because it is literally true. If a host-count gate stays, describe
    tiers in hosts honestly rather than borrowing the slogan.
+
+## 3b. Enterprise auth as actually shipped (Tier 4)
+
+The auth gates are a **second axis** keyed off the same licence row, not a 13th
+`LicenseFeature` — `AuthFeature` in `packages/shared/src/schemas/auth.ts`, resolved in
+`apps/api/src/services/auth-policy.service.ts` with the same table-driven shape as
+`PRO_FEATURES` above. Shipped today:
+
+| `AuthFeature` | Free | Pro | Enterprise | Rationale |
+|---|---|---|---|---|
+| `passkeys` | ✓ | ✓ | ✓ | Constraint #1 verbatim: your own credentials are baseline. A paywalled security upgrade is a security downgrade, and every FOSS rival gives passkeys away. |
+| `sso_oidc` | — | ✓ | ✓ | Consistent with the "never gate bare SSO" instinct in the table above *if* the free tier grows an org tier; today Pro is the first org tier, and this is the row most likely to move to Community if the free tier is ever re-cut. Re-read constraint #1 before shipping that change. |
+| `jit_provisioning` | — | ✓ | ✓ | Scale/automation (no human creates the account). |
+| `sso_enforced` | — | — | ✓ | Governance: refusing one login method estate-wide is a policy control, and it is the single highest-risk toggle in the feature. |
+| `group_mapping` | — | — | ✓ | Governance: IdP-authored roles, i.e. delegation of authority. |
+| `scim` | — | — | ✓ | Governance + scale: out-of-band lifecycle writes from the customer's directory. |
+| `mfa_enforced` | — | — | ✓ | Governance: it can lock a customer's own people out. Never free-gated in a way that lets a *third party* (an IdP, a SCIM sweep) turn it on. |
+
+Non-negotiable properties of this gate, which keep constraint #1 true even on the paid
+rows: a free instance keeps working entirely with passwords + its own 2FA; **downgrade
+never disables auth** — gated *writes* get a `403` with an upgrade sentence while every
+read still works, so a lapsed customer can always inspect and fix their own login
+config; the break-glass account remains reachable on every tier; and no gate is
+enforced client-side only.
 
 ## 4. The physical separation (the part awesome-selfhosted actually checks)
 
