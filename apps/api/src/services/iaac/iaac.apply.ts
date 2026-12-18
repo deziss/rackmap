@@ -190,7 +190,13 @@ async function executeRun(
 
   const email = ctx.actorEmail ?? null;
   let failures = 0;
-  const ordered = sortByKind(actionable);
+  // Deletes run in REVERSE dependency order (services & servers before racks,
+  // racks before locations, tags last) so a pruned rack is empty by the time
+  // its turn comes; creates/updates keep the forward order that makes names
+  // resolve. Both halves are stable-sorted by kind, then key.
+  const deletes = sortByKind(actionable.filter((op) => op.plan === "delete")).reverse();
+  const mutations = sortByKind(actionable.filter((op) => op.plan !== "delete"));
+  const ordered = [...mutations, ...deletes];
   for (const op of ordered) {
     try {
       const outcome = await executeOp(op, doc, ctx, start.id);
@@ -334,13 +340,17 @@ async function applyLocation(op: PlanOp, ctx: AuditCtx, runId?: number): Promise
   }
   if (op.plan === "delete") {
     if (!op.rowId) return { status: "failed", reason: "planned delete lost its row reference" };
-    const [servers, racks] = await Promise.all([
-      prisma.server.count({ where: { locationId: op.rowId } }),
+    const [live, racks] = await Promise.all([
+      prisma.server.count({ where: { locationId: op.rowId, deletedAt: null } }),
       prisma.rack.count({ where: { locationId: op.rowId } }),
     ]);
-    if (servers + racks > 0) {
-      return { status: "skipped", reason: `location still holds ${servers} server(s) and ${racks} rack(s)` };
+    if (live + racks > 0) {
+      return { status: "skipped", reason: `location still holds ${live} live server(s) and ${racks} rack(s)` };
     }
+    // Soft-deleted servers still hold the Restrict FK. Same call rack.service
+    // .deleteRack makes for a emptied rack: bin rows drop the placement so an
+    // emptied site can actually go; the rows themselves are untouched.
+    await prisma.server.updateMany({ where: { locationId: op.rowId }, data: { locationId: null, rackId: null, rackUnitStart: null } });
     await prisma.location.delete({ where: { id: op.rowId } });
     await unmarkManaged("location", op.rowId);
     return { status: "applied", reason: "deleted (prune)" };

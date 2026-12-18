@@ -128,6 +128,14 @@ export interface WorldState {
   /** kind → (file key → row id) for rows THIS feature created. Only these
    * rows are ever delete candidates. */
   managed: Record<IacKind, Map<string, number>>;
+  /** live (not binned) servers per rack / per location + racks per location:
+   * a prune that would orphan or hang a device is planned as `skip`. */
+  rackLiveMounts: Map<number, number>;
+  locationLiveServers: Map<number, number>;
+  locationRacks: Map<number, number>;
+  /** serverTag/serviceTag rows per tag, SOFT-deleted rows included on purpose:
+   * the join rows exist, the database says the tag is used. */
+  tagUsage: Map<string, number>;
   /** Number of servers the licence still allows creating. */
   serverHeadroom: number;
   allocatedTo: Map<string, number>;
@@ -244,12 +252,26 @@ export async function collectState(doc: RackmapDocument): Promise<WorldState> {
     ]),
   );
 
+  const rackLiveMounts = new Map<number, number>();
+  const locationLiveServers = new Map<number, number>();
+  for (const r of serverRows) {
+    if (r.deletedAt) continue;
+    if (r.rackId !== null) rackLiveMounts.set(r.rackId, (rackLiveMounts.get(r.rackId) ?? 0) + 1);
+    if (r.locationId !== null) locationLiveServers.set(r.locationId, (locationLiveServers.get(r.locationId) ?? 0) + 1);
+  }
+  const locationRacks = new Map<number, number>();
+  for (const r of rackRows) locationRacks.set(r.locationId, (locationRacks.get(r.locationId) ?? 0) + 1);
+  const tagUsage = new Map<string, number>();
+  const bumpTag = (names: string[]) => { for (const n of names) tagUsage.set(n, (tagUsage.get(n) ?? 0) + 1); };
+  for (const r of serverRows) bumpTag(r.tags.map((t) => t.tag.name));
+  for (const r of serviceRows) bumpTag(r.tags.map((t) => t.tag.name));
+
   const serverHeadroom = lic.maxServers < 0 ? Number.MAX_SAFE_INTEGER : Math.max(0, lic.maxServers - lic.serverCount);
 
   return {
     locations, racks, tagNames: new Map(tagRows.map((t) => [t.name, { id: t.id, color: t.color }])),
     servers, services, windows,
-    managed, serverHeadroom,
+    managed, serverHeadroom, rackLiveMounts, locationLiveServers, locationRacks, tagUsage,
     allocatedTo: byName(allocatedRows),
     serverTypes: byName(serverTypeRows),
     networkTypes: byName(networkTypeRows),
@@ -324,17 +346,26 @@ function missingReason(kindName: string, name: string): string {
   return `${kindName} "${name}" is referenced by the file but does not exist; create it first (the file never invents ${kindName}s)`;
 }
 
-/** Managed-but-unseen rows become deletes (prune on) or protected (prune off). */
+/** Managed-but-unseen rows become deletes (prune on) or protected (prune off).
+ * `blocked(blocker)` lets a kind refuse its own delete for a WORLD reason
+ * (a rack with a live server mounted would fail at apply time; the plan says
+ * why instead of promising a failure). */
 function leftovers(
   kind: IacKind,
   managed: Map<string, number>,
   seen: Set<string>,
   pruneEnabled: boolean,
+  blocked?: (key: string, rowId: number) => string | null,
 ): PlanOp[] {
   const out: PlanOp[] = [];
   for (const [key, rowId] of [...managed.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
     if (seen.has(key)) continue;
     if (pruneEnabled) {
+      const why = blocked?.(key, rowId) ?? null;
+      if (why) {
+        out.push({ kind, key, plan: "skip", rowId, reason: why });
+        continue;
+      }
       out.push({ kind, key, plan: "delete", rowId, reason: "created by rackmap.yaml and absent from this file; prune was requested" });
     } else {
       out.push({
@@ -370,7 +401,12 @@ function planTags(ctx: Ctx): PlanOp[] {
   }
   // A tag is only prunable when nothing references it; the applier double-checks
   // and reports `protected` if a row appeared in between.
-  ops.push(...leftovers("tag", ctx.world.managed.tag, seen, ctx.pruneEnabled));
+  ops.push(...leftovers("tag", ctx.world.managed.tag, seen, ctx.pruneEnabled, (key) => {
+    const used = ctx.world.tagUsage.get(key) ?? 0;
+    return used > 0
+      ? `tag is still referenced by ${used} server/service row(s) (binned rows included); remove the references first`
+      : null;
+  }));
   return ops;
 }
 
@@ -390,7 +426,13 @@ function planLocations(ctx: Ctx): PlanOp[] {
       ops.push({ kind: "location", key, plan: "no-op", rowId: existing });
     }
   }
-  ops.push(...leftovers("location", ctx.world.managed.location, seen, ctx.pruneEnabled));
+  ops.push(...leftovers("location", ctx.world.managed.location, seen, ctx.pruneEnabled, (_key, rowId) => {
+    const live = ctx.world.locationLiveServers.get(rowId) ?? 0;
+    const racks = ctx.world.locationRacks.get(rowId) ?? 0;
+    return live + racks > 0
+      ? `location still holds ${live} live server(s) and ${racks} rack(s); move or prune those first`
+      : null;
+  }));
   return ops;
 }
 
@@ -428,7 +470,10 @@ function planRacks(ctx: Ctx): PlanOp[] {
       ? { kind: "rack", key, plan: "update", rowId: existing.id, diff, wanted: { code: r.code ?? null, heightU: r.heightU, depthMm: r.depthMm ?? null, notes: r.notes ?? null } }
       : { kind: "rack", key, plan: "no-op", rowId: existing.id });
   }
-  ops.push(...leftovers("rack", ctx.world.managed.rack, seen, ctx.pruneEnabled));
+  ops.push(...leftovers("rack", ctx.world.managed.rack, seen, ctx.pruneEnabled, (_key, rowId) => {
+    const live = ctx.world.rackLiveMounts.get(rowId) ?? 0;
+    return live > 0 ? `rack still has ${live} live server(s) mounted; unmount or prune them first` : null;
+  }));
   return ops;
 }
 
@@ -492,8 +537,18 @@ function serverDiff(
     } else {
       const rackKey = iacKeys.rack(want.rack, locName);
       const rack = world.racks.get(rackKey);
-      if (!rack) unresolved.push(missingReason("rack", rackKey));
-      else if (have.rackId !== rack.id) diff.rack = { from: have.rackId, to: rack.id };
+      if (!rack) {
+        // A rack THIS plan creates is real by execution time (plan order).
+        // An id diff is meaningless for a row that does not exist yet: the
+        // apply re-resolves the pending placement from the file by name.
+        if (ctx.virtualRack.has(rackKey)) {
+          if (have.rackId !== null || have.rackUnitStart !== null) {
+            diff.rack = { from: have.rackId, to: `pending:${rackKey}` };
+          }
+        } else {
+          unresolved.push(missingReason("rack", rackKey));
+        }
+      } else if (have.rackId !== rack.id) diff.rack = { from: have.rackId, to: rack.id };
     }
   }
 

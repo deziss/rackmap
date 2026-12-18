@@ -299,8 +299,13 @@ function parseInlineValue(rest: string, no: number): YamlValue {
   return scalar(rest, no);
 }
 
-/** Flow items are scalars only — nesting there is a clear refusal. */
+/** Flow items are scalars only — a nested collection or an inline mapping
+ * (`[a: 1]`) is a clear refusal rather than a silently-stringified mistake. */
 function asScalarToken(token: string, no: number): YamlScalar {
+  const t = token.trim();
+  if (!t.startsWith('"') && !t.startsWith("'") && /:(\s|$)/.test(t)) {
+    throw new YamlParseError("mappings may not appear inside a flow list; use block style", no);
+  }
   const v = scalar(token, no);
   if (v !== null && typeof v === "object") {
     throw new YamlParseError("lists may not nest inside flow lists; use block style", no);
@@ -432,6 +437,23 @@ export function parseRackmapText(text: string, maxBytes: number = 16 * 1024 * 10
 
 const QUOTE_WORDS = new Set(["true", "false", "yes", "no", "on", "off", "y", "n", "null"]);
 
+/**
+ * Keys never need word-quoting: this parser always resolves an unquoted key
+ * to its literal string, so `yes: 1` round-trips as the key "yes". Keys are
+ * quoted only when the text could not be read back as the same key.
+ */
+function quoteKey(v: string): string {
+  if (v === "") return '""';
+  const structural =
+    /^[-?:,[\]{}#&*!|>'"%@`]/.test(v) ||
+    v.includes(": ") ||
+    v.includes(" #") ||
+    /\s$/.test(v) ||
+    /^\s/.test(v) ||
+    /[\x00-\x1f\x7f]/.test(v);
+  return structural ? JSON.stringify(v) : v;
+}
+
 /** Quotes a scalar only when it must be quoted — plain text stays plain. */
 function quoteString(v: string): string {
   if (v === "") return '""';
@@ -508,7 +530,7 @@ function emitMap(map: Record<string, YamlValue>, indent: number, out: string[]):
   const pad = " ".repeat(indent);
   for (const key of Object.keys(map)) {
     const v = map[key];
-    const qk = quoteString(key);
+    const qk = quoteKey(key);
     if (v === null || typeof v !== "object") {
       out.push(`${pad}${qk}: ${emitScalar(v as YamlScalar)}`);
       continue;

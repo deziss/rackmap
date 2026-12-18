@@ -72,7 +72,7 @@ const NameSchema = z.string().trim().min(1).max(120);
  * stored one because a reference changed. Export never emits it, so the file
  * round-trips through Git without ever coming near secret material.
  */
-const CredentialRefSchema = z.string().trim().regex(/^vault:[A-Za-z0-9 ._-]{1,120}$/, 'credential must be "vault:<name>" — the file references credentials, it never carries them');
+const CredentialRefSchema = z.string().trim().regex(/^vault:[A-Za-z0-9 ./_-]{1,120}$/, 'credential must be "vault:<name>" — the file references credentials, it never carries them');
 const TagNameList = z.array(NameSchema).max(50);
 
 // ─── Document kinds ──────────────────────────────────────────────────────────
