@@ -832,6 +832,43 @@ export const EnvSchema = z.object({
   ACCESS_EXPIRY_SWEEP_INTERVAL_MS: z.coerce.number().int().min(10_000).default(60_000),
   // Default scrape port advertised by the Prometheus service-discovery endpoint (node_exporter).
   PROMETHEUS_SD_DEFAULT_PORT: z.coerce.number().int().min(1).max(65535).default(9100),
+  // ── T4-MCP: Model Context Protocol server + llms.txt ───────────────────────
+  /**
+   * Master switch for the MCP surface at /api/v1/mcp. Default ON, deliberately:
+   * with zero MCP tokens minted the endpoint answers 401 to everything, so
+   * "on" only means "an admin MAY create tokens". An operator who wants the
+   * surface off entirely (air-gapped review, incident triage) sets this false
+   * and the endpoint answers 404 — it does not exist.
+   */
+  MCP_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /** Per-token tool calls per minute. A runaway agent loop is the threat model; a careful one burns 1-2 a minute. */
+  MCP_MAX_CALLS_PER_MINUTE: z.coerce.number().int().min(1).max(10_000).default(60),
+  /**
+   * Whether the `dispatch_runbook` tool exists at all. Default OFF: an AI agent
+   * executing fleet-wide commands is the single scariest thing this feature can
+   * do, so it is opt-in even for a properly scoped token — and when it IS on,
+   * dispatch still goes through the runbook service, so approval rules,
+   * concurrency and audit apply unchanged (a run that needs approval is parked,
+   * never run).
+   */
+  MCP_RUNBOOK_DISPATCH_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  /** Hard cap on one JSON-RPC request body. The MCP spec sets no limit; 64 KB is generous for a tool call and cheap to enforce. */
+  MCP_MAX_JSON_BYTES: z.coerce.number().int().min(1024).max(1_048_576).default(65_536),
+  /**
+   * Whether GET /llms.txt and /llms-full.txt are served. Purely public product
+   * documentation (the same facts README.md states); an operator who does not
+   * want LLM crawlers pointed at the deployment can set this false.
+   */
+  MCP_LLMS_TXT_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
 }).refine(
   (data) => {
     const raw = (data.APP_ENCRYPTION_PASSPHRASE || data.APP_ENCRYPTION_KEY || "").trim();

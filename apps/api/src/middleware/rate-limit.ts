@@ -118,16 +118,22 @@ export type FixedWindowHit = {
  *
  * A rejected attempt does not consume budget; an allowed one always does.
  */
-export function fixedWindowCounter(opts: { windowMs: number; max: number }) {
-  const { windowMs, max } = opts;
+export function fixedWindowCounter(opts: { windowMs: number; max: number | (() => number) }) {
+  const { windowMs } = opts;
+  // `max` may be a getter so the limit is read from env per hit rather than
+  // frozen at module import; the store still accumulates correctly when it moves.
+  const maxOf = typeof opts.max === "number" ? () => opts.max as number : opts.max;
   const store = new Map<string, Bucket>();
   stores.add(store);
   let lastSweep = Date.now();
 
   return {
-    max,
+    get max() {
+      return maxOf();
+    },
     windowMs,
     hit(key: string, now = Date.now()): FixedWindowHit {
+      const max = maxOf();
       // Evict expired buckets. This process is long-lived and the key space is
       // unbounded (user × resource id), so without this the Map only grows.
       if (now - lastSweep >= SWEEP_INTERVAL_MS) {

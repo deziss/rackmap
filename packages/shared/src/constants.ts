@@ -333,6 +333,24 @@ export const AUDIT_ACTIONS = [
   "cloud_sync.test",
   /** A completed sync run; the per-instance detail is queryable, this is the anchor. */
   "cloud_sync.run",
+  // ── T4-MCP: Model Context Protocol server ──────────────────────────────────
+  /** Admin minted an MCP token. `after` carries name, start, scopes — never the token. */
+  "mcp.token_create",
+  /** Admin revoked an MCP token. */
+  "mcp.token_revoke",
+  /**
+   * A MUTATING tool call through MCP (`tools/call` on an operate/runbook tool).
+   * One row per call carrying the tool name, the token's id/start and a
+   * redacted summary of the arguments. Read tools are deliberately NOT audited
+   * individually — inventory polling by an agent would bury the log, and the
+   * reads go through the same paths the UI uses un-audited. Every write the MCP
+   * layer can cause gets its own first-class row (server.create,
+   * runbook.run_request, …) from the underlying service anyway; mcp.tool_call
+   * is the "which door did it come through" row next to it.
+   */
+  "mcp.tool_call",
+  /** An MCP token hit its per-minute tool-call budget. Audited once per window. */
+  "mcp.rate_limited",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

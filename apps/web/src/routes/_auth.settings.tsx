@@ -31,13 +31,14 @@ import { AlertChannelsSection } from "@/components/alerts/alert-channels-section
 import { BmcCredentialsSection } from "@/components/bmc/bmc-credentials-section";
 import { ObjectStorageSection } from "@/components/object-store/object-storage-section";
 import { ServerCog } from "lucide-react";
-import { BellRing, HardDrive } from "lucide-react";
+import { BellRing, HardDrive, Plug } from "lucide-react";
+import { McpSettingsSection } from "@/components/mcp/mcp-settings-section";
 
 export const Route = createFileRoute("/_auth/settings")({
   component: SettingsPage,
 });
 
-type SettingsTab = "subscription" | "notifications" | "vault" | "bmc" | "objectStore" | "alerts" | "maintenance";
+type SettingsTab = "subscription" | "notifications" | "vault" | "bmc" | "objectStore" | "mcp" | "alerts" | "maintenance";
 
 function SettingsPage() {
   const { data: session } = authClient.useSession();
@@ -47,6 +48,9 @@ function SettingsPage() {
   // only saving the destination and deleting objects are admin-only.
   const { data: me } = useQuery({ queryKey: systemKeys.me, queryFn: fetchMe, staleTime: 60_000 });
   const canObjectStore = Boolean(me?.can?.["objectStore.read"]);
+  // T4-MCP: same idea — gate on the API's permission map (mcp:read is admin-only
+  // today, but the check tracks the server instead of duplicating the role table).
+  const canMcp = Boolean(me?.can?.["mcp.read"]);
   const [activeTab, setActiveTab] = useState<SettingsTab>("subscription");
   const [checkoutOpen, setCheckoutOpen] = useState(false);
 
@@ -130,6 +134,19 @@ function SettingsPage() {
               Object Storage
             </button>
           )}
+          {canMcp && (
+            <button
+              onClick={() => setActiveTab("mcp")}
+              className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${
+                activeTab === "mcp"
+                  ? "bg-background text-foreground shadow-sm font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Plug className="h-3.5 w-3.5 text-emerald-400" />
+              MCP
+            </button>
+          )}
           {isAdmin && (
             <button
               onClick={() => setActiveTab("alerts")}
@@ -187,6 +204,12 @@ function SettingsPage() {
       {activeTab === "objectStore" && canObjectStore && (
         <div className="animate-fade-in">
           <ObjectStorageSection />
+        </div>
+      )}
+
+      {activeTab === "mcp" && canMcp && (
+        <div className="animate-fade-in">
+          <McpSettingsSection />
         </div>
       )}
 
