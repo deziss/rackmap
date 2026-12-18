@@ -83,6 +83,8 @@ export function buildPermissionMap(role: string): Record<string, boolean> {
     ["gpu.delete", "gpu", "delete"],
     ["container.read", "container", "read"],
     ["container.manage", "container", "manage"],
+    ["forecast.read", "forecast", "read"],
+    ["forecast.manage", "forecast", "manage"],
     ["audit.read", "audit", "read"],
     ["user.create", "user", "create"],
     ["user.set-role", "user", "set-role"],

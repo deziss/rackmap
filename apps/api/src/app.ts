@@ -59,6 +59,7 @@ import { publicStatusRoutes } from "./modules/public/public-status.routes.js";
 import { rackRoutes } from "./modules/racks/rack.routes.js";
 import { webhookIngestRoutes } from "./modules/webhooks/ingest.routes.js";
 import { webhookRoutes } from "./modules/webhooks/webhook.routes.js";
+import { forecastRoutes } from "./modules/forecasts/forecast.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -225,6 +226,8 @@ export function createApp() {
   // both delivery logs. Authenticated and permission-guarded per route; the
   // anonymous half of the feature is mounted above, before apiKeyAuth.
   app.route("/api/v1/webhooks", webhookRoutes);
+  // T2-7 forecasting: latest projection per server/mount plus load baselines.
+  app.route("/api/v1/forecasts", forecastRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

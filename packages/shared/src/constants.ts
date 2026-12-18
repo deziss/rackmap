@@ -136,6 +136,13 @@ export const AUDIT_ACTIONS = [
   "gpu.price_delete",
   "gpu.report_export",
   "gpu.collect",
+  /**
+   * T2-7. One audit row per on-demand recompute: it performs an SSH round-trip
+   * against a host and rewrites that host's forecast rows, so "who made the
+   * forecast change / why does this number look fresh?" is answerable from the
+   * audit log. Payload carries derived numbers only.
+   */
+  "forecast.recalculate",
   "access_grant.create",
   "access_grant.extend",
   "access_grant.revoke",
@@ -223,6 +230,17 @@ export const ALERT_EVENT_TYPES = [
   "service_down",
   "service_up",
   "metric_alert",
+  /**
+   * T2-7 forecasting: a projected disk-full date inside the alert window, or a
+   * current load the retained baseline calls abnormal. Separate from
+   * `metric_alert` on purpose: that one says a threshold is crossed NOW, this
+   * one says a projection says it will be crossed SOON. Different audience
+   * action (order a disk vs. go look), so an operator must be able to subscribe
+   * to one and not the other. Both are ordinary suppressible events — see
+   * services/alerting/emit.ts, whose only type-specific exception remains
+   * `escalation`.
+   */
+  "forecast_risk",
   "access_request",
   "heartbeat_late",
   "heartbeat_fail",

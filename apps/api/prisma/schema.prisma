@@ -329,6 +329,10 @@ model Server {
   containerStatus    ServerContainerStatus?
   containerRecords   ContainerRecord[]
   containerChanges   ContainerChange[]
+  // ── T2-7 forecasting ──
+  diskMetricSamples DiskMetricSample[]
+  loadMetricSamples LoadMetricSample[]
+  forecasts         ServerForecast[]
   // ── T1-2 SSH CA / session governance ──
   sshCertificates    SshUserCertificate[] @relation("SshCertServer")
   sshSessions        SshSessionRecord[]   @relation("SshSessionServer")
@@ -2133,4 +2137,132 @@ model WebhookInboundAttempt {
 
   @@index([inboundId])
   @@map("webhook_inbound_attempt")
+}
+
+// ─── Forecasting (T2-7) ──────────────────────────────────────────────────────
+//
+// What history RackMap ACTUALLY holds, before this section existed:
+//
+//   * StatusCheck      — up/down + latency only. 30 days (STATUS_RETENTION_DAYS)
+//                        AND a global 10 000-row cap (STATUS_MAX_ROWS), sampled
+//                        to one row per 15 min per server (STATUS_SAMPLE_INTERVAL_MS),
+//                        and pruned by BOTH rules, whichever bites first.
+//                        Carries no disk, no CPU, no load.
+//   * GpuMetricSample  — GPU only, 14 days (GPU_SAMPLE_RETENTION_DAYS).
+//   * InferenceSample  — endpoint counters only, 14 days.
+//   * ServerSnapshot   — one JSON drift blob per scan, hashed for equality;
+//                        no numeric time series, and `Server.disk` is a *string*
+//                        like "1.8 TB" written once by discovery.
+//   * atop             — read live over SSH when installed; the retention belongs
+//                        to the target host, not to RackMap, and atop is not
+//                        installed by us (agentless guarantee), so it cannot be a
+//                        dependency of a forecast.
+//
+// There is therefore NO disk and NO CPU history in a default install. `df` and
+// /proc/loadavg are fetched by fetchMetrics() for the live view and the 5-minute
+// threshold alert, and then thrown away. T2-7 cannot "predict from history you
+// already store" for those two series because that history was never stored, so
+// the sampler in services/forecast/ starts persisting them — by reusing the
+// metrics sweep that ALREADY SSHes every host every 5 minutes (see
+// alert.service.ts). That adds zero SSH round-trips, which is what keeps this
+// honest: the feature does not quietly become a collector.
+//
+// Consequence the whole feature is built around: on a fresh install the disk
+// horizon is ZERO days of data, so the first weeks can only ever answer
+// "insufficient_data", and the UI must say that instead of inventing a number.
+
+/// One `df -P` row per mountpoint, recorded from the metrics sweep that already
+/// runs every METRICS_ALERT_INTERVAL_MS. Keyed by mount because a host's `/` and
+/// its `/var/lib/docker` fill at completely different rates and a single
+/// per-host average would hide the one that matters.
+model DiskMetricSample {
+  id          BigInt   @id @default(autoincrement())
+  serverId    Int
+  server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// Mount point as `df` reports it (" /srv" is trimmed). Identity with serverId.
+  mount       String
+  /// df -P -B1 fields, kept raw so a percentage can be recomputed exactly.
+  usedBytes   BigInt
+  totalBytes  BigInt
+  /// 0-100, rounded the same way the live metrics DTO reports it.
+  pct         Int
+  collectedAt DateTime @default(now())
+
+  @@index([serverId, mount, collectedAt])
+  @@index([serverId, collectedAt])
+  @@index([collectedAt])
+  @@map("disk_metric_sample")
+}
+
+/// One load/CPU sample from the same sweep. Stored per-host, not per-core-count
+/// normalised-only: `cores` travels with the row so a host that is re-imaged
+/// with a different CPU count cannot have its old load-16 compared against its
+/// new core count and read as an overload.
+model LoadMetricSample {
+  id          BigInt   @id @default(autoincrement())
+  serverId    Int
+  server      Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  loadAvg1    Float
+  loadAvg5    Float
+  loadAvg15   Float
+  /// nproc at sample time. Part of an honest "is this host busy" answer.
+  cores       Int      @default(1)
+  collectedAt DateTime @default(now())
+
+  @@index([serverId, collectedAt])
+  @@index([collectedAt])
+  @@map("load_metric_sample")
+}
+
+/// The LATEST computed forecast per (server, kind, target). Deliberately a
+/// snapshot table rather than a history table: the UI and the alert dedup only
+/// ever ask "what do we currently believe", and the underlying samples are the
+/// history — duplicating derived numbers into a second time series is how a
+/// dashboard ends up disagreeing with itself.
+///
+/// Rows are upserted, so a server that has been deleted loses its forecasts by
+/// cascade, and a mountpoint that disappears simply stops being refreshed
+/// (`staleAfterHours` + `computedAt` is how the UI marks it as no longer live).
+model ServerForecast {
+  id        Int    @id @default(autoincrement())
+  serverId  Int
+  server    Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// "disk" | "cpu"
+  kind      String
+  /// The mount point for kind="disk"; "" for kind="cpu" (one per host).
+  targetKey String @default("")
+  /// "projection" | "insufficient_data" | "flat" | "not_filling" | "uncertain" |
+  /// "normal" | "abnormal" | "no_data" — see services/forecast/analytics.ts.
+  /// Mirrored by FORECAST_OUTCOMES in packages/shared/src/schemas/forecast.ts.
+  /// Everything that is NOT projection|abnormal means "we are not predicting",
+  /// and the UI renders those states differently on purpose.
+  outcome   String
+  /// Projected days until full / until the load threshold. Only set when
+  /// outcome="projection". NEVER a default of 0 or 9999 — absence is the answer.
+  daysRemaining   Float?
+  /// Uncertainty band, lower/upper, at FORECAST_BAND_SIGMA sigma. Equal to
+  /// daysRemaining only when the fit is exactly perfect, which real hosts are not.
+  daysLo          Float?
+  daysHi          Float?
+  /// Fitted growth per day in bytes (disk) or load units (cpu). Signed.
+  ratePerDay      Float?
+  /// Current utilisation percentage at the newest sample.
+  currentPct      Float?
+  /// Samples actually used after outlier rejection, and the span they cover.
+  samplesUsed     Int     @default(0)
+  coveredDays     Float   @default(0)
+  /// True when coveredDays ≥ FORECAST_MIN_HISTORY_DAYS — i.e. whether this
+  /// install's retention can support the horizon we advertise at all.
+  horizonSupported Boolean @default(false)
+  /// Why not, in one human sentence, when horizonSupported is false. Surfaced
+  /// verbatim in the UI: "needs ≥14 days of history; this install keeps 6".
+  limitation      String?
+  /// Rejected points and other diagnostics, for the detail drawer only.
+  detail          Json    @default("{}")
+  computedAt      DateTime @default(now())
+
+  @@unique([serverId, kind, targetKey])
+  @@index([kind, outcome, daysRemaining])
+  @@index([computedAt])
+  @@map("server_forecast")
 }

@@ -154,6 +154,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   containers, missing binaries, permission denied, rootless podman, crictl, malformed rows,
   truncation, 320-/2060-row caps), change-diff semantics, RBAC guards on all five endpoints, and
   log keyword escaping.
+- **Forecasts: disk-full projection and load baseline from history you already
+  store (Tier 2, `feat/t2-forecast`).** A per-mount **days-until-full** projection
+  (weighted least-squares slope over the retained samples, MAD-based outlier
+  rejection, a confidence band) and a **14-day per-core load baseline** with
+  abnormal-load flags. Plain maths — slope plus MAD, no ML and **no new
+  dependencies**.
+  - **It stores the history it needs, which did not exist.** An audit found a
+    default install kept *zero* disk and *zero* load history: `StatusCheck` is
+    status+latency only (30 days ∧ 10 000 rows total), the GPU/inference samples
+    are 14 days of GPU data, and the `df`/loadavg readings the metrics alert sweep
+    already pays an SSH round-trip for were parsed, thresholded and thrown away.
+    `DiskMetricSample` and `LoadMetricSample` now keep those readings,
+    piggybacking on that same sweep (**zero extra SSH**), thinned to one row per
+    `FORECAST_SAMPLE_INTERVAL_MS` and pruned at `FORECAST_SAMPLE_RETENTION_DAYS=14`.
+  - **The horizons exposed are the ones the retention supports, and the UI says
+    which they are.** Disk projections are honest to ~14 days of observed history
+    and the load baseline is 14 days; `GET /api/v1/forecasts` returns the
+    configured retention *and* the oldest sample that actually exists, and the
+    Forecasts page prints both. A projection built on less than
+    `FORECAST_MIN_HISTORY_DAYS` carries a `limitation` sentence naming the span it
+    has, because a forecast over 7 days of data is not a 90-day forecast.
+    `insufficient_data` names the minimum it needs verbatim — e.g. *"needs ≥14
+    days of history for a 365-day outlook; this host has 4.2 and this install
+    retains 14"*.
+  - **No number is invented when the data does not support one.** Distinct
+    outcomes `projection` / `flat` / `not_filling` / `uncertain` /
+    `insufficient_data`, so a cleaned volume and an unmonitored one do not both
+    look like "no risk". `uncertain` covers a slope whose band is too wide to act
+    on and a recent regime that disagrees with the whole-window fit (a disk that
+    grew for 12 days and then was cleaned projects nothing absurd). Outlier
+    rejection is MAD-of-residuals with a centred median and a zero-MAD fallback, so
+    a 30-point spike cannot halve a projection on an otherwise-exact line.
+  - **Load baseline is typical-vs-current, not seasonality-aware, and says so.**
+    Robust z-score against the retained window with a spread floor; the UI states
+    the nightly-build-host limitation instead of letting the flag look smarter than
+    it is.
+  - `forecast_risk` joins the existing alert pipeline via `emitAlert` with a
+    per-mount dedup key — it fires once, routes through your configured channels,
+    **is suppressed inside a maintenance window** like any other alert, and
+    auto-resolves when the projection moves out of range. It is added to the
+    shared `AlertEventType` union, the channel filter UI's groups, and is
+    deliberately *not* a PagerDuty default.
+  - New endpoints `GET /api/v1/forecasts` and `GET /api/v1/forecasts/:serverId`
+    (`forecast.read`) plus `POST /api/v1/forecasts/:serverId/recalculate`
+    (`forecast:manage`, audited as `forecast.recalculate` — it performs an
+    on-demand SSH round-trip). New **`forecast:read` / `forecast:manage`**
+    permissions; viewers read, editors and admins manage.
+  - Web UI: a permission-gated **Forecasts** page sorted by urgency with a
+    measured-vs-configured retention header, a named-cause banner when
+    `METRICS_ALERT_ENABLED=false` stopped the series growing, and a per-host
+    **Forecasts** tab with "Sample and recompute now".
+  - **Free tier, no licence flag** — Tier 1 precedent (like GPU fleet mode and the
+    v1.2 additions): reading data the product already collects is a single-admin
+    operation with no scale or governance dimension, so gating it would meter the
+    core value. 88 new tests (45 pure-maths on hand-built synthetic series,
+    17 sampler/retention, 14 alerting and window-suppression, 12 route RBAC), and
+    the analytics and alerting behaviours were verified by mutation testing. Suite:
+    2148 tests / 86 files (baseline 2060 / 82).
 
 ## [1.3.0] — 2026-12-17
 

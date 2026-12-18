@@ -59,6 +59,7 @@ import { ServerHeartbeatsCard } from "@/components/heartbeats/server-heartbeats-
 import { AtopProcessModal } from "@/components/atop-process-modal";
 import { AddSshKeyDialog } from "@/components/add-ssh-key-dialog";
 import { RequestAccessButton } from "@/components/request-access-button";
+import { ServerForecastTab } from "@/components/forecasts/server-forecast-tab";
 import { cn } from "@/lib/utils";
 import {
   ArrowLeft,
@@ -82,6 +83,7 @@ import {
   FileText,
   Users,
   Activity,
+  TrendingUp,
   Flame,
   Download,
   RefreshCw,
@@ -213,7 +215,7 @@ function ServerDetailPage() {
   const queryClient = useQueryClient();
 
   const [grantRequest, setGrantRequest] = useState<{ kind: "os_user" | "ssh_key"; username?: string } | null>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "metrics" | "atop" | "logs" | "users" | "cron" | "systemd" | "containers" | "terminal">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "metrics" | "forecast" | "atop" | "logs" | "users" | "cron" | "systemd" | "containers" | "terminal">("overview");
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [selectedUserForSudo, setSelectedUserForSudo] = useState<OsUserInfo | null>(null);
   const [selectedAtopSnapshot, setSelectedAtopSnapshot] = useState<AtopIntervalSnapshot | null>(null);
@@ -595,6 +597,15 @@ function ServerDetailPage() {
         </Button>
 
         <Button
+          variant={activeTab === "forecast" ? "secondary" : "ghost"}
+          size="sm"
+          className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "forecast" && "bg-secondary shadow-sm")}
+          onClick={() => setActiveTab("forecast")}
+        >
+          <TrendingUp className="h-3.5 w-3.5 text-amber-500" /> Forecast
+        </Button>
+
+        <Button
           variant={activeTab === "atop" ? "secondary" : "ghost"}
           size="sm"
           className={cn("gap-1.5 text-xs h-8 font-medium", activeTab === "atop" && "bg-secondary shadow-sm")}
@@ -679,6 +690,9 @@ function ServerDetailPage() {
 
       {/* Tab 2: Live Metrics */}
       {activeTab === "metrics" && <LiveMetricsTab serverId={id} />}
+
+      {/* T2-7: projections from retained samples, readable even while SSH is down. */}
+      {activeTab === "forecast" && <ServerForecastTab serverId={id} />}
 
       {/* Tab 3: ATOP History */}
       {activeTab === "atop" && (

@@ -78,6 +78,19 @@ export const statement = {
    * scan, not the power to change anything on the host.
    */
   container: ["read", "manage"],
+   * T2-7 forecasting. `read` sees the projections; `manage` is the on-demand
+   * "recompute this host now" action, which is a read-only SSH metrics fetch
+   * plus derived rows — it changes nothing on the target host.
+   *
+   * NOT licence-gated, following the Tier-1 precedent recorded in
+   * modules/gpu/gpu.routes.ts: the roadmap gates on scale and governance, not on
+   * monitoring depth, and a 13th LicenseFeature would mean three more maps in
+   * license.service.ts for no commercial reason. A tool that hides "your disk
+   * fills in 4 days" behind a paywall is a worse product and a worse warranty on
+   * the free tier, and this data is computed from samples the install already
+   * paid for.
+   */
+  forecast: ["read", "manage"],
   // ── T1-2 SSH certificate authority and session governance ──────────────────
   /**
    * The OpenSSH user CA. `read` exposes the CA *public* key (it is public by
@@ -118,6 +131,10 @@ export const viewer = ac.newRole({
   gpu: ["read"],
   // Containers: seeing what runs where is situational awareness, like server read.
   container: ["read"],
+  // A forecast is derived from data a viewer can already see (metrics, disk
+  // usage), so it is readable. Recompute-on-demand is not: it triggers an SSH
+  // round-trip against a host.
+  forecast: ["read"],
   // Windows and status pages are read-only situational awareness, like heartbeats.
   // Webhook integrations are deliberately NOT in this list: an endpoint's URL hint
   // and an inbound payload can name internal hosts, and a viewer holds neither
@@ -149,6 +166,9 @@ export const editor = ac.newRole({
   gpu: ["read", "manage"],
   // Editors run the (read-only) container probe against hosts.
   container: ["read", "manage"],
+  // Editors read forecasts and may recompute one, so an "insufficient data"
+  // state after a fix does not have to wait for an admin.
+  forecast: ["read", "manage"],
   maintenanceWindow: ["read", "acknowledge"],
   escalationPolicy: ["read"],
   statusPage: ["read"],
@@ -207,6 +227,7 @@ export const admin = ac.newRole({
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create", "revoke"],
   gpu: ["read", "manage", "delete"],
+  forecast: ["read", "manage"],
   sshCa: ["read", "manage", "sign"],
   sshCredential: ["manage"],
   sshSession: ["read", "search", "download", "manage", "purge"],

@@ -449,6 +449,9 @@ const SERVER_EVENT_TYPES: readonly string[] = [
   "server_down",
   "server_up",
   "metric_alert",
+  // A forecast is always about a specific server (and usually a specific mount),
+  // so the per-server "which channels reach this host" card has to include it.
+  "forecast_risk",
   "ssl_expiring",
   "heartbeat_late",
   "heartbeat_fail",

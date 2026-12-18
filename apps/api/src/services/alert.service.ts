@@ -4,6 +4,7 @@ import { fetchMetrics } from "./metrics.service.js";
 import { formatStorageBytes } from "./discovery.service.js";
 import { notifyMetricAlert, notifyMetricResolved } from "./notify.service.js";
 import { withJobLock } from "./job-lock.service.js";
+import { recordResourceSamples } from "./forecast/sampler.service.js";
 import pLimit from "p-limit";
 
 /**
@@ -93,6 +94,19 @@ async function checkServer(server: { id: number; hostname: string; ip: string })
       }
     } else if (prev.diskFull) {
       await notifyMetricResolved("diskFull", server, `All disks are below ${env.ALERT_THRESHOLD_DISK}% (highest ${Math.round(maxDiskPct)}%)`);
+    }
+
+    // T2-7 forecasting input. This is the ONLY place the disk/load series is
+    // written, and it is here on purpose: this sweep already SSHes every host and
+    // already holds the parsed metrics, so persisting them costs one thinning
+    // comparison plus (at most) one insert per series and ZERO additional SSH
+    // round-trips. Forecasting must not become the reason a fleet is polled more
+    // often than it used to be. Thin/retention rules: forecast/sampler.service.ts.
+    // A failure here must never affect the threshold alerts it sits next to.
+    if (env.FORECAST_SAMPLE_ENABLED) {
+      await recordResourceSamples(server.id, metrics).catch((err: Error) => {
+        console.warn(`[forecast] sample write failed for ${server.hostname}: ${err.message}`);
+      });
     }
 
     // Disk Unmounted Check

@@ -41,6 +41,7 @@ import {
   ShieldCheck,
   FileClock,
   ServerCog,
+  TrendingUp,
 } from "lucide-react";
 
 interface User {
@@ -81,7 +82,8 @@ type NavPath =
   | "/status-pages"
   | "/webhooks"
   | "/ssh-ca"
-  | "/ssh-sessions";
+  | "/ssh-sessions"
+  | "/forecasts";
 
 interface NavItem {
   to: NavPath;
@@ -129,6 +131,9 @@ const navSections: NavSection[] = [
       { to: "/containers", label: "Containers", icon: Container, permission: "container.read" },
       { to: "/drift", label: "Drift", icon: GitCompareArrows, roles: ["admin", "editor"] },
       { to: "/gpu", label: "GPU Fleet", icon: Cpu },
+      // Permission-gated rather than role-gated, so this entry and the page's own
+      // forecast:read check can never disagree (see NavItem.permission).
+      { to: "/forecasts", label: "Forecasts", icon: TrendingUp, permission: "forecast.read" },
       { to: "/access-grants", label: "Access Grants", icon: TimerReset, roles: ["admin", "editor"] },
     ],
   },

@@ -291,6 +291,94 @@ export const EnvSchema = z.object({
     .string()
     .default("true")
     .transform((v) => v === "true"),
+  // ── T2-7: forecasting (disk-full projection, load baselines) ──────────────
+  // Every window here is measured in the SAME unit as the retention that
+  // constrains it, because the honest part of this feature is knowing which
+  // horizons the installed retention can actually support. See the long
+  // comment above the forecast models in prisma/schema.prisma for what a
+  // default install really keeps, and docs/CONFIGURATION.md for the table the
+  // UI's "needs ≥N days" messages come from.
+  /**
+   * Persists the `df` and loadavg readings the forecast needs. They already
+   * arrive every METRICS_ALERT_INTERVAL_MS inside the metrics alert sweep, so
+   * enabling this adds NO extra SSH round-trip — it stops discarding data the
+   * product already paid an SSH round-trip for.
+   *
+   * DEPENDENCY, stated rather than silently absorbed: that sweep only runs while
+   * METRICS_ALERT_ENABLED is true. Turn metrics alerting off and this series stops
+   * growing, so forecasts age out into `insufficient_data`. The scheduler logs
+   * that combination at boot and the retention report returns
+   * `sampleSourceActive: false`, so the UI names the cause instead of showing an
+   * empty page. A private sampler of our own was rejected: it would double the
+   * fleet's SSH load purely to feed a forecast.
+   */
+  FORECAST_SAMPLE_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /**
+   * Thinning of the stored series, independent of the sweep interval. The sweep
+   * can be as fast as 60s; storing one disk row per mountpoint per minute for a
+   * 200-host fleet is ~60 M rows/day, which turns RackMap into the TSDB it
+   * deliberately is not. Default 15 min = 96 rows/host/day/mount ≈ 3 456 rows
+   * per mount over the 14-day window — enough points for a robust slope, small
+   * enough that `pg_total_relation_size` stays boring.
+   */
+  FORECAST_SAMPLE_INTERVAL_MS: z.coerce.number().int().min(60_000).default(900_000),
+  /**
+   * Retention of the forecast source series. 14 days matches
+   * GPU_SAMPLE_RETENTION_DAYS so one mental model covers both, and it is the
+   * number quoted in the roadmap's "CPU baselines over 14 days". It is NOT
+   * STATUS_RETENTION_DAYS (30) — status history cannot be reused for this.
+   */
+  FORECAST_SAMPLE_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(14),
+  /** Row cap per series, same idea and same failure mode as STATUS_MAX_ROWS. */
+  FORECAST_MAX_ROWS: z.coerce.number().int().min(0).default(500_000),
+  /** Cadence of the forecast recompute + alert sweep. */
+  FORECAST_INTERVAL_MS: z.coerce.number().int().min(300_000).default(3_600_000),
+  FORECAST_ALERT_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /** Surviving samples required before ANY number is produced. */
+  FORECAST_MIN_SAMPLES: z.coerce.number().int().min(3).default(8),
+  /** Span required before ANY number is produced (guards burst-only history). */
+  FORECAST_MIN_SPAN_DAYS: z.coerce.number().int().min(1).max(90).default(3),
+  /**
+   * History a mount must have before a projection is advertised as supporting
+   * FORECAST_MAX_HORIZON_DAYS. Below it the projection is still shown, with the
+   * `limitation` sentence next to it — which is the whole point: a forecast over
+   * 7 days of data must not look like a 90-day forecast.
+   */
+  FORECAST_MIN_HISTORY_DAYS: z.coerce.number().int().min(1).max(180).default(14),
+  /** Slope below this in |percent/day| is "flat", not "filling slowly". */
+  FORECAST_FLAT_EPSILON_PCT_PER_DAY: z.coerce.number().min(0.0001).max(5).default(0.01),
+  /** Residual rejection: |r| > k × 1.4826 × MAD(residuals). */
+  FORECAST_MAD_SIGMA: z.coerce.number().min(1).max(10).default(3.5),
+  /** Band width in standard errors. 2 ≈ 95 % for a well-behaved fit. */
+  FORECAST_BAND_SIGMA: z.coerce.number().min(1).max(6).default(2),
+  /** Utilisation treated as full. ext4 reserves ~5 % for root by default. */
+  FORECAST_FULL_PCT: z.coerce.number().min(50).max(100).default(95),
+  /** Projections beyond this are clamped and flagged `capped`. */
+  FORECAST_MAX_HORIZON_DAYS: z.coerce.number().int().min(7).max(3650).default(365),
+  /** Alert when a projection is at or under this many days. */
+  FORECAST_ALERT_DAYS: z.coerce.number().int().min(1).max(365).default(14),
+  /** Robust z above which current load is "abnormal". */
+  FORECAST_LOAD_Z_THRESHOLD: z.coerce.number().min(1).max(20).default(4),
+  /** Load samples required before a baseline is reported at all. */
+  FORECAST_LOAD_MIN_SAMPLES: z.coerce.number().int().min(3).default(12),
+  /**
+   * Spread floor, per core. Stops a host with a perfectly constant load (MAD 0)
+   * from turning any jitter into an infinite z-score. 0.25 load/core is below
+   * anything an operator would call a problem.
+   */
+  FORECAST_LOAD_MIN_SPREAD: z.coerce.number().min(0.01).max(10).default(0.25),
+  /** A "current" reading older than this is not a current condition. */
+  FORECAST_LOAD_MAX_AGE_HOURS: z.coerce.number().int().min(1).max(168).default(6),
+  /** Window the load baseline claims to describe; drives honesty text. */
+  FORECAST_BASELINE_DAYS: z.coerce.number().int().min(1).max(365).default(14),
+  /** Mountpoints matching these prefixes are never sampled or forecast. */
+  FORECAST_DISK_EXCLUDE_PREFIXES: z.string().default("/snap,/boot/efi,/var/lib/containers"),
   // Licencia Licensing & Subscription
   LICENCIA_URL: z.string().optional(),
   LICENCIA_API_KEY: z.string().optional(),
