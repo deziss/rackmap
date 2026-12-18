@@ -314,6 +314,16 @@ export const AUDIT_ACTIONS = [
   "file.delete",
   "file.mkdir",
   "file.rename",
+  // T5-FM-OPS: the mutation plane. copy/move carry from→to + bytes (never
+  // content); compress/extract name the archive, the destination and the
+  // counts (entries/dirs/bytes/skipped) because a half-extracted tree MUST be
+  // reconstructible from the audit row alone; batch carries per-op ok/error
+  // counts, paths only.
+  "file.copy",
+  "file.move",
+  "file.compress",
+  "file.extract",
+  "file.batch",
   "file.read_denied",
   // T5-FM-EDIT: the editor + version store. `file.save` carries the CAS token
   // pair (hashes only — never content); `file.version_diff` carries +/− stats
