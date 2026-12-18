@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { WebhookEndpointDto, WebhookSourceDto } from "@inv/shared";
 import { Button } from "@/components/ui/button";
@@ -393,7 +393,12 @@ function WebhooksPage() {
                         <span className="text-muted-foreground">none</span>
                       ) : (
                         <div className="space-y-1">
-                          <div>{s.runbookName}</div>
+                          {/* Its own page is where requireApproval and runAs are set,
+                              which are exactly the two things that decide whether a
+                              webhook run queues or waits. */}
+                          <Link to="/runbooks/$runbookId" params={{ runbookId: String(s.runbookId) }} className="hover:underline">
+                            {s.runbookName}
+                          </Link>
                           {s.runbookDispatchable ? (
                             <Badge variant={s.runbookRequiresApproval ? "warning" : "success"} className="text-[10px]">
                               {s.runbookRequiresApproval ? "approval queue" : "queues directly"}
