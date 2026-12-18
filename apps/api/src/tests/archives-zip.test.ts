@@ -232,7 +232,14 @@ describe("byte-differential and integrity guards", () => {
     // hard-capped via maxOutputLength, which no lie can talk its way around.
     const liar = buildZip([{ name: "big.bin", data: big, method: 8, claim: { uncompressedSize: 1000 } }]);
     const planned = planExtract({ bytes: liar, filename: "b.zip", caps: { maxExtractedBytes: 100_000 } });
-    expect(() => planned.bytesAt(0)).toThrowError(/does not inflate/);
+    // The inflate itself is hard-capped: and it reports the CAP (413), not
+    // "corrupt" — the archive is fine, the policy is not.
+    try {
+      planned.bytesAt(0);
+      throw new Error("should have thrown");
+    } catch (err) {
+      expect((err as { details?: { cap?: string } }).details?.cap).toBe("extractedBytes");
+    }
     // A generous cap (AND ratio allowance — this filler is 1000:1 compressible,
     // which the default maxEntryRatio=200 rightly refuses on its own) lets it
     // through byte-intact:

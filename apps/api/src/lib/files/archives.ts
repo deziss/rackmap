@@ -861,6 +861,16 @@ function planTar(bytes: Uint8Array, counter: CapCounter, format: ArchiveFormat):
           : toBytes(zstdDecompressSync(bytes, { maxOutputLength: maxOut } as never));
     } catch (err) {
       if (err instanceof AppError) throw err;
+      // zlib's own pre-allocation cap fired: that IS the extractedBytes limit
+      // speaking, not corruption. Saying 422 here would send the operator to
+      // the wrong fix (re-creating the archive instead of raising the cap).
+      if ((err as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") {
+        throw over(
+          "extractedBytes",
+          `decompressed stream would exceed FILES_MAX_EXTRACTED_BYTES ${maxOut}`,
+          counter.counts(),
+        );
+      }
       throw new AppError(
         "ARCHIVE_FORMAT",
         `${compression} stream is unreadable (truncated or corrupt): ${safeErrorDetail(err)}`,
@@ -1041,6 +1051,9 @@ function readZipMember(bytes: Uint8Array, m: ZipMember, counter: CapCounter): Ui
     try {
       out = inflateRawBounded(raw, budget);
     } catch (err) {
+      if ((err as { code?: string }).code === "ERR_BUFFER_TOO_LARGE") {
+        throw over("extractedBytes", `member '${m.name}' inflates past the ${budget}-byte budget`, counter.counts());
+      }
       throw new AppError(
         "ARCHIVE_FORMAT",
         `zip member '${m.name}' does not inflate: ${safeErrorDetail(err)}`,
