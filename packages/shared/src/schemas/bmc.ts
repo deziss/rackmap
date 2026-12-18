@@ -85,7 +85,12 @@ const BmcIpmiUserSchema = z
   .trim()
   .min(1)
   .max(64)
-  .regex(/^[A-Za-z0-9._@-]+$/, "IPMI usernames may only contain letters, digits, dot, underscore, hyphen and @");
+  // The leading-hyphen case matters as much as the charset: `-Uadmin` is a valid
+  // IPMI username on the BMC but the executor must pass it after `-U`, where
+  // ipmitool would read it as another flag. safeUser() in the executor already
+  // refuses it, so refusing at write time only moves the refusal to where an
+  // operator can still act on it.
+  .regex(/^(?!-)[A-Za-z0-9._@-]+$/, "IPMI usernames may only contain letters, digits, dot, underscore, hyphen and @, and may not start with a hyphen");
 
 /** True when `v` is a username the IPMI executor can pass as a single argv word. */
 export function isSafeIpmiUsername(v: unknown): boolean {
