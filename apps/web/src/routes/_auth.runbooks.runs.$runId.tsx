@@ -19,7 +19,9 @@ import {
   rerunRunbookRun,
   runbookKeys,
 } from "@/lib/runbooks-api";
-import { HOST_ERROR_HINTS, HostStatusBadge, RunStatusBadge, formatDuration, timeAgo } from "@/components/runbooks/run-status";
+import { hostErrorHint, HostStatusBadge, RunStatusBadge, formatDuration, timeAgo } from "@/components/runbooks/run-status";
+import { useLang } from "@/i18n/LangProvider";
+import { fmtDateTime } from "@/i18n/format";
 import { HostOutput } from "@/components/runbooks/host-output";
 import { ScriptDiff } from "@/components/runbooks/script-diff";
 
@@ -28,6 +30,7 @@ export const Route = createFileRoute("/_auth/runbooks/runs/$runId")({
 });
 
 function RunDetailPage() {
+  const { t, locale } = useLang();
   const { runId } = Route.useParams();
   const id = Number(runId);
   const qc = useQueryClient();
@@ -60,24 +63,24 @@ function RunDetailPage() {
   };
   const onError = (e: Error) => toast.error(e.message);
 
-  const approve = useMutation({ mutationFn: () => approveRunbookRun(id), onSuccess: onDone("Approved — the run is queued"), onError });
+  const approve = useMutation({ mutationFn: () => approveRunbookRun(id), onSuccess: onDone(t("run.msg_approved")), onError });
   const reject = useMutation({
     mutationFn: () => rejectRunbookRun(id, reason.trim() || undefined),
     onSuccess: (r) => {
       setRejecting(false);
-      onDone("Run rejected")(r);
+      onDone(t("run.msg_rejected"))(r);
     },
     onError,
   });
-  const cancel = useMutation({ mutationFn: () => cancelRunbookRun(id), onSuccess: onDone("Cancellation requested"), onError });
+  const cancel = useMutation({ mutationFn: () => cancelRunbookRun(id), onSuccess: onDone(t("run.msg_cancel_requested")), onError });
   const rerun = useMutation({
     mutationFn: (onlyFailed: boolean) => rerunRunbookRun(id, onlyFailed),
-    onSuccess: onDone("Rerun requested"),
+    onSuccess: onDone(t("run.msg_rerun")),
     onError,
   });
 
-  if (run.isLoading) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
-  if (run.error || !run.data) return <div className="p-6 text-sm text-destructive">{(run.error as Error)?.message ?? "Run not found"}</div>;
+  if (run.isLoading) return <div className="p-6 text-sm text-muted-foreground">{t("runbooks.loading")}</div>;
+  if (run.error || !run.data) return <div className="p-6 text-sm text-destructive">{(run.error as Error)?.message ?? t("run.not_found")}</div>;
 
   const r: RunbookRunDetailDto = run.data;
   const userId = session?.user?.id;
@@ -100,7 +103,7 @@ function RunDetailPage() {
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="ghost" size="sm" asChild>
           <Link to="/runbooks">
-            <ArrowLeft className="h-4 w-4" /> Runbooks
+            <ArrowLeft className="h-4 w-4" /> {t("run.btn_back")}
           </Link>
         </Button>
         <div>
@@ -110,15 +113,15 @@ function RunDetailPage() {
             </Link>
             <span className="font-mono text-base text-muted-foreground">#{r.id}</span>
             <RunStatusBadge status={r.status} />
-            {r.dryRun && <Badge variant="outline">dry run</Badge>}
+            {r.dryRun && <Badge variant="outline">{t("run.badge_dryrun")}</Badge>}
             {r.runAs === "root" && <Badge variant="destructive">root</Badge>}
           </h1>
           <p className="text-xs text-muted-foreground">
-            v{r.runbookVersion} · {r.triggeredBy === "schedule" ? "scheduled" : `requested by ${r.requestedBy?.name ?? "unknown"}`}
-            {r.triggeredBy === "api" ? " (API key)" : ""} · {timeAgo(r.createdAt)}
-            {r.approvedBy && ` · approved by ${r.approvedBy.name}`}
-            {r.rejectedBy && ` · rejected by ${r.rejectedBy.name}`}
-            {r.cancelledBy && ` · cancelled by ${r.cancelledBy.name}`}
+            v{r.runbookVersion} · {r.triggeredBy === "schedule" ? t("runbooks.by_schedule") : t("run.requested_by", { vars: { name: r.requestedBy?.name ?? t("run.by_unknown") } })}
+            {r.triggeredBy === "api" ? t("run.api_key_suffix") : ""} · {timeAgo(r.createdAt, t)}
+            {r.approvedBy && t("run.approved_by", { vars: { name: r.approvedBy.name } })}
+            {r.rejectedBy && t("run.rejected_by", { vars: { name: r.rejectedBy.name } })}
+            {r.cancelledBy && t("run.cancelled_by", { vars: { name: r.cancelledBy.name } })}
             {/* T3-OTEL: the trace id for this run, for paste-into-Tempo. Null unless tracing is on. */}
             {r.traceParent && (
               <>
@@ -134,27 +137,27 @@ function RunDetailPage() {
           {pendingApproval && canApprove && !isRequester && (
             <>
               <Button size="sm" onClick={() => approve.mutate()} disabled={approve.isPending}>
-                <Check className="h-4 w-4" /> Approve
+                <Check className="h-4 w-4" /> {t("run.btn_approve")}
               </Button>
               <Button size="sm" variant="outline" onClick={() => setRejecting(true)}>
-                <X className="h-4 w-4" /> Reject
+                <X className="h-4 w-4" /> {t("run.btn_reject")}
               </Button>
             </>
           )}
           {canCancel && (
             <Button size="sm" variant="outline" onClick={() => cancel.mutate()} disabled={cancel.isPending}>
-              <Ban className="h-4 w-4" /> Cancel
+              <Ban className="h-4 w-4" /> {t("run.btn_cancel")}
             </Button>
           )}
           {!active && canExecute && (
             <>
               {hasFailures && (
                 <Button size="sm" variant="outline" onClick={() => rerun.mutate(true)} disabled={rerun.isPending}>
-                  <RotateCcw className="h-4 w-4" /> Rerun failed
+                  <RotateCcw className="h-4 w-4" /> {t("run.btn_rerun_failed")}
                 </Button>
               )}
               <Button size="sm" variant="outline" onClick={() => rerun.mutate(false)} disabled={rerun.isPending}>
-                <RotateCcw className="h-4 w-4" /> Rerun
+                <RotateCcw className="h-4 w-4" /> {t("run.btn_rerun")}
               </Button>
             </>
           )}
@@ -163,22 +166,22 @@ function RunDetailPage() {
 
       {pendingApproval && (
         <div className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-4 py-3 text-sm text-amber-900 dark:text-amber-200 font-medium">
-          Waiting for approval{r.approvalExpiresAt ? ` until ${new Date(r.approvalExpiresAt).toLocaleString()}` : ""}.
-          {isRequester && canApprove && " You requested this run, so a different admin must approve it."}
+          {t("run.waiting_line")}{r.approvalExpiresAt ? t("run.waiting_until", { vars: { time: fmtDateTime(locale, r.approvalExpiresAt) } }) : ""}{t("run.waiting_dot")}
+          {isRequester && canApprove && t("run.waiting_other_admin")}
         </div>
       )}
       {r.cancelRequestedAt && r.status === "running" && (
-        <div className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm">Cancelling — hosts are being stopped…</div>
+        <div className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm">{t("run.cancelling")}</div>
       )}
       {r.error && <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive">{r.error}</div>}
-      {r.rejectionReason && <div className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm">Rejection reason: {r.rejectionReason}</div>}
+      {r.rejectionReason && <div className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-sm">{t("run.rejection_reason", { vars: { reason: r.rejectionReason } })}</div>}
 
       <div className="grid gap-3 sm:grid-cols-4">
         {[
-          ["Hosts", r.summary?.total ?? r.hosts.length],
-          ["Succeeded", r.summary?.succeeded ?? r.hosts.filter((h) => h.status === "succeeded").length],
-          ["Failed", r.summary ? r.summary.failed + r.summary.timedOut : r.hosts.filter((h) => h.status === "failed" || h.status === "timed_out").length],
-          ["Duration", formatDuration(r.startedAt ? (r.finishedAt ? new Date(r.finishedAt).getTime() : Date.now()) - new Date(r.startedAt).getTime() : null)],
+          [t("run.stat_hosts"), r.summary?.total ?? r.hosts.length],
+          [t("run.stat_succeeded"), r.summary?.succeeded ?? r.hosts.filter((h) => h.status === "succeeded").length],
+          [t("run.stat_failed"), r.summary ? r.summary.failed + r.summary.timedOut : r.hosts.filter((h) => h.status === "failed" || h.status === "timed_out").length],
+          [t("run.stat_duration"), formatDuration(r.startedAt ? (r.finishedAt ? new Date(r.finishedAt).getTime() : Date.now()) - new Date(r.startedAt).getTime() : null)],
         ].map(([label, value]) => (
           <div key={String(label)} className="rounded-xl border border-white/10 bg-card/60 px-4 py-3">
             <div className="text-xs text-muted-foreground">{label}</div>
@@ -189,7 +192,7 @@ function RunDetailPage() {
 
       {Object.keys(r.params).length > 0 && (
         <div className="rounded-xl border border-white/10 bg-card/60 px-4 py-3">
-          <div className="mb-2 text-sm font-semibold">Parameters</div>
+          <div className="mb-2 text-sm font-semibold">{t("run.parameters")}</div>
           <div className="flex flex-wrap gap-2">
             {Object.entries(r.params).map(([k, v]) => (
               <code key={k} className="rounded bg-white/5 px-2 py-0.5 text-xs">
@@ -203,16 +206,16 @@ function RunDetailPage() {
       <div className="rounded-xl border border-white/10 bg-card/60 shadow-xl">
         <button type="button" className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-semibold" onClick={() => setShowScript((s) => !s)}>
           {showScript || pendingApproval ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-          Script (as requested, v{r.runbookVersion})
-          {r.currentScript !== null && <Badge variant="warning">runbook changed since (now v{r.currentVersion})</Badge>}
+          {t("run.script_title", { vars: { version: r.runbookVersion } })}
+          {r.currentScript !== null && <Badge variant="warning">{t("run.script_changed_badge", { vars: { version: r.currentVersion } })}</Badge>}
         </button>
         {(showScript || pendingApproval) && (
           <div className="space-y-3 px-4 pb-4">
-            <pre className="max-h-96 overflow-auto rounded-lg bg-black/40 p-3 font-mono text-xs">{r.dryRun ? "(dry run: connectivity probe only)" : r.scriptSnapshot}</pre>
+            <pre className="max-h-96 overflow-auto rounded-lg bg-black/40 p-3 font-mono text-xs">{r.dryRun ? t("run.dryrun_script") : r.scriptSnapshot}</pre>
             {r.currentScript !== null && !r.dryRun && (
               <div className="space-y-1">
                 <div className="text-xs text-muted-foreground">
-                  This run executes the script above. Changes in the current version (lines marked + are not part of this run):
+                  {t("run.script_diff_hint")}
                 </div>
                 <ScriptDiff snapshot={r.scriptSnapshot} current={r.currentScript} />
               </div>
@@ -222,16 +225,16 @@ function RunDetailPage() {
       </div>
 
       <div className="rounded-xl border border-white/10 bg-card/60 shadow-xl">
-        <div className="border-b border-white/8 px-4 py-3 text-sm font-semibold">Hosts</div>
+        <div className="border-b border-white/8 px-4 py-3 text-sm font-semibold">{t("run.hosts_title")}</div>
         <table className="w-full text-sm">
           <thead>
             <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground">
               <th className="w-8 px-4 py-2" />
-              <th className="px-2 py-2 font-medium">Host</th>
-              <th className="px-2 py-2 font-medium">Status</th>
-              <th className="px-2 py-2 font-medium">Exit</th>
-              <th className="px-2 py-2 font-medium">Duration</th>
-              <th className="px-2 py-2 font-medium">Detail</th>
+              <th className="px-2 py-2 font-medium">{t("run.col_host")}</th>
+              <th className="px-2 py-2 font-medium">{t("run.col_status")}</th>
+              <th className="px-2 py-2 font-medium">{t("run.col_exit")}</th>
+              <th className="px-2 py-2 font-medium">{t("run.col_duration")}</th>
+              <th className="px-2 py-2 font-medium">{t("run.col_detail")}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-white/5">
@@ -250,11 +253,11 @@ function RunDetailPage() {
                     <td className="px-2 py-2 text-xs">{formatDuration(h.durationMs)}</td>
                     <td className="px-2 py-2 text-xs text-muted-foreground">
                       {h.errorCode && (
-                        <span title={HOST_ERROR_HINTS[h.errorCode]}>
-                          <code className="text-destructive">{h.errorCode}</code> {HOST_ERROR_HINTS[h.errorCode]}
+                        <span title={hostErrorHint(h.errorCode, t)}>
+                          <code className="text-destructive">{h.errorCode}</code> {hostErrorHint(h.errorCode, t)}
                         </span>
                       )}
-                      {!h.errorCode && (h.stdoutLength > 0 || h.stderrLength > 0) && `${h.stdoutLength + h.stderrLength} chars of output`}
+                      {!h.errorCode && (h.stdoutLength > 0 || h.stderrLength > 0) && t("run.chars_output", { vars: { n: h.stdoutLength + h.stderrLength } })}
                     </td>
                   </tr>
                   {open && h.serverId !== null && (
@@ -275,16 +278,16 @@ function RunDetailPage() {
       <Dialog open={rejecting} onOpenChange={setRejecting}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Reject run #{r.id}</DialogTitle>
+            <DialogTitle>{t("run.reject_title", { vars: { id: r.id } })}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1">
-              <Label>Reason (optional)</Label>
-              <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Why this should not run" />
+              <Label>{t("run.reject_reason_label")}</Label>
+              <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder={t("run.reject_reason_placeholder")} />
             </div>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setRejecting(false)}>
-                Cancel
+                {t("common.btn_cancel")}
               </Button>
               <Button variant="destructive" onClick={() => reject.mutate()} disabled={reject.isPending}>
                 Reject
