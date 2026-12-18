@@ -38,7 +38,14 @@ import { ingest, recordRateLimited, MAX_DECLARED_BODY_BYTES, type IngestResult }
  * must not confirm that a token exists.
  */
 
-/** Real tokens are exactly 43 base64url chars; the pattern bounds the index lookup. */
+/**
+ * Real tokens are exactly 43 base64url chars; the pattern bounds the index lookup.
+ *
+ * The segment must be NAMED (`/:token${TOKEN}`), not a bare `/{pattern}`: a
+ * regex-only segment matches nothing, which silently unmounts the route so that
+ * even a VALID ingest token answers a plain 404. Same convention as the
+ * heartbeat pings (`heartbeat-ping.routes.ts`).
+ */
 const TOKEN = "{[A-Za-z0-9_-]{22,64}}";
 const MINUTE_MS = 60_000;
 
@@ -200,4 +207,4 @@ async function recordRejectedRateLimit(tokenHash: string, ip: string | null): Pr
   }
 }
 
-export const webhookIngestRoutes = new Hono().post(`/${TOKEN}`, peerLimit, handle);
+export const webhookIngestRoutes = new Hono().post(`/:token${TOKEN}`, peerLimit, handle);

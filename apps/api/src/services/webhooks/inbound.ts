@@ -701,7 +701,7 @@ async function applyMatchAndAnnotate(
     const note = buildNote(source.noteTemplate, payload);
     const current = await prisma.server.findUnique({ where: { id: server.id }, select: { remark: true } });
     const line = `- ${note}`;
-    const next = truncate(`${(current?.remark ?? "").trim()}\n${line}`.trim(), WEBHOOK_NOTE_TAIL_CHARS);
+    const next = keepTail(`${(current?.remark ?? "").trim()}\n${line}`.trim(), WEBHOOK_NOTE_TAIL_CHARS);
     await prisma.server.update({ where: { id: server.id }, data: { remark: next } });
     actions.push("note");
     attempts.push({ kind: "note", ok: true, detail: `Appended ${Math.min(note.length, WEBHOOK_NOTE_MAX_CHARS)} chars, remark now ${next.length}`, serverId: server.id });
@@ -1009,6 +1009,18 @@ function lower(s: string): string {
 /** `truncate` is for strings; header values arriving here may be absent. */
 function truncateOr(v: string | null | undefined, max: number): string | null {
   return v ? truncate(v, max) : null;
+}
+
+/**
+ * Bounded with the TAIL kept, unlike `truncate`.
+ *
+ * A webhook note is appended to a human's remark because the newest thing said
+ * about a host is the thing worth reading. Keeping the head (which `truncate`
+ * does) would keep the old text and silently discard the note that was just
+ * written, while still reporting the note as a successful action.
+ */
+function keepTail(s: string, max: number): string {
+  return s.length <= max ? s : s.slice(s.length - max);
 }
 
 /** Unix seconds only. A millisecond clock is the single most common sender bug. */
