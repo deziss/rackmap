@@ -31,15 +31,18 @@ import { AlertChannelsSection } from "@/components/alerts/alert-channels-section
 import { BmcCredentialsSection } from "@/components/bmc/bmc-credentials-section";
 import { ObjectStorageSection } from "@/components/object-store/object-storage-section";
 import { ServerCog } from "lucide-react";
-import { BellRing, HardDrive } from "lucide-react";
+import { BellRing, HardDrive, UserRound } from "lucide-react";
+import { useT } from "@/i18n/LangProvider";
+import { LangSelect } from "@/components/lang-switcher";
 
 export const Route = createFileRoute("/_auth/settings")({
   component: SettingsPage,
 });
 
-type SettingsTab = "subscription" | "notifications" | "vault" | "bmc" | "objectStore" | "alerts" | "maintenance";
+type SettingsTab = "profile" | "subscription" | "notifications" | "vault" | "bmc" | "objectStore" | "alerts" | "maintenance";
 
 function SettingsPage() {
+  const t = useT();
   const { data: session } = authClient.useSession();
   const isAdmin = session?.user?.role === "admin";
   // T3-B: the object-storage panel is gated on the API's own permission map rather
@@ -55,14 +58,25 @@ function SettingsPage() {
     <div className="w-full max-w-5xl space-y-6 pb-12">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b pb-4">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
+          <h1 className="text-3xl font-bold tracking-tight">{t("settings.heading")}</h1>
           <p className="text-muted-foreground text-sm mt-0.5">
-            Manage licensing subscriptions, billing invoices, notifications, and credential vault
+            {t("settings.sub")}
           </p>
         </div>
 
         {/* Modern Tab Switcher */}
         <div className="flex flex-wrap items-center gap-1.5 p-1 bg-muted/60 border rounded-lg text-xs font-medium whitespace-nowrap self-start sm:self-auto">
+          <button
+            onClick={() => setActiveTab("profile")}
+            className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${
+              activeTab === "profile"
+                ? "bg-background text-foreground shadow-sm font-semibold"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <UserRound className="h-3.5 w-3.5 text-primary" />
+            {t("settings.tab_profile")}
+          </button>
           <button
             onClick={() => setActiveTab("subscription")}
             className={`px-3 py-1.5 rounded-md transition-all flex items-center gap-1.5 ${
@@ -72,7 +86,7 @@ function SettingsPage() {
             }`}
           >
             <Sparkles className="h-3.5 w-3.5 text-amber-500" />
-            Subscription &amp; Billing
+            {t("settings.tab_subscription")}
           </button>
           <button
             onClick={() => setActiveTab("notifications")}
@@ -83,7 +97,7 @@ function SettingsPage() {
             }`}
           >
             <Bell className="h-3.5 w-3.5 text-blue-500" />
-            Notifications
+            {t("settings.tab_notifications")}
           </button>
           {isAdmin && (
             <button
@@ -95,7 +109,7 @@ function SettingsPage() {
               }`}
             >
               <Lock className="h-3.5 w-3.5 text-purple-500" />
-              Vault Security
+              {t("settings.tab_vault")}
             </button>
           )}
           {/* T2-2: the BMC credential book. Grouped next to Vault Security because
@@ -111,7 +125,7 @@ function SettingsPage() {
               }`}
             >
               <ServerCog className="h-3.5 w-3.5 text-orange-400" />
-              BMC Credentials
+              {t("settings.tab_bmc")}
             </button>
           )}
           {/* T3-B: off-volume backups. Visible to editors because diagnosing a
@@ -127,7 +141,7 @@ function SettingsPage() {
               }`}
             >
               <HardDrive className="h-3.5 w-3.5 text-sky-400" />
-              Object Storage
+              {t("settings.tab_object_store")}
             </button>
           )}
           {isAdmin && (
@@ -140,7 +154,7 @@ function SettingsPage() {
               }`}
             >
               <BellRing className="h-3.5 w-3.5 text-amber-500" />
-              Alerts
+              {t("settings.tab_alerts")}
             </button>
           )}
           {isAdmin && (
@@ -153,11 +167,17 @@ function SettingsPage() {
               }`}
             >
               <Database className="h-3.5 w-3.5 text-sky-500" />
-              Maintenance
+              {t("settings.tab_maintenance")}
             </button>
           )}
         </div>
       </div>
+
+      {activeTab === "profile" && (
+        <div className="animate-fade-in">
+          <ProfilePreferencesSection user={session?.user} />
+        </div>
+      )}
 
       {activeTab === "subscription" && (
         <div className="space-y-6 animate-fade-in">
@@ -208,6 +228,7 @@ function SettingsPage() {
 }
 
 function VaultConfigurationSection() {
+  const t = useT();
   const qc = useQueryClient();
   const { data: vaultStatus, isLoading } = useQuery({
     queryKey: vaultKeys.status,
@@ -234,7 +255,7 @@ function VaultConfigurationSection() {
   async function handleUnlockGlobal(e: React.FormEvent) {
     e.preventDefault();
     if (!passphrase.trim()) {
-      toast.error("Please enter a vault passphrase");
+      toast.error(t("settings.vault_need_pass"));
       return;
     }
     setLoading(true);
@@ -244,7 +265,7 @@ function VaultConfigurationSection() {
       setPassphrase("");
       qc.invalidateQueries({ queryKey: vaultKeys.status });
     } catch (err: any) {
-      toast.error(err.message || "Failed to unlock vault globally");
+      toast.error(err.message || t("settings.vault_unlock_failed"));
     } finally {
       setLoading(false);
     }
@@ -254,10 +275,10 @@ function VaultConfigurationSection() {
     setLoading(true);
     try {
       await lockVaultGlobal();
-      toast.success("Global vault locked");
+      toast.success(t("settings.vault_locked"));
       qc.invalidateQueries({ queryKey: vaultKeys.status });
     } catch (err: any) {
-      toast.error(err.message || "Failed to lock vault");
+      toast.error(err.message || t("settings.vault_lock_failed"));
     } finally {
       setLoading(false);
     }
@@ -270,7 +291,7 @@ function VaultConfigurationSection() {
       return;
     }
     if (newPassphrase !== confirmPassphrase) {
-      toast.error("Passphrases do not match");
+      toast.error(t("settings.vault_mismatch"));
       return;
     }
     if (!forceDestroy && !currentPassphrase) {
@@ -296,7 +317,7 @@ function VaultConfigurationSection() {
       setForceDestroy(false);
       qc.invalidateQueries({ queryKey: vaultKeys.status });
     } catch (err: any) {
-      toast.error(err.message || "Failed to reset vault");
+      toast.error(err.message || t("settings.vault_reset_failed"));
     } finally {
       setLoading(false);
     }
@@ -308,7 +329,7 @@ function VaultConfigurationSection() {
         <div className="flex items-center gap-2.5">
           <KeyRound className="h-5 w-5 text-primary" />
           <div>
-            <h2 className="font-semibold text-base text-foreground">Credential Vault & Encryption</h2>
+            <h2 className="font-semibold text-base text-foreground">{t("settings.vault_heading")}</h2>
             <p className="text-xs text-muted-foreground">Manage global passphrase to decrypt server & service passwords system-wide</p>
           </div>
         </div>
@@ -318,7 +339,7 @@ function VaultConfigurationSection() {
         ) : isUnlocked ? (
           <Badge className="bg-emerald-500/20 text-emerald-400 border-emerald-500/30 gap-1 text-xs">
             <ShieldCheck className="h-3.5 w-3.5" />
-            {isGlobal ? "Unlocked Globally" : "Unlocked (Session)"}
+            {isGlobal ? t("settings.vault_unlocked_global") : t("settings.vault_unlocked_session")}
           </Badge>
         ) : (
           <Badge variant="destructive" className="gap-1 text-xs">
@@ -421,7 +442,7 @@ function VaultConfigurationSection() {
         <div className="mt-4 p-4 border border-destructive/30 rounded-lg bg-destructive/5 space-y-3">
           <div className="flex items-center gap-2 text-destructive font-semibold text-xs">
             <ShieldAlert className="h-4 w-4" />
-            <span>Change Master Vault Passphrase</span>
+            <span>{t("settings.vault_change_title")}</span>
           </div>
           <p className="text-[11px] text-muted-foreground">
             {forceDestroy
@@ -476,7 +497,60 @@ function VaultConfigurationSection() {
   );
 }
 
+
+/**
+ * Profile & preferences (T4-i18n): read-only identity plus the two genuine
+ * per-user UI preferences — theme lives with the sidebar toggle, language
+ * lives here. Language writes through LangProvider.setLocale, which echoes to
+ * localStorage immediately and PATCH /me/locale in the background.
+ */
+function ProfilePreferencesSection({ user }: {
+  user?: { name?: string; email?: string; role?: string | null; createdAt?: Date | string } | null;
+}) {
+  const t = useT();
+  return (
+    <div className="rounded-xl border border-white/10 bg-card/60 backdrop-blur-md p-5 space-y-5 shadow-lg">
+      <div className="flex items-center gap-2 mb-2 pb-2 border-b border-border/40">
+        <UserRound className="h-5 w-5 text-primary" />
+        <div>
+          <h2 className="font-semibold text-base text-foreground">{t("settings.profile_heading")}</h2>
+          <p className="text-xs text-muted-foreground">{t("settings.profile_sub")}</p>
+        </div>
+      </div>
+
+      <div>
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
+          {t("settings.profile_account")}
+        </h3>
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-2 text-sm">
+          <div className="flex justify-between gap-4 sm:block">
+            <dt className="text-muted-foreground text-xs">{t("settings.field_name")}</dt>
+            <dd className="font-medium">{user?.name ?? "—"}</dd>
+          </div>
+          <div className="flex justify-between gap-4 sm:block">
+            <dt className="text-muted-foreground text-xs">{t("settings.field_email")}</dt>
+            <dd className="font-medium font-mono text-xs sm:text-sm break-all">{user?.email ?? "—"}</dd>
+          </div>
+          <div className="flex justify-between gap-4 sm:block">
+            <dt className="text-muted-foreground text-xs">{t("settings.field_role")}</dt>
+            <dd className="font-medium capitalize">{user?.role ?? "—"}</dd>
+          </div>
+        </dl>
+      </div>
+
+      <div>
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-2">
+          {t("settings.locale_label")}
+        </h3>
+        <LangSelect />
+        <p className="text-xs text-muted-foreground mt-2 max-w-prose">{t("settings.locale_help")}</p>
+      </div>
+    </div>
+  );
+}
+
 function NotificationPreferencesSection() {
+  const t = useT();
   const { data: session } = authClient.useSession();
   const isAdmin = session?.user?.role === "admin";
   
@@ -488,7 +562,7 @@ function NotificationPreferencesSection() {
     setLoading(true);
     fetchPreferences()
       .then(setPrefs)
-      .catch(() => toast.error("Failed to load preferences"))
+      .catch(() => toast.error(t("settings.notif_load_failed")))
       .finally(() => setLoading(false));
   }, []);
 
@@ -499,9 +573,9 @@ function NotificationPreferencesSection() {
     setSaving(true);
     try {
       await updatePreferences({ [key]: value });
-      toast.success("Preferences updated");
+      toast.success(t("settings.notif_saved"));
     } catch (err: unknown) {
-      toast.error("Failed to update preferences");
+      toast.error(t("settings.notif_save_failed"));
       // Revert on failure
       setPrefs(prefs);
     } finally {
@@ -509,7 +583,7 @@ function NotificationPreferencesSection() {
     }
   }
 
-  if (loading) return <div className="text-sm text-muted-foreground p-4">Loading preferences...</div>;
+  if (loading) return <div className="text-sm text-muted-foreground p-4">{t("settings.notif_loading")}</div>;
   if (!prefs) return null;
 
   return (
@@ -517,21 +591,21 @@ function NotificationPreferencesSection() {
       <div className="flex items-center gap-2 mb-2 pb-2 border-b border-border/40">
         <Bell className="h-5 w-5 text-primary" />
         <div>
-          <h2 className="font-semibold text-base text-foreground">Email Notifications</h2>
-          <p className="text-xs text-muted-foreground">Choose what system events trigger alert emails</p>
+          <h2 className="font-semibold text-base text-foreground">{t("settings.notif_heading")}</h2>
+          <p className="text-xs text-muted-foreground">{t("settings.notif_sub")}</p>
         </div>
       </div>
       
       <div className="space-y-3">
-        <PrefToggle label="New Server Added" prefKey="newServerAdded" val={!!prefs.newServerAdded} onChange={handleToggle} disabled={saving} />
-        <PrefToggle label="Server Up/Down Status" prefKey="serverUpDown" val={!!prefs.serverUpDown} onChange={handleToggle} disabled={saving} />
-        <PrefToggle label="GPU Count Changed" prefKey="gpuCountChanged" val={!!prefs.gpuCountChanged} onChange={handleToggle} disabled={saving} />
-        <PrefToggle label="Disk Unmounted" prefKey="diskUnmounted" val={!!prefs.diskUnmounted} onChange={handleToggle} disabled={saving} />
-        <PrefToggle label="Disk Full" prefKey="diskFull" val={!!prefs.diskFull} onChange={handleToggle} disabled={saving} />
-        <PrefToggle label="RAM Full" prefKey="ramFull" val={!!prefs.ramFull} onChange={handleToggle} disabled={saving} />
-        <PrefToggle label="High CPU Usage" prefKey="highCpu" val={!!prefs.highCpu} onChange={handleToggle} disabled={saving} />
+        <PrefToggle label={t("settings.pref_new_server")} prefKey="newServerAdded" val={!!prefs.newServerAdded} onChange={handleToggle} disabled={saving} />
+        <PrefToggle label={t("settings.pref_server_updown")} prefKey="serverUpDown" val={!!prefs.serverUpDown} onChange={handleToggle} disabled={saving} />
+        <PrefToggle label={t("settings.pref_gpu_changed")} prefKey="gpuCountChanged" val={!!prefs.gpuCountChanged} onChange={handleToggle} disabled={saving} />
+        <PrefToggle label={t("settings.pref_disk_unmounted")} prefKey="diskUnmounted" val={!!prefs.diskUnmounted} onChange={handleToggle} disabled={saving} />
+        <PrefToggle label={t("settings.pref_disk_full")} prefKey="diskFull" val={!!prefs.diskFull} onChange={handleToggle} disabled={saving} />
+        <PrefToggle label={t("settings.pref_ram_full")} prefKey="ramFull" val={!!prefs.ramFull} onChange={handleToggle} disabled={saving} />
+        <PrefToggle label={t("settings.pref_high_cpu")} prefKey="highCpu" val={!!prefs.highCpu} onChange={handleToggle} disabled={saving} />
         {isAdmin && (
-          <PrefToggle label="User Registered (Admin Only)" prefKey="userRegistered" val={!!prefs.userRegistered} onChange={handleToggle} disabled={saving} />
+          <PrefToggle label={t("settings.pref_user_registered")} prefKey="userRegistered" val={!!prefs.userRegistered} onChange={handleToggle} disabled={saving} />
         )}
       </div>
     </div>
