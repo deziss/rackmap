@@ -27,6 +27,22 @@ export const ErrorCode = z.enum([
   "BINARY_CONTENT",
   /** T5-FM-EDIT: above FILES_TEXT_MAX_BYTES; download or transfer instead. */
   "EDITOR_TOO_LARGE",
+  /** T5-FM-OPS: a FILES_MAX_ARCHIVE_* / FILES_MAX_EXTRACTED_* / *_ENTRIES /
+   *  *_DIRS / *_DEPTH / *_MEMBER_NAME_BYTES / *_DEADLINE cap was hit while
+   *  packing or unpacking. Carries {cap} so the UI can name the knob to raise
+   *  and the API does not have to phrase eight different 413s. Deliberately
+   *  distinct from PAYLOAD_TOO_LARGE, which is "your upload was bigger than
+   *  FILES_MAX_UPLOAD_MB" — a request-size problem, not a bomb. */
+  "ARCHIVE_LIMIT",
+  /** T5-FM-OPS: the bytes are not the format they claim (bad header checksum,
+   *  truncated member, non-512-multiple tar). 422 — retry cannot help. */
+  "ARCHIVE_FORMAT",
+  /** T5-FM-OPS: valid archive, but a feature RackMap refuses by policy —
+   *  foreign tar dialects, pax/GNU extended headers, base-256 sizes, sparse
+   *  entries, symlink members, or an archive without the RACKMAP-TAR-V1
+   *  sentinel. 422, because the archive is fine for `tar`; it is our jail that
+   *  says no, and the user deserves to know which. */
+  "ARCHIVE_UNSUPPORTED",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
