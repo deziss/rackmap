@@ -51,7 +51,15 @@
  */
 
 import { Duplex, Readable, pipeline } from "node:stream";
-import { Gzip, ZstdCompress, crc32, gunzipSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
+import {
+  Gzip,
+  ZstdCompress,
+  crc32,
+  gunzipSync,
+  inflateRawSync,
+  zstdCompressSync,
+  zstdDecompressSync,
+} from "node:zlib";
 import { Unzip, UnzipInflate, Zip, ZipDeflate } from "fflate";
 import { AppError } from "../errors.js";
 import { env } from "../../env.js";
@@ -168,6 +176,7 @@ export function archiveCaps(overrides: Partial<ArchiveCaps> = {}): ArchiveCaps {
 
 export type CapName =
   | "archiveBytes"
+  | "rawBytes"
   | "extractedBytes"
   | "entryRatio"
   | "entries"
@@ -189,8 +198,16 @@ function over(cap: CapName, detail: string, counts: Record<string, number> = {})
  * every method takes bytes that crossed a boundary (rule 2).
  */
 export class CapCounter {
+  /** Bytes this operation emitted downstream (the size of the archive). */
   archiveBytes = 0;
+  /** Uncompressed bytes that passed through the packer (tar blocks, zip
+   *  payloads). Counted against the same ceiling: an archive that would only
+   *  fit because it compresses 20:1 still costs the same TIME, and the same
+   *  disk when someone unpacks it, so FILES_MAX_ARCHIVE_BYTES bounds both. */
+  rawBytes = 0;
   extractedBytes = 0;
+  /** Compressed bytes consumed so far — the ratio cap's denominator. */
+  compressedIn = 0;
   entries = 0;
   dirs = 0;
   private readonly startedAt = Date.now();
@@ -220,6 +237,8 @@ export class CapCounter {
   counts(): Record<string, number> {
     return {
       archiveBytes: this.archiveBytes,
+      rawBytes: this.rawBytes,
+      compressedBytes: this.compressedIn,
       extractedBytes: this.extractedBytes,
       entries: this.entries,
       dirs: this.dirs,
@@ -230,6 +249,18 @@ export class CapCounter {
     this.archiveBytes += n;
     if (this.archiveBytes > this.caps.maxArchiveBytes) {
       throw over("archiveBytes", `${this.archiveBytes} > ${this.caps.maxArchiveBytes}`, this.counts());
+    }
+    this.time();
+  }
+
+  addRaw(n: number): void {
+    this.rawBytes += n;
+    if (this.rawBytes > this.caps.maxArchiveBytes) {
+      throw over(
+        "rawBytes",
+        `unpacked stream ${this.rawBytes} > FILES_MAX_ARCHIVE_BYTES ${this.caps.maxArchiveBytes}`,
+        this.counts(),
+      );
     }
     this.time();
   }
@@ -248,11 +279,15 @@ export class CapCounter {
         this.counts(),
       );
     }
-    const denom = Math.max(1, compressed);
+    this.compressedIn += compressed;
+    // Cumulative over cumulative (the brief's "observed / compressed-so-far"):
+    // a single member cannot dodge the ratio by sitting next to honest ones,
+    // and honest members cannot be condemned by one small denominator.
+    const denom = Math.max(1, this.compressedIn);
     if (this.extractedBytes / denom > this.caps.maxEntryRatio) {
       throw over(
         "entryRatio",
-        `${this.extractedBytes}/${compressed} > ${this.caps.maxEntryRatio}`,
+        `${this.extractedBytes}/${this.compressedIn} > ${this.caps.maxEntryRatio}`,
         this.counts(),
       );
     }
@@ -301,6 +336,17 @@ export function jailMemberName(raw: string): string {
   if (slashed === "" || slashed === "." || slashed === "./") {
     throw new VfsConflictError("archive contains a member named '.' or an empty name");
   }
+  // Stricter than the request plane on purpose, for two archive-specific
+  // reasons: (a) a `..` SEGMENT is a rewrite, even a "harmless" one like
+  // `a/../b`, and an extraction tool that quietly changes the name a archive
+  // stated is where differential bugs live — refuse it and let the user fix the
+  // archive; (b) if percent-decoding changes the name, the two forms disagree,
+  // and there is no way to know which one the writer meant.
+  if (slashed.split("/").includes("..") || slashed.split("/").includes(".")) {
+    throw new VfsConflictError(
+      `archive member name contains a '.' or '..' segment and is refused outright: ${raw}`,
+    );
+  }
   let candidate = slashed;
   if (/%[0-9a-fA-F]{2}/.test(candidate)) {
     for (let round = 0; round < 2 && /%[0-9a-fA-F]{2}/.test(candidate); round++) {
@@ -310,7 +356,14 @@ export function jailMemberName(raw: string): string {
         break; // malformed escape: judge the original bytes instead
       }
     }
+    if (candidate !== slashed) {
+      throw new VfsConflictError(
+        `archive member name is percent-encoded and is refused rather than guessed: ${raw}`,
+      );
+    }
   }
+  // The core jail still decides: absolute paths, drives, UNC, control bytes and
+  // anything else it rejects stay rejected here exactly as in browse/download.
   return sanitizeRelativePath(candidate).key;
 }
 
@@ -352,10 +405,17 @@ async function* tarBlocks(
   sources: AsyncIterable<ArchiveSource>,
   counter: CapCounter,
   stats: CompressStats,
+  /** true when nothing further compresses these bytes (format === "tar"), so
+   *  this generator is the one that must count the archive size. */
+  finalStage: boolean,
 ): AsyncGenerator<Uint8Array> {
+  const count = (n: number) => {
+    counter.addRaw(n);
+    if (finalStage) counter.addArchive(n);
+  };
   const writer = createTarWriter(Math.floor(Date.now() / 1000));
   const sentinel = writer.sentinel();
-  counter.addArchive(sentinel.length);
+  count(sentinel.length);
   yield sentinel;
   for await (const src of sources) {
     counter.time();
@@ -363,7 +423,7 @@ async function* tarBlocks(
     if (name === "") continue; // never archive the root itself
     if (src.kind === "dir") {
       const header = writer.dir(name, Math.floor(src.mtimeSec), normalizeMode(src.mode, "dir"));
-      counter.addArchive(header.length);
+      count(header.length);
       counter.addMember(name, true);
       stats.dirs += 1;
       yield header;
@@ -376,23 +436,33 @@ async function* tarBlocks(
       continue;
     }
     const header = writer.file(name, src.size, Math.floor(src.mtimeSec), normalizeMode(src.mode, "file"));
-    counter.addArchive(header.length);
+    count(header.length);
     counter.addMember(name, false);
     stats.files += 1;
     yield header;
     let observed = 0;
     if (src.body instanceof Uint8Array) {
-      if (src.body.length > src.size) throw over("extractedBytes", `${name}: body exceeds its declared size`, counter.counts());
+      if (src.body.length > src.size) {
+        throw new AppError(
+          "ARCHIVE_FORMAT",
+          `${name} changed size while packing (declared ${src.size}, observed ${src.body.length})`,
+          422,
+        );
+      }
       observed = src.body.length;
-      counter.addArchive(observed);
+      count(observed);
       yield src.body;
     } else if (src.body) {
       for await (const chunk of src.body) {
         if (observed + chunk.length > src.size) {
-          throw over("extractedBytes", `${name}: body exceeds its declared size`, counter.counts());
+          throw new AppError(
+            "ARCHIVE_FORMAT",
+            `${name} changed size while packing (declared ${src.size}, observed ${observed + chunk.length})`,
+            422,
+          );
         }
         observed += chunk.length;
-        counter.addArchive(chunk.length);
+        count(chunk.length);
         yield chunk;
       }
     }
@@ -410,7 +480,7 @@ async function* tarBlocks(
     }
   }
   const trailer = tarTrailer();
-  counter.addArchive(trailer.length);
+  count(trailer.length);
   yield trailer;
 }
 
@@ -562,7 +632,7 @@ async function* zipBlocks(
     if (src.kind === "dir") {
       counter.addMember(name, true);
       stats.dirs += 1;
-      const entry = new ZipDeflate(name + "/", { size: 0, level: 6 });
+      const entry = new ZipDeflate(name + "/", { level: 6 });
       zip.add(entry);
       entry.push(new Uint8Array(0), true);
       yield* emit();
@@ -574,16 +644,26 @@ async function* zipBlocks(
     zip.add(entry);
     if (src.body instanceof Uint8Array) {
       if (src.body.length > src.size) {
-        throw over("extractedBytes", `${name}: body exceeds its declared size`, counter.counts());
+        throw new AppError(
+          "ARCHIVE_FORMAT",
+          `${name} changed size while packing (declared ${src.size}, observed ${src.body.length})`,
+          422,
+        );
       }
+      counter.addRaw(src.body.length);
       entry.push(src.body, true);
     } else if (src.body) {
       let observed = 0;
       for await (const chunk of src.body) {
         if (observed + chunk.length > src.size) {
-          throw over("extractedBytes", `${name}: body exceeds its declared size`, counter.counts());
+          throw new AppError(
+            "ARCHIVE_FORMAT",
+            `${name} changed size while packing (declared ${src.size}, observed ${observed + chunk.length})`,
+            422,
+          );
         }
         observed += chunk.length;
+        counter.addRaw(chunk.length);
         entry.push(toBytes(chunk), false);
         yield* emit();
       }
@@ -603,4 +683,634 @@ async function* zipBlocks(
   zip.end();
   yield* emit();
   if (failure) throw failure;
+}
+
+/* --------------------------------------------------------------- extract */
+
+export interface ExtractPlanEntry {
+  /** Jail-clean, root-relative member name (relative to the extract dir). */
+  name: string;
+  kind: "file" | "dir";
+  /** Observed payload bytes for files (never a declared figure). */
+  size: number;
+  /** Permissions the ARCHIVE claimed — display only; nothing restores them. */
+  archiveMode: number | null;
+  mtime: string | null;
+}
+
+export interface ExtractPlan {
+  entries: ExtractPlanEntry[];
+  /** plan.entries[i] came from member number memberIndexes[i] of the archive. */
+  memberIndexes: number[];
+  /** Directory keys to create, shallowest first, including implicit parents. */
+  dirs: string[];
+  skipped: SkippedMember[];
+  totalBytes: number;
+  /** Names present twice in the archive (last member wins; both are counted). */
+  duplicates: string[];
+  format: ArchiveFormat | null;
+  container: ExtractContainer;
+}
+
+interface RawPlanItem {
+  entry?: ExtractPlanEntry;
+  skip?: SkippedMember;
+  /** Index of the member this came from, so the write path can find the bytes
+   *  again without re-matching names (duplicate/strip changes positions). */
+  src: number;
+  /** True for our own sentinel marker: seen, not extracted, not reported as a
+   *  refusal (it would be noise on every single extract). */
+  marker?: boolean;
+}
+
+/**
+ * Name dedup + dir/file conflict detection + cap accounting, shared by both
+ * containers so the two cannot drift apart.
+ */
+function buildPlan(items: RawPlanItem[], counter: CapCounter): ExtractPlan {
+  const entries: ExtractPlanEntry[] = [];
+  const memberIndexes: number[] = [];
+  const skipped: SkippedMember[] = [];
+  const duplicates: string[] = [];
+  const byName = new Map<string, number>();
+  const files = new Set<string>();
+  const dirs = new Set<string>();
+  let totalBytes = 0;
+  for (const item of items) {
+    counter.time();
+    if (item.marker) continue;
+    if (item.skip) {
+      skipped.push(item.skip);
+      continue;
+    }
+    const entry = item.entry!;
+    const prior = byName.get(entry.name);
+    if (prior !== undefined) {
+      // Same name twice: last one wins — but say so, because "why did my file
+      // change" is otherwise unsolvable from the response alone.
+      duplicates.push(entry.name);
+      const old = entries[prior];
+      entries.splice(prior, 1);
+      memberIndexes.splice(prior, 1);
+      if (old) {
+        byName.delete(old.name);
+        files.delete(old.name);
+        dirs.delete(old.name);
+        if (old.kind === "file") totalBytes -= old.size;
+      }
+    }
+    if ((entry.kind === "file" && dirs.has(entry.name)) || (entry.kind === "dir" && files.has(entry.name))) {
+      // Whichever order the writes happened in would decide the outcome, which
+      // makes the archive's meaning ambiguous. Refuse; do not pick a winner.
+      throw new AppError(
+        "ARCHIVE_UNSUPPORTED",
+        `archive uses '${entry.name}' as both a file and a directory`,
+        422,
+      );
+    }
+    counter.addMember(entry.name, entry.kind === "dir");
+    if (entry.kind === "file") {
+      // Declared sizes are NEVER summed as truth: buildPlan budgets the plan's
+      // total so a listing (dry-run) can price the extract, and the write path
+      // re-counts what it actually reads (addExtracted in readZipMember).
+      totalBytes += entry.size;
+      if (totalBytes > counter.caps.maxExtractedBytes) {
+        throw over(
+          "extractedBytes",
+          `${totalBytes} > ${counter.caps.maxExtractedBytes} (sum of member sizes)`,
+          counter.counts(),
+        );
+      }
+      files.add(entry.name);
+    } else {
+      dirs.add(entry.name);
+    }
+    byName.set(entry.name, entries.length);
+    entries.push(entry);
+    memberIndexes.push(item.src);
+  }
+  // Parents implied by file paths must exist even when the archive never
+  // mentioned them (s3 objects have no directory members at all).
+  const allDirs = new Set(dirs);
+  for (const f of files) {
+    for (let idx = f.lastIndexOf("/"); idx > 0; idx = f.lastIndexOf("/", idx - 1)) {
+      allDirs.add(f.slice(0, idx));
+    }
+  }
+  return {
+    entries,
+    memberIndexes,
+    dirs: [...allDirs].sort(
+      (a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b),
+    ),
+    skipped,
+    totalBytes,
+    duplicates: [...new Set(duplicates)],
+    format: null,
+    container: "tar",
+  };
+}
+
+function planFromTarMembers(members: TarMember[], counter: CapCounter): ExtractPlan {
+  const items: RawPlanItem[] = members.map((m, i) => {
+    const name = jailMemberName(m.name);
+    if (i === 0 && m.name === TAR_SENTINEL_NAME) {
+      // The marker proved the archive is ours. Restoring it as a file would
+      // litter every extraction with a stray zero-length RACKMAP-TAR-V1.
+      return { marker: true, src: -1 };
+    }
+    if (m.type === "symlink") return { skip: { name, reason: "symlink" as const }, src: i };
+    if (m.type === "hardlink") return { skip: { name, reason: "hardlink" as const }, src: i };
+    return { src: i,
+      entry: {
+        name,
+        kind: m.type === "dir" ? ("dir" as const) : ("file" as const),
+        size: m.size,
+        archiveMode: m.mode,
+        mtime: m.mtimeSec > 0 ? new Date(m.mtimeSec * 1000).toISOString() : null,
+      },
+    };
+  });
+  return buildPlan(items, counter);
+}
+
+/** Decompress + parse a tar archive (tar, tar.gz, tar.zst). */
+function planTar(bytes: Uint8Array, counter: CapCounter, format: ArchiveFormat): { plan: ExtractPlan; members: TarMember[] } {
+  const compression = detectCompression(bytes);
+  let tarBytes = bytes;
+  if (compression !== "none") {
+    const maxOut = counter.caps.maxExtractedBytes;
+    try {
+      // maxOutputLength is the hard, pre-allocation bound: an allocator that
+      // grows on demand would already have OOMed by the time we counted.
+      tarBytes =
+        compression === "gzip"
+          ? toBytes(gunzipSync(bytes, { maxOutputLength: maxOut }))
+          : toBytes(zstdDecompressSync(bytes, { maxOutputLength: maxOut } as never));
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw new AppError(
+        "ARCHIVE_FORMAT",
+        `${compression} stream is unreadable (truncated or corrupt): ${safeErrorDetail(err)}`,
+        422,
+      );
+    }
+    counter.addExtracted(tarBytes.length, bytes.length);
+  }
+  const members = parseTar(tarBytes, { requireSentinel: true });
+  const plan = planFromTarMembers(members, counter);
+  plan.format = format;
+  plan.container = "tar";
+  // No second accounting pass for the payload: a tar's member bytes ARE part of
+  // tarBytes.length above, so counting them again would halve the effective
+  // FILES_MAX_EXTRACTED_BYTES for tar while leaving zip at face value. The zip
+  // path has to budget up front precisely because it inflates at write time.
+  return { plan, members };
+}
+
+/* -------------------------------------------- zip: reader we can put caps in */
+
+interface ZipMember {
+  name: string;
+  /** Offset of the member payload (after the local header's name+extra). */
+  dataStart: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  method: number;
+  /** Central-directory CRC-32; verified against the bytes we actually read. */
+  crc: number;
+  /** Unix mode from the external attributes (0 when a tool wrote none). */
+  mode: number;
+  isDir: boolean;
+}
+
+/**
+ * Read a zip's CENTRAL DIRECTORY only — no payload is inflated, so `?dryRun`
+ * costs one pass over the end of the file.
+ *
+ * This is hand-rolled rather than `unzipSync` for three reasons that are all
+ * about caps: fflate's reader inflates everything before you see it (so a bomb
+ * would already be unpacked), it does not verify the CRC it writes (a corrupted
+ * member would silently extract as corrupted content, which we refuse to do),
+ * and it gives no per-member hook to apply observed-byte or deadline limits. The
+ * central directory is a fixed table of little-endian fields; PKZIP's APPNOTE
+ * §4.3.16 is short enough to implement exactly, and refusing the parts we do not
+ * implement (zip64, encryption, foreign methods) is the same policy the tar
+ * parser runs.
+ */
+export function readZipCentralDirectory(bytes: Uint8Array): ZipMember[] {
+  if (bytes.length < 22) throw new AppError("ARCHIVE_FORMAT", "zip is shorter than an end-of-central-directory record", 422);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let eocd = -1;
+  const floor = Math.max(0, bytes.length - 65_557); // 22 + the 65 535-byte comment maximum
+  for (let i = bytes.length - 22; i >= floor; i--) {
+    if (view.getUint32(i, true) === 0x0605_4b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) {
+    throw new AppError("ARCHIVE_FORMAT", "no end-of-central-directory record — truncated or not a zip", 422);
+  }
+  const disk = view.getUint16(eocd + 4, true);
+  const count = view.getUint16(eocd + 10, true);
+  const cdSize = view.getUint32(eocd + 12, true);
+  const cdOffset = view.getUint32(eocd + 16, true);
+  if (disk !== 0 || count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new AppError(
+      "ARCHIVE_UNSUPPORTED",
+      "zip64 and multi-disk archives are not supported; re-create with RackMap or split the archive",
+      422,
+    );
+  }
+  if (cdOffset + cdSize > bytes.length) {
+    throw new AppError("ARCHIVE_FORMAT", "central directory extends past the end of the file", 422);
+  }
+  const members: ZipMember[] = [];
+  let p = cdOffset;
+  for (let i = 0; i < count; i++) {
+    if (p + 46 > bytes.length || view.getUint32(p, true) !== 0x0201_4b50) {
+      throw new AppError("ARCHIVE_FORMAT", `bad central-directory entry at offset ${p}`, 422);
+    }
+    const flags = view.getUint16(p + 8, true);
+    const method = view.getUint16(p + 10, true);
+    const crc = view.getUint32(p + 16, true) >>> 0;
+    const compressedSize = view.getUint32(p + 20, true);
+    const uncompressedSize = view.getUint32(p + 24, true);
+    const nameLen = view.getUint16(p + 28, true);
+    const extraLen = view.getUint16(p + 30, true);
+    const commentLen = view.getUint16(p + 32, true);
+    const externalAttrs = view.getUint32(p + 38, true) >>> 0;
+    const localOffset = view.getUint32(p + 42, true) >>> 0;
+    const rawName = new TextDecoder("utf-8", { fatal: false }).decode(
+      bytes.subarray(p + 46, p + 46 + nameLen),
+    );
+    if (flags & 0x1) {
+      throw new AppError("ARCHIVE_UNSUPPORTED", `encrypted zip member is not supported: ${rawName}`, 422);
+    }
+    if (method !== 0 && method !== 8) {
+      // 1-6, 9, 12, 14, 93, 98…: every other method in existence. A zip member
+      // we cannot inflate is a partially-extracted tree, so refuse the archive.
+      throw new AppError(
+        "ARCHIVE_UNSUPPORTED",
+        `zip compression method ${method} is not supported (only stored and deflate): ${rawName}`,
+        422,
+      );
+    }
+    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x0403_4b50) {
+      throw new AppError("ARCHIVE_FORMAT", `zip member '${rawName}' points outside the file`, 422);
+    }
+    // The local header's own name/extra lengths decide where the payload
+    // starts, and they may legally differ from the central directory's.
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    if (dataStart + compressedSize > bytes.length) {
+      throw new AppError("ARCHIVE_FORMAT", `zip member '${rawName}' is truncated`, 422);
+    }
+    const mode = (externalAttrs >>> 16) & 0xffff;
+    members.push({
+      name: rawName,
+      dataStart,
+      compressedSize,
+      uncompressedSize,
+      method,
+      crc,
+      mode,
+      isDir: rawName.endsWith("/") || (mode & 0xf000) === 0x4000,
+    });
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return members;
+}
+
+const S_IFMT = 0xf000;
+
+function planZipFrom(members: ZipMember[], _bytes: Uint8Array, counter: CapCounter, format: ArchiveFormat): ExtractPlan {
+  const items: RawPlanItem[] = members.map((m, i) => {
+    const name = jailMemberName(m.name);
+    const kind = m.mode & S_IFMT;
+    if (kind === 0xa000) return { skip: { name, reason: "symlink" as const }, src: i };
+    if (kind === 0x2000 || kind === 0x6000 || kind === 0x1000) {
+      // device / block device / fifo — no such thing belongs in a file root.
+      return { skip: { name, reason: "unsupported-entry-type" as const }, src: i };
+    }
+    return { src: i,
+      entry: {
+        name,
+        kind: m.isDir ? ("dir" as const) : ("file" as const),
+        // For a listing this is the tool's declared size, which we treat as a
+        // BUDGET only; the write path verifies the observed length instead.
+        size: m.isDir ? 0 : m.uncompressedSize,
+        archiveMode: m.mode ? m.mode & 0o7777 : null,
+        mtime: null,
+      },
+    };
+  });
+  const plan = buildPlan(items, counter);
+  plan.format = format;
+  plan.container = "zip";
+  return plan;
+}
+
+/** Inflate/copy one zip member, verifying CRC and counting OBSERVED bytes. */
+function readZipMember(bytes: Uint8Array, m: ZipMember, counter: CapCounter): Uint8Array {
+  const raw = bytes.subarray(m.dataStart, m.dataStart + m.compressedSize);
+  let out: Uint8Array;
+  if (m.method === 0) {
+    // Stored: the payload IS the content, and `compressedSize` bytes of a file
+    // we already hold are observed by construction.
+    out = new Uint8Array(raw);
+  } else {
+    const budget = counter.caps.maxExtractedBytes - counter.extractedBytes;
+    if (budget <= 0) {
+      throw over("extractedBytes", `no budget left for ${m.name}`, counter.counts());
+    }
+    try {
+      out = inflateRawBounded(raw, budget);
+    } catch (err) {
+      throw new AppError(
+        "ARCHIVE_FORMAT",
+        `zip member '${m.name}' does not inflate: ${safeErrorDetail(err)}`,
+        422,
+      );
+    }
+  }
+  counter.addExtracted(out.length, m.compressedSize);
+  if (m.uncompressedSize !== out.length) {
+    throw new AppError(
+      "ARCHIVE_FORMAT",
+      `zip member '${m.name}' claims ${m.uncompressedSize} bytes and holds ${out.length}`,
+      422,
+    );
+  }
+  const got = crc32(Buffer.from(out.buffer, out.byteOffset, out.length), 0) >>> 0;
+  if (got !== m.crc) {
+    // fflate would have handed back corrupted bytes happily; we do not extract
+    // content we cannot prove arrived intact.
+    throw new AppError(
+      "ARCHIVE_FORMAT",
+      `zip member '${m.name}' fails its CRC-32 check (${got.toString(16)} != ${m.crc.toString(16)})`,
+      422,
+    );
+  }
+  return out;
+}
+
+/** inflateRaw with a hard output bound (zlib's own pre-allocation cap). */
+function inflateRawBounded(raw: Uint8Array, maxOutput: number): Uint8Array {
+  return toBytes(inflateRawSync(raw, { maxOutputLength: maxOutput }));
+}
+
+/* ------------------------------------------------------------ public face */
+
+export interface ExtractInput {
+  /** Whole archive as uploaded/read (compressed). Bounded upstream by the cap. */
+  bytes: Uint8Array;
+  /** Name decides the container; magic decides the codec. */
+  filename: string;
+  caps?: Partial<ArchiveCaps>;
+  /** Drop N leading path components from every member (a `project/…` tarball). */
+  stripComponents?: number;
+  /** Refuse instead of skipping symlink/hardlink members (fm-jobs hardening). */
+  refuseLinks?: boolean;
+}
+
+export interface PlannedExtract {
+  plan: ExtractPlan;
+  counter: CapCounter;
+  /** Payload of plan.entries[i]; only valid for kind === "file". */
+  bytesAt(index: number): Uint8Array;
+}
+
+/**
+ * Parse an archive into an extraction plan WITHOUT writing a byte anywhere.
+ * `POST /extract?dryRun=true` answers with exactly this object, so the preview
+ * an operator approved and the write that follows are the same computation.
+ */
+export function planExtract(input: ExtractInput): PlannedExtract {
+  const caps = archiveCaps(input.caps ?? {});
+  const counter = new CapCounter(caps);
+  counter.addArchive(input.bytes.length);
+  const container = extractContainerFromName(input.filename);
+  if (container === null) {
+    throw new AppError(
+      "ARCHIVE_UNSUPPORTED",
+      `cannot tell the archive format from '${input.filename}' — name it .tar, .tar.gz, .tgz, .tar.zst, .tzst or .zip`,
+      422,
+    );
+  }
+  const format = formatFromName(input.filename)!;
+  let plan: ExtractPlan;
+  let bytesAt: (i: number) => Uint8Array;
+  if (container === "zip") {
+    if (detectCompression(input.bytes) !== "none") {
+      // gzip-of-a-zip is a real thing people make; accepting it would mean the
+      // name-driven container rule has an exception, and exceptions rot.
+      throw new AppError(
+        "ARCHIVE_UNSUPPORTED",
+        "a zip wrapped in gzip or zstd is not accepted — decompress it first",
+        422,
+      );
+    }
+    const members = readZipCentralDirectory(input.bytes);
+    plan = planZipFrom(members, input.bytes, counter, format);
+    bytesAt = (i) => readZipMember(input.bytes, members[plan.memberIndexes[i]!]!, counter);
+  } else {
+    const { plan: tarPlan, members } = planTar(input.bytes, counter, format);
+    plan = tarPlan;
+    bytesAt = (i) => members[plan.memberIndexes[i]!]!.data;
+  }
+  if ((input.stripComponents ?? 0) > 0) applyStrip(plan, input.stripComponents!);
+  if (input.refuseLinks && plan.skipped.length > 0) {
+    throw new AppError(
+      "ARCHIVE_UNSUPPORTED",
+      `archive contains ${plan.skipped.length} symlink/hardlink member(s); refusing (--refuse)`,
+      422,
+    );
+  }
+  return { plan, counter, bytesAt };
+}
+
+/** Extract a shared leading component from every member (tarball ergonomics). */
+function applyStrip(plan: ExtractPlan, n: number): void {
+  const strip = (name: string): string | null => {
+    const parts = name.split("/");
+    if (parts.length <= n) return null; // member would be stripped away entirely
+    return parts.slice(n).join("/");
+  };
+  const keptEntries: ExtractPlanEntry[] = [];
+  const keptIndexes: number[] = [];
+  const seen = new Set<string>();
+  plan.entries.forEach((e, i) => {
+    const stripped = strip(e.name);
+    if (stripped === null || stripped === "") {
+      plan.skipped.push({ name: e.name, reason: "unsupported-entry-type" });
+      return;
+    }
+    if (seen.has(stripped)) {
+      plan.duplicates.push(stripped);
+      return; // stripping collided two members; first wins, loudly
+    }
+    seen.add(stripped);
+    keptEntries.push({ ...e, name: stripped });
+    keptIndexes.push(plan.memberIndexes[i]!);
+  });
+  plan.entries = keptEntries;
+  plan.memberIndexes = keptIndexes;
+  plan.duplicates = [...new Set(plan.duplicates)];
+  plan.dirs = [...new Set(plan.dirs.map((d) => strip(d) ?? "").filter(Boolean))].sort(
+    (a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b),
+  );
+}
+
+export interface ExtractWriteResult {
+  files: number;
+  dirs: number;
+  bytes: number;
+  skipped: SkippedMember[];
+  duplicates: string[];
+  /** Members that could not be written (parent refused, disk full, …). */
+  failed: { name: string; reason: string }[];
+  /** Some members wrote and some failed. Never presented as success. */
+  partial: boolean;
+}
+
+/**
+ * Write a plan through a VFS. fm-core's adapters own the `.part`-then-rename
+ * convention (local), the prefix truth (s3) and the sftp jail (ssh); this
+ * function adds nothing but ordering: shallowest directories first (a file's
+ * parent must exist), duplicates already collapsed last-wins, symlink members
+ * already skipped. `partial` is reported honestly when member N fails after
+ * member N-1 succeeded — an extract that half-happened must never read as a
+ * success in the audit log.
+ */
+export async function writeExtraction(
+  vfs: Vfs,
+  destDir: string,
+  planned: PlannedExtract,
+  opts: { signal?: AbortSignal } = {},
+): Promise<ExtractWriteResult> {
+  const { plan, counter, bytesAt } = planned;
+  const failed: { name: string; reason: string }[] = [];
+  let files = 0;
+  let dirs = 0;
+  let bytes = 0;
+  // s3 has no directories to create — mkdir there is a marker object we do NOT
+  // want littering the bucket (fm-core documents this). local/ssh get real dirs.
+  const wantMkdir = vfs.capabilities.mkdir && !vfs.capabilities.virtualDirs && !!vfs.mkdir;
+  for (const dir of plan.dirs) {
+    counter.time();
+    if (opts.signal?.aborted) throw new AppError("CONFLICT", "extract cancelled", 409);
+    if (!wantMkdir) continue;
+    try {
+      if ((await vfs.stat!(joinRel(destDir, dir))) === null) {
+        await vfs.mkdir!(joinRel(destDir, dir), { signal: opts.signal });
+      }
+      dirs += 1;
+    } catch (err) {
+      if (!opts.signal?.aborted) failed.push({ name: dir, reason: safeErrorDetail(err, "mkdir failed") });
+    }
+  }
+  for (let i = 0; i < plan.entries.length; i++) {
+    const entry = plan.entries[i]!;
+    if (entry.kind !== "file") continue;
+    counter.time();
+    if (opts.signal?.aborted) throw new AppError("CONFLICT", "extract cancelled", 409);
+    try {
+      const data = bytesAt(i);
+      await vfs.write!(joinRel(destDir, entry.name), Buffer.from(data.buffer, data.byteOffset, data.length), {
+        signal: opts.signal,
+      });
+      files += 1;
+      bytes += data.length;
+    } catch (err) {
+      if (err instanceof AppError && err.code === "ARCHIVE_LIMIT") throw err;
+      failed.push({ name: entry.name, reason: safeErrorDetail(err, "write failed") });
+    }
+  }
+  return {
+    files,
+    dirs,
+    bytes,
+    skipped: plan.skipped,
+    duplicates: plan.duplicates,
+    failed,
+    partial: failed.length > 0 && files + dirs > 0,
+  };
+}
+
+export interface CompressArchive {
+  body: ReadableStream<Uint8Array>;
+  counter: CapCounter;
+  stats: CompressStats;
+  /** Resolves with final byte counts; the ONLY honest place for totals. */
+  done: Promise<{ bytes: number; files: number; dirs: number }>;
+}
+
+/**
+ * Pack a tree. `sources` is consumed lazily; nothing buffers the archive.
+ * The route streams `body` straight to the response (download-as-archive) or
+ * into `vfs.write` (compress-to-root); the caller decides which.
+ */
+export function compressArchive(
+  format: ArchiveFormat,
+  sources: AsyncIterable<ArchiveSource>,
+  caps: Partial<ArchiveCaps> = {},
+): CompressArchive {
+  const counter = new CapCounter(archiveCaps(caps));
+  const stats: CompressStats = { files: 0, dirs: 0, skipped: [], atomic: true };
+  const raw =
+    format === "zip" ? zipBlocks(sources, counter, stats) : tarBlocks(sources, counter, stats, format === "tar");
+  const iter: AsyncGenerator<Uint8Array> =
+    format === "tar.gz" || format === "tar.zst" ? compressBlocks(format, raw, counter) : raw;
+  let settle!: (v: { bytes: number; files: number; dirs: number }) => void;
+  let fail!: (err: unknown) => void;
+  const done = new Promise<{ bytes: number; files: number; dirs: number }>((res, rej) => {
+    settle = res;
+    fail = rej;
+  });
+  done.catch(() => undefined); // a body nobody reads must not become an unhandled rejection
+  const reader = iter[Symbol.asyncIterator]();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const next = await reader.next();
+        if (next.done) {
+          settle({ bytes: counter.archiveBytes, files: stats.files, dirs: stats.dirs });
+          controller.close();
+        } else {
+          controller.enqueue(next.value);
+        }
+      } catch (err) {
+        fail(err);
+        controller.error(err);
+      }
+    },
+    cancel(reason) {
+      void reader.return?.(undefined as never);
+      fail(new AppError("CONFLICT", `archive stream cancelled: ${String(reason)}`, 409));
+    },
+  });
+  return { body, counter, stats, done };
+}
+
+/** Buffer an entire generated archive (small trees, tests, jobs writing blobs). */
+export async function collectStream(body: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.length;
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
 }

@@ -147,7 +147,10 @@ export function encodeTarHeader(f: TarHeaderFields): Uint8Array {
       throw new AppError("ARCHIVE_UNSUPPORTED", `tar: field too long for ${f.name}`, 422);
     }
     block.set(bytes, offset);
-    block[offset + bytes.length] = 0; // NUL-terminate; trailing bytes stay spaces
+    // The terminator lives INSIDE the field: writing one byte past the end
+    // would eat the first byte of the next field (which caught us out once —
+    // the typeflag quietly became NUL, i.e. "regular file", for every header).
+    if (bytes.length < room) block[offset + bytes.length] = 0;
   };
   field(base, 0, 100);
   field(octalField(f.mode & 0o7777, 8), 100, 8);
@@ -216,19 +219,36 @@ export interface TarMember {
   typeflag: string;
 }
 
+/**
+ * Text field: bytes up to the first NUL/space (the POSIX rule). A name field is
+ * not allowed to contain a NUL anyway — the writer NUL-terminates it — so this
+ * must NOT be a "trim both ends" helper.
+ */
 function readField(buf: Uint8Array, offset: number, len: number): string {
   const slice = buf.subarray(offset, offset + len);
   let end = slice.length;
-  while (end > 0 && slice[end - 1] !== 0x20 && slice[end - 1] !== 0) end--;
-  let start = 0;
-  while (start < end && slice[start] === 0) start++;
-  return new TextDecoder("utf-8", { fatal: false }).decode(slice.subarray(start, end)).trim();
+  for (let i = 0; i < slice.length; i++) {
+    if (slice[i] === 0 || slice[i] === 0x20) {
+      end = i;
+      break;
+    }
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(slice.subarray(0, end));
 }
 
+/** Zero-filled numeric fields lose their leading zeros if leading NULs are
+ *  trimmed, which is a value change in octal — read the digits as they are. */
 function readOctal(buf: Uint8Array, offset: number, len: number): number | null {
-  const raw = readField(buf, offset, len);
+  const slice = buf.subarray(offset, offset + len);
+  let raw = "";
+  for (let i = 0; i < slice.length; i++) {
+    const b = slice[i]!;
+    if (b === 0 || b === 0x20) break;
+    if (b < 0x30 || b > 0x39) return null; // high-bit (base-256) or letters: refuse
+    raw += String.fromCharCode(b);
+  }
   if (raw === "") return 0;
-  if (!/^[0-7]+$/.test(raw)) return null; // base-256 (high bit set) or garbage
+  if (!/^[0-7]+$/.test(raw)) return null; // 8/9 digits are not octal
   const v = Number.parseInt(raw, 8);
   return Number.isSafeInteger(v) ? v : null;
 }
@@ -246,13 +266,32 @@ export function verifyTarHeader(buf: Uint8Array): boolean {
   return Number.parseInt(text, 8) === unsigned;
 }
 
+/** Raw (not trimmed) bytes of a header window, for signature comparisons. */
+function rawBytes(buf: Uint8Array, offset: number, len: number): string {
+  let out = "";
+  for (const b of buf.subarray(offset, offset + len)) out += String.fromCharCode(b);
+  return out;
+}
+
+export type TarMagic = "ustar00" | "ustar-old" | "none";
+
+/**
+ * Header signature check on RAW bytes. readField() trims spaces but keeps inner
+ * NULs, so string-comparing a trimmed field against "ustar" silently fails
+ * (it returns "ustar\0"); comparing the six bytes is the only honest check —
+ * and it is what distinguishes POSIX ustar from old GNU "ustar ", which we do
+ * not support and must refuse rather than half-parse.
+ */
+export function tarMagic(buf: Uint8Array): TarMagic {
+  if (buf.length < TAR_BLOCK) return "none";
+  const six = rawBytes(buf, 257, 6);
+  if (six === "ustar\0" && rawBytes(buf, 263, 2) === "00") return "ustar00";
+  if (six === "ustar ") return "ustar-old";
+  return "none";
+}
+
 export function isTarHeaderBlock(buf: Uint8Array): boolean {
-  if (buf.length < TAR_BLOCK) return false;
-  if (!verifyTarHeader(buf)) return false;
-  // "ustar\0" + "00", or old GNU "ustar " (pre-POSIX); anything else is not a
-  // header we will interpret.
-  const magic = readField(buf, 257, 6);
-  return magic === "ustar";
+  return verifyTarHeader(buf) && tarMagic(buf) === "ustar00";
 }
 
 /**
@@ -277,10 +316,13 @@ export function parseTar(buf: Uint8Array, opts: { requireSentinel?: boolean } = 
     if (!isTarHeaderBlock(header)) {
       throw new AppError("ARCHIVE_FORMAT", "tar: bad header block (checksum or magic)", 422);
     }
-    if (readField(header, 257, 6) !== "ustar") {
+    const magic = tarMagic(header);
+    if (magic !== "ustar00") {
       throw new AppError(
         "ARCHIVE_UNSUPPORTED",
-        "tar: not a POSIX ustar archive — foreign tar dialects are not accepted",
+        magic === "ustar-old"
+          ? "tar: old GNU (pre-POSIX) headers are not supported — re-create the archive with RackMap"
+          : "tar: not a POSIX ustar archive — foreign tar dialects are not accepted",
         422,
       );
     }
@@ -298,7 +340,7 @@ export function parseTar(buf: Uint8Array, opts: { requireSentinel?: boolean } = 
     const prefix = readField(header, 345, 155);
     const base = readField(header, 0, 100);
     const linkName = readField(header, 157, 100);
-    const name = prefix === "" ? base : joinRel([prefix, base]);
+    const name = prefix === "" ? base : joinRel(prefix, base);
 
     const typeByName: Record<string, TarEntryType> = {
       "0": "file",
