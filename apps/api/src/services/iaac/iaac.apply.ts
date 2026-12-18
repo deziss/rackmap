@@ -334,7 +334,12 @@ async function applyTag(op: PlanOp, ctx: AuditCtx, runId?: number): Promise<Outc
 async function applyLocation(op: PlanOp, ctx: AuditCtx, runId?: number): Promise<Outcome> {
   const name = nameOf("location", op.key);
   if (op.plan === "create") {
-    const row = await prisma.location.upsert({ where: { name }, create: { name }, update: {}, select: { id: true } });
+    // T4-MSP made Location names unique PER TENANT, so `where: { name }` is no
+    // longer a unique key. IaC is tenant-unaware by design (files apply to the
+    // default tenant; rows land via the tenantId default). findFirst + create
+    // keeps the pre-tenancy behaviour: reuse the existing row by name.
+    const existing = await prisma.location.findFirst({ where: { name }, select: { id: true } });
+    const row = existing ?? (await prisma.location.create({ data: { name }, select: { id: true } }));
     if (runId) await markManaged("location", row.id, op.key, ctx.actorEmail ?? null, runId);
     return { status: "applied", reason: null };
   }
@@ -391,7 +396,10 @@ async function applyRack(op: PlanOp, doc: RackmapDocument, ctx: AuditCtx, runId?
 // created the row; the plan-time WorldState is deliberately not reused).
 
 async function idByName(table: "location" | "allocatedTo" | "serverType" | "networkType" | "cloudProvider" | "gpuType", name: string): Promise<number | null> {
-  const row = await (prisma[table] as unknown as { findUnique(a: { where: { name: string }; select: { id: true } }): Promise<{ id: number } | null> }).findUnique({
+  // findFirst, not findUnique: T4-MSP made Location names unique per TENANT, so
+  // `name` stopped being a unique key there. Lookups by name elsewhere stay
+  // globally unique; findFirst behaves identically for those.
+  const row = await (prisma[table] as unknown as { findFirst(a: { where: { name: string }; select: { id: true } }): Promise<{ id: number } | null> }).findFirst({
     where: { name },
     select: { id: true },
   });
