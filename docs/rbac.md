@@ -33,6 +33,10 @@ by the API; the UI hides what you cannot do.
 | Out-of-band (`bmc.read`): chassis status, sensors, SEL | ✓ | ✓ | ✓ |
 | Out-of-band (`bmc.control`): power on, and off/cycle/reset **with another admin's approval** | ✓ | ✓ | — |
 | Out-of-band (`bmc.manage`): attach/detach BMC, credential book | ✓ | — | — |
+| Object storage (`objectStore.read`): where dumps go, copy counts, bucket listing, retention DRY run | ✓ | ✓ | — |
+| Object storage (`objectStore.test`): connection test, ship now (outbound calls) | ✓ | ✓ | — |
+| Object storage (`objectStore.manage`): point RackMap at a different bucket/endpoint | ✓ | — | — |
+| Object storage (`objectStore.prune`): delete objects from the bucket | ✓ | — | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |
 | Drift: accept a new baseline | ✓ | — | — |
 | Compliance (`compliance.read` / `compliance.scan`): policies, verdicts, score, evidence CSV, scan now | ✓ | ✓ | — |

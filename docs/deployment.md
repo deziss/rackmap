@@ -133,6 +133,164 @@ Bare metal: `pg_restore -h 127.0.0.1 -U rackmap -d rackmap --clean --if-exists -
 A backup is only as good as the secrets that decrypt it: keep `APP_ENCRYPTION_KEY` and `VAULT_PASSPHRASE` somewhere
 other than the backup volume.
 
+### Restoring from an off-volume copy (T3-B)
+
+If `BACKUP_DIR` lives on the same disk as PostgreSQL, the dumps die with the
+database. With an S3-compatible destination configured (**Settings → Object
+Storage**, see
+[CONFIGURATION.md → Object storage](CONFIGURATION.md#object-storage--off-volume-backup-copies-t3-b)),
+each dump is copied to the bucket after the nightly run and marked `verified` only
+once a `HEAD` at the store has confirmed its size.
+
+**Get the bucket credentials out-of-band, before you need them.** If the API is
+up, "Settings → Object Storage → In the bucket → save" downloads a dump through
+the app. That is audited and rate-limited, and it is the wrong tool when the box
+is gone: authenticating requires the very database you are restoring. So keep an
+access key for the bucket (or the operator's own credentials) somewhere that
+survives the host, and use one of the two paths below.
+
+First, confirm the object is actually there and how big it is:
+
+```bash
+aws --endpoint-url https://s3.eu-central-1.amazonaws.com \
+    s3 ls s3://rackmap-backups/backups/
+# MinIO:   mc ls local/rackmap-backups/backups/
+# names look like rackmap-2026-12-18T02-00-07-412Z.dump
+```
+
+Pick a file whose size matches what RackMap last reported as **verified** — the
+Settings panel, `GET /api/v1/object-store/copies`, or the audit row
+`object_store.shipping_pass`. An object of a different size is not the copy RackMap
+vouched for.
+
+### Download it
+
+With your provider's client:
+
+```bash
+aws --endpoint-url "$RM_S3_ENDPOINT" s3 cp \
+    "s3://rackmap-backups/backups/rackmap-2026-12-18T02-00-07-412Z.dump" ./restore.dump
+```
+
+Without one, use `apps/api/scripts/fetch-object.ts`, which ships with RackMap. It
+signs with the same Signature Version 4 code the app uses and needs nothing beyond
+Node and this checkout: **no SDK, no database, no running API** — which matters,
+because on restore day the API is exactly the thing that is not available. It still
+honours the endpoint policy (a private endpoint needs
+`OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE=true`, plain HTTP needs
+`OBJECTSTORE_OUTBOUND_ALLOW_HTTP=true`):
+
+```ts
+// apps/api/scripts/fetch-object.ts
+// Fetch ONE object from an S3-compatible endpoint and write it to disk. Uses
+// RackMap's own SigV4 signer and the same outbound guard as the app, so no SDK
+// and no database are involved. The app's endpoint policy still applies: a
+// private endpoint needs OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE=true, plain http
+// needs OBJECTSTORE_OUTBOUND_ALLOW_HTTP=true.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { signRequest } from "../src/lib/aws-sigv4.js";
+import { objectRequest } from "../src/lib/outbound-http.js";
+import { uriEncodeKeyPath } from "../src/lib/object-store.js";
+
+const [endpoint, region, bucket, key, out] = process.argv.slice(2);
+if (!endpoint || !region || !bucket || !key || !out) {
+  console.error("usage: tsx scripts/fetch-object.ts <endpoint> <region> <bucket> <key> <out-file>");
+  process.exit(2);
+}
+const accessKeyId = process.env.RM_S3_ACCESS_KEY_ID;
+const secretAccessKey = process.env.RM_S3_SECRET_ACCESS_KEY;
+if (!accessKeyId || !secretAccessKey) {
+  console.error("RM_S3_ACCESS_KEY_ID and RM_S3_SECRET_ACCESS_KEY must be set");
+  process.exit(2);
+}
+
+// Path-style (`endpoint/bucket/key`), like the app's default. For a virtual-host
+// endpoint, use `${bucket}.${host}` as the authority and drop the path's bucket.
+const base = new URL(endpoint.endsWith("/") ? endpoint : `${endpoint}/`);
+const canonicalPath = `/${bucket}/${uriEncodeKeyPath(key)}`;
+const authority = `${base.hostname}${base.port ? `:${base.port}` : ""}`;
+// Build the href from the STRICTLY encoded path and only then parse it: assigning
+// an already-encoded string to `url.pathname` makes WHATWG re-encode the `%`, and
+// the signature would then cover `%2520` where the wire says `%20`.
+const url = new URL(`${base.protocol}//${authority}${canonicalPath}`);
+
+const signed = signRequest({
+  method: "GET",
+  url,
+  region,
+  service: "s3",
+  accessKeyId,
+  secretAccessKey,
+  canonicalPath,
+  canonicalQuery: "",
+});
+
+const res = await objectRequest(url.href, "GET", null, {
+  headers: signed.headers,
+  // Read the body as exact bytes, and FAIL rather than truncate if it is bigger
+  // than the cap — a short dump restores into a short database.
+  binary: true,
+  maxResponseBytes: 2 * 1024 * 1024 * 1024,
+});
+
+if (res.maxBytesExceeded) {
+  console.error("object is larger than maxResponseBytes; nothing was written");
+  process.exit(1);
+}
+if (res.status !== 200) {
+  console.error(`GET failed: HTTP ${res.status} ${res.body.slice(0, 500)}`);
+  process.exit(1);
+}
+mkdirSync(dirname(out), { recursive: true });
+writeFileSync(out, res.bodyBuffer!);
+console.log(`wrote ${out} (${res.bodyBuffer!.length} bytes)`);
+```
+
+```bash
+cd apps/api
+RM_S3_ACCESS_KEY_ID=… RM_S3_SECRET_ACCESS_KEY=… \
+  pnpm exec tsx scripts/fetch-object.ts \
+  https://s3.eu-central-1.amazonaws.com eu-central-1 rackmap-backups \
+  backups/rackmap-2026-12-18T02-00-07-412Z.dump ./restore.dump
+
+# MinIO on the LAN, path-style, plain http on that LAN:
+#   OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE=true OBJECTSTORE_OUTBOUND_ALLOW_HTTP=true \
+#   … scripts/fetch-object.ts http://minio.lan:9000 us-east-1 rackmap-backups \
+#     backups/rackmap-2026-12-18T02-00-07-412Z.dump ./restore.dump
+```
+
+It refuses to write anything if the object is bigger than its own 2 GB cap or if
+the response is any non-200, so it cannot produce a short `restore.dump`; a dump
+over that cap should come from your provider's client instead. Pass the key exactly
+as the bucket listing shows it, prefix included.
+
+### Restore it
+
+The dump is `pg_dump --format=custom`, so a dump from the bucket restores exactly
+like a local one. Stop the API first so nothing writes during the restore:
+
+```bash
+docker compose cp api:/backups/rackmap-<timestamp>.dump ./restore.dump   # or fetch it from the bucket
+docker compose stop api
+docker compose exec -T postgres pg_restore -U rackmap -d rackmap --clean --if-exists --no-owner < restore.dump
+docker compose start api
+```
+
+Bare metal: `pg_restore -h 127.0.0.1 -U rackmap -d rackmap --clean --if-exists --no-owner restore.dump`.
+Into an empty database, drop `--clean --if-exists`.
+
+Two things to check afterwards:
+
+- **The vault.** If `VAULT_PASSPHRASE` (or `APP_ENCRYPTION_KEY`) differs from the
+  one in use when the dump was taken, sealed credentials come back undecryptable.
+  Restoring a dump is not restoring the secrets that unwrap it — that is why both
+  belong outside the backup volume, and outside the bucket too: a dump is encrypted
+  at rest only if you enabled SSE on the bucket.
+- **Off-volume copies of the restored dumps.** After a restore, `BACKUP_DIR` may
+  hold dumps newer than the one you restored. "Ship now" re-copies anything without
+  a verified copy; it never deletes, so a restore cannot disturb the bucket.
+
 ## Multiple replicas
 
 Background jobs (probes, alerts, backups, scans, sweeps) take a lease row in the database before running, so each job

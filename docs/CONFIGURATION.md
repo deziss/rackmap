@@ -1094,6 +1094,124 @@ BACKUP_CRON=0 2 * * *
 BACKUP_KEEP=14
 ```
 
+### Object storage — off-volume backup copies (T3-B)
+
+Copies each `rackmap-*.dump` to an **S3-compatible bucket** after the nightly
+dump, so a dead disk does not take the database and its backups together. Any
+S3-compatible endpoint works — AWS S3, MinIO, Backblaze B2, Cloudflare R2,
+Wasabi, Ceph RGW — because RackMap speaks the wire protocol directly (its own
+AWS Signature Version 4 signer, verified against the published test vectors)
+rather than depending on an SDK. There is no `OBJECTSTORE_ENDPOINT` variable:
+the destination itself (endpoint, bucket, prefix, keys, retention) is saved in
+**Settings → Object Storage** and the secret is sealed like a BMC credential.
+What lives in the environment is the **outbound policy** for this one rule and
+the numeric bounds.
+
+An object counts as a copy only once a fresh `HEAD` has confirmed its size (and
+its ETag when the store returned one). That is the `verified` state the Settings
+panel and `GET /api/v1/object-store/summary` report. `/health/ready` still
+reports only the local dump status (`backup.status`) — off-volume copies are not
+part of readiness, so a bucket outage cannot take the UI down. An accepted `PUT`
+that was never confirmed is reported as unverified, not as a backup.
+
+```ini
+# Reaching a PRIVATE address (RFC1918, loopback, fc00::/7). Default false, which
+# means a LAN MinIO is refused with OBJECTSTORE_BLOCKED naming this variable.
+# Link-local and the cloud metadata addresses (169.254.169.254, fd00::ec40:…)
+# stay refused whatever this says.
+OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE=false
+
+# Allow a plain http:// endpoint. Default false. Read the plaintext warning below
+# before turning it on.
+OBJECTSTORE_OUTBOUND_ALLOW_HTTP=false
+
+# Hostname/CIDR allowlist, like BMC_OUTBOUND_ALLOWLIST. Empty = "no extra allow",
+# NOT "allow everything" — with both switches above false, only public https
+# endpoints are reachable.
+OBJECTSTORE_OUTBOUND_ALLOWLIST=
+
+# One request/response round trip. A 4 GB multipart part wants this raised.
+OBJECTSTORE_TIMEOUT_MS=30000
+
+# Ceiling for one buffered upload. BOUNDS MEMORY, NOT THE BUCKET: a dump larger
+# than this is NOT shipped, and the failure is recorded with the reason rather
+# than the API being OOM-killed. Raise it with the process's memory available.
+OBJECTSTORE_MAX_UPLOAD_MB=512
+# Ceiling for one buffered download (the in-app "save" of a remote dump).
+OBJECTSTORE_MAX_DOWNLOAD_MB=512
+
+# Above this size a dump ships as a multipart upload instead of one PUT
+# (multipart moves the bytes in OBJECTSTORE_PART_MB pieces).
+OBJECTSTORE_MULTIPART_MIN_MB=64
+OBJECTSTORE_PART_MB=32
+
+# Default remote age after which retention considers an object deletable, when
+# the per-config retention days is 0. The UI's own per-run override is still
+# floored at 1 day. Nothing is deleted on a schedule — see below.
+OBJECTSTORE_RETENTION_DAYS=30
+```
+
+**This is the one outbound rule that can leave the building with everything.**
+A database dump holds every row RackMap has: hostnames, IP addresses, users, and
+all the credential material (vault-sealed, but the seal is not part of the dump's
+encryption). Three consequences are worth stating rather than discovering later:
+
+- **Transport.** With `https` and SSE enabled, the copy is encrypted in transit
+  and at rest by the endpoint. `https` is required unless you set
+  `OBJECTSTORE_OUTBOUND_ALLOW_HTTP=true`, and no SSE is sent unless you choose
+  `AES256` / `aws:kms` in the UI. RackMap does **not** encrypt the dump itself
+  before upload — there is no client-side encryption in this feature — so with
+  plain HTTP and no SSE the bytes cross the wire readable. Use TLS, and prefer
+  the provider's encryption.
+- **The key.** Give RackMap a key scoped to that one bucket and, ideally, to the
+  configured prefix, with `PutObject`/`GetObject`/`ListBucket` and — only if you
+  plan to use RackMap's retention — `DeleteObject`. RackMap never asks for more.
+  There is no presigned URL and no anonymous access anywhere in this feature.
+- **Who can change it.** Saving the destination is `objectStore.manage` (admin
+  only) precisely because repointing the destination is a one-click way to copy
+  every future dump into an attacker's bucket. It is audited with before/after
+  values, and the secret is never part of the audit or the DTO.
+
+**The address policy is this rule's own.** Turning on
+`OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE` does not widen what an alert webhook, a
+BMC probe or an inference probe may reach, and vice versa. All three opt-ins
+still leave link-local and metadata addresses refused (SSRF defense).
+
+**What gets shipped:** database dumps only. Recorded terminal sessions are the
+most sensitive bytes RackMap holds and the least valuable off-volume, so they
+are deliberately not uploaded; report artifacts are not shipped in this slice
+either, and their retention stays on `REPORT_RETENTION_DAYS`.
+
+**Nothing is deleted on a schedule.** Retention runs when a person runs it from
+Settings (or `POST /api/v1/object-store/retention`). A dry run needs
+`objectStore.read`; real deletes need `objectStore.prune`, which only admin has.
+Three guardrails, because a wrong prefix deletes somebody else's data:
+
+| Guard | Behaviour |
+| --- | --- |
+| Prefix guard | An empty prefix, `/`, `.`, `..`, anything with a `..` segment, a wildcard, or a prefix containing whitespace is **refused outright**, with zero list calls and zero deletes, and an `object_store.retention_refused` audit row. |
+| Age floor | A cutoff in the future or under 1 day is clamped to 1 day; the audit row records `effectiveFloorApplied: true`. |
+| Per-run cap | At most `maxDeletes` (default 50) deletions per run; the result says "Only 2 of 5" when the cap binds. Objects without a `Last-Modified` are never deleted. |
+
+If your provider has lifecycle rules, prefer them: they keep working when
+RackMap is down. Nothing deletes remotely on a schedule in this slice, so the
+choice really is "run it here or run it there", and a lifecycle rule needs no
+`DeleteObject` permission in RackMap's key — which is the smaller credential to
+have to rotate.
+
+Permissions and audit: `objectStore.read` (see the destination, the counters, the
+listing, run a dry run), `objectStore.test` (connection test and "Ship now" — an
+outbound action), `objectStore.manage` (save the destination, admin),
+`objectStore.prune` (delete remote objects, admin). Audit actions:
+`object_store.config_update`, `.connection_test`, `.shipping_pass`,
+`.retention_prune`, `.retention_refused`, `.backup_download` — the last written
+for failed downloads too, so "who probed for a dump" is answerable. Downloads are
+limited to genuine `rackmap-<timestamp>.dump` names and are rate-limited, so this
+route cannot become a general reader for whatever else a shared bucket holds.
+
+**Restore from the bucket:** see
+[deployment.md → Restoring from an off-volume copy](deployment.md).
+
 ### Cron heartbeat monitoring
 
 ```ini

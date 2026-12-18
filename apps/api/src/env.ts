@@ -246,7 +246,11 @@ export const EnvSchema = z.object({
   OBJECTSTORE_MULTIPART_MIN_MB: z.coerce.number().int().min(5).default(64),
   /** Part size for that multipart upload (S3's own minimum is 5 MB). */
   OBJECTSTORE_PART_MB: z.coerce.number().int().min(5).max(5_120).default(32),
-  /** Remote copies older than this are pruned by the hourly sweep (audited). */
+  /**
+   * Default cutoff for a retention run when the stored config's retentionDays is
+   * 0. Nothing deletes on a schedule: a run happens when a person starts one from
+   * Settings (audited, dry run unless `dryRun: false`).
+   */
   OBJECTSTORE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(30),
 
   // ── T2-2 out-of-band management (IPMI / Redfish / iLO) ──────────────────────

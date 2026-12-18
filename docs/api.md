@@ -149,6 +149,21 @@ GET    /api/v1/bmc-credentials             List; `hasPassword`, never the secret
 POST   /api/v1/bmc-credentials             Create (admin)   |  PATCH|DELETE /api/v1/bmc-credentials/:id
 # There is deliberately no reveal endpoint for a BMC password.
 
+# Object storage / off-volume backups (T3-B). Read objectStore:read; probe+ship objectStore:test;
+# changing the destination admin (objectStore:manage); deleting remote objects admin (objectStore:prune)
+GET    /api/v1/object-store/config         Endpoint, bucket, prefix, `hasSecret` — never the secret
+PUT    /api/v1/object-store/config         Save/repoint the destination (admin; audited before+after; secret write-only)
+POST   /api/v1/object-store/test           Reachability + signature acceptance + WRITABILITY + TLS flag (6/min/user)
+GET    /api/v1/object-store/summary        Verified / failed / unverified copy counts for the last 7 days
+GET    /api/v1/object-store/copies         Per-dump copy records: status, key, bytes, error, verifiedAt
+GET    /api/v1/object-store/backups        Live listing of the configured prefix only (30/min/user; audited)
+POST   /api/v1/object-store/ship           Copy local dumps that have no verified copy yet (3/min/user)
+POST   /api/v1/object-store/retention      Dry run by default (read). Deleting needs dryRun:false + prune; prefix guard applies
+GET    /api/v1/object-store/backups/:file  Download a dump (10/min/user, audited incl. failures, OBJECTSTORE_MAX_DOWNLOAD_MB;
+                                           genuine rackmap-<timestamp>.dump names only — not a general bucket reader)
+# There is deliberately no reveal endpoint for the secret access key, and no presigned URL:
+# a copy is fetched through this audited route or with an external client holding the key.
+
 # GPU / AI-inference fleet (gpu:read / gpu:manage / gpu:delete)
 GET    /api/v1/gpu/report                Inventory x history x price table, incl. right-sizing
 GET    /api/v1/gpu/idle                  Per-GPU sustained-idle verdicts and the rule behind them
