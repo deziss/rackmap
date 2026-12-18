@@ -475,7 +475,7 @@ async function* tarBlocks(
     }
     const pad = tarDataPadding(observed);
     if (pad.length > 0) {
-      counter.addArchive(pad.length);
+      count(pad.length); // same stage rule as every other tar byte (see `count`)
       yield pad;
     }
   }

@@ -913,6 +913,49 @@ export interface RotationResult {
  * directory from a deleted run would otherwise be indistinguishable from one the
  * operator made.
  */
+/**
+ * Depth-first empty of one OWN run directory, child keys re-guarded against the
+ * same job rule (they are inside a key that passed the guard, so they can only
+ * fail on the dot-segment/root rules — which is exactly the safety wanted).
+ * Symlinks abort the subtree: adapters refuse to delete them, and rotation must
+ * not half-delete around a link an operator should look at first.
+ */
+function assertInsideRunDir(key: string, dir: string): void {
+  if (key.split("/").includes(".") || key.split("/").includes("..")) {
+    throw new VfsConflictError(`Rotation key "${key}" contains a dot segment and is refused.`);
+  }
+  if (!(key === dir || key.startsWith(`${dir}/`))) {
+    throw new VfsConflictError(`Rotation key "${key}" escaped its own run directory "${dir}" — refused.`);
+  }
+  if (!key.startsWith(dir)) {
+    throw new VfsConflictError(`Rotation key "${key}" is not below "${dir}" — refused.`);
+  }
+}
+
+async function removeTreeBelow(vfs: Vfs, dir: string, signal?: AbortSignal): Promise<void> {
+  if (!vfs.remove) throw new VfsConflictError("backend cannot delete");
+  // The parent key already passed `assertJobPrunableKey`; everything below it is
+  // in scope by construction (copy mode writes arbitrary file names under the
+  // run dir, so a stem rule on leaves would be wrong). What still must hold at
+  // every level: no dot segments, and the listing may never hand us a key
+  // outside the run directory.
+  let token: string | null = null;
+  do {
+    const page = await vfs.list(dir, { token, limit: 1000, includeHidden: true, signal });
+    for (const e of page.entries) {
+      if (e.symlink) throw new VfsConflictError(`Symbolic links must be emptied manually: ${e.path}`);
+      assertInsideRunDir(e.path, dir);
+      if (e.type === "dir") {
+        await removeTreeBelow(vfs, e.path, signal);
+        await vfs.remove(e.path, { signal });
+      } else {
+        await vfs.remove(e.path, { signal });
+      }
+    }
+    token = page.nextToken;
+  } while (token);
+}
+
 export async function rotateJobOutputs(opts: {
   vfs: Vfs;
   destPath: string;
@@ -962,6 +1005,13 @@ export async function rotateJobOutputs(opts: {
       // holding — a caller that computed `doomed` under different values still
       // cannot get past it.
       assertJobPrunableKey({ key: item.key, destPath, stem });
+      if (item.isDir) {
+        // The VFS contract is "remove deletes one object; recursive:true means
+        // 'an empty directory is allowed', not 'rm -rf'" (see ops.ts, which has
+        // the same rule for the UI delete). So descend ourselves, files first
+        // then dirs bottom-up; every nested key still passes the guard.
+        await removeTreeBelow(vfs, item.key, opts.signal);
+      }
       await vfs.remove(item.key, { recursive: item.isDir, signal: opts.signal });
       deleted.push(item.key);
     } catch (err) {
