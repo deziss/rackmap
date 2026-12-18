@@ -17,9 +17,13 @@ export type MutateDialogKind =
   | "rename"
   | "delete"
   | "copy"
+  | "cut"
   | "move"
   /** Paste runs copy or move per clipboard entry — same result surface. */
-  | "paste";
+  | "paste"
+  | "compress"
+  | "extract"
+  | "upload";
 
 export interface SelectionSummary {
   count: number;
