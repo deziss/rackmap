@@ -647,10 +647,16 @@ async function sendRequest(rawUrl: string, method: "GET" | "POST", body: string 
   const isHttps = url.protocol === "https:";
   const transport = isHttps ? https : http;
 
-  // TLS verification. Verified unless the policy explicitly turns it off, and
-  // only ever for the `bmc` rule: no other purpose can opt out even with an
-  // injected policy, so relaxing BMC TLS cannot leak into alert delivery.
-  const insecureAllowed = opts.rule === "bmc" && policy.tlsVerify === false;
+  // TLS verification. Verified unless the policy explicitly turns it off.
+  //
+  // `bmc` may turn it off from the env (BMC_TLS_INSECURE_DEFAULT), because BMCs
+  // ship throwaway certificates and an operator opts in per credential. `cloud`
+  // may ALSO be unverified, but no env var can cause it: getCloudPolicy() never
+  // sets tlsVerify, so an unverified cloud call requires a policy object handed
+  // to this function by the caller — which today means only the tests, standing
+  // in for a private unified-control-plane endpoint behind an internal CA.
+  // Nothing else can relax it, and no other rule may relax it at all.
+  const insecureAllowed = (opts.rule === "bmc" || opts.rule === "cloud") && policy.tlsVerify === false;
   if (insecureAllowed) {
     // Loud, and once per process: this is a real downgrade, not a tuning knob.
     warnInsecureTlsOnce();

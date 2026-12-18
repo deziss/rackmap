@@ -66,8 +66,24 @@ export const CloudSyncConfigCreateInput = z.object({
 });
 export type CloudSyncConfigCreateInput = z.infer<typeof CloudSyncConfigCreateInput>;
 
-/** PUT body. `credential` omitted = unchanged; null = cleared. */
-export const CloudSyncConfigUpdateInput = CloudSyncConfigCreateInput.partial();
+/**
+ * PUT body. `credential` omitted = unchanged; null = cleared.
+ *
+ * Written out instead of `CreateInput.partial()` because one field needs a
+ * different nullability on update than on create: sending `{credential: null}`
+ * to remove a stored token is meaningful, whereas a null credential on create is
+ * just "no credential yet". A partial of the create schema would reject the
+ * clear-the-token request with an opaque zod error.
+ */
+export const CloudSyncConfigUpdateInput = z.object({
+  name: CloudSyncConfigCreateInput.shape.name.optional(),
+  provider: CloudSyncConfigCreateInput.shape.provider.optional(),
+  cloudProviderName: CloudSyncConfigCreateInput.shape.cloudProviderName.nullable().optional(),
+  regions: CloudSyncConfigCreateInput.shape.regions.optional(),
+  enabled: CloudSyncConfigCreateInput.shape.enabled.optional(),
+  credential: credentialShape.nullable().optional(),
+  endpointOverride: CloudSyncConfigCreateInput.shape.endpointOverride,
+});
 export type CloudSyncConfigUpdateInput = z.infer<typeof CloudSyncConfigUpdateInput>;
 
 export const CloudSyncConfigDto = z.object({
