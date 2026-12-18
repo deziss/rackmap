@@ -98,6 +98,99 @@ function LookupSelect({ label, type, value, onChange, filterPredicate }: { label
   );
 }
 
+interface RackOption { id: number; name: string; code: string | null; heightU: number; locationId: number }
+
+/**
+ * Rack placement (T2-12). The picker lists only racks in the server's chosen
+ * location — the API refuses a cross-location mount, so offering one is just
+ * a guaranteed error toast. A server with no rack is the ordinary case; the
+ * rest of the fields stay hidden until one is picked.
+ */
+function RackPlacementFields({
+  locationId, rackId, unitStart, size, face,
+  onRackChange, onUnitChange, onSizeChange, onFaceChange,
+}: {
+  locationId: number | null;
+  rackId: number | null;
+  unitStart: number | undefined;
+  size: number;
+  face: string;
+  onRackChange: (v: number | null) => void;
+  onUnitChange: (v: number | undefined) => void;
+  onSizeChange: (v: number) => void;
+  onFaceChange: (v: "front" | "back" | "both") => void;
+}) {
+  const { data } = useQuery<{ items: RackOption[] }>({
+    queryKey: ["racks", "options", locationId ?? "all"],
+    queryFn: () => apiFetch(`/api/v1/racks?limit=200${locationId ? `&locationId=${locationId}` : ""}`),
+  });
+  const racks = (data?.items ?? []).filter((r) => !locationId || r.locationId === locationId);
+  const selected = racks.find((r) => r.id === rackId) ?? null;
+
+  return (
+    <div className="space-y-3 rounded-md border p-3">
+      <div className="space-y-1">
+        <Label>Rack</Label>
+        <select
+          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+          value={rackId ?? ""}
+          onChange={(e) => onRackChange(e.target.value ? Number(e.target.value) : null)}
+        >
+          <option value="">— Not mounted —</option>
+          {racks.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}{r.code ? ` (${r.code})` : ""} · {r.heightU}U
+            </option>
+          ))}
+        </select>
+        {!rackId && locationId && racks.length === 0 && (
+          <p className="text-xs text-muted-foreground">No racks in this location yet.</p>
+        )}
+      </div>
+      {rackId && (
+        <div className="grid grid-cols-3 gap-3">
+          <div className="space-y-1">
+            <Label>Start U {selected ? `(1–${selected.heightU})` : ""}</Label>
+            <Input
+              type="number"
+              min={1}
+              max={selected?.heightU ?? 60}
+              value={unitStart ?? ""}
+              onChange={(e) => onUnitChange(e.target.value === "" ? undefined : Number(e.target.value))}
+              placeholder="bottom U"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label>Size (U)</Label>
+            <Input
+              type="number"
+              min={1}
+              max={selected?.heightU ?? 60}
+              value={size}
+              onChange={(e) => onSizeChange(Number(e.target.value) || 1)}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label>Face</Label>
+            <select
+              className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+              value={face}
+              onChange={(e) => onFaceChange(e.target.value as "front" | "back" | "both")}
+            >
+              <option value="front">Front</option>
+              <option value="back">Back</option>
+              <option value="both">Both</option>
+            </select>
+          </div>
+        </div>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Leaving the rack mounted with no start U is fine — the elevation shows it as "in rack, position not marked".
+      </p>
+    </div>
+  );
+}
+
 export function ServerFormDialog({ server, onSaved, triggerClassName }: ServerFormDialogProps) {
   const [open, setOpen] = useState(false);
   const isEdit = !!server;
@@ -123,6 +216,10 @@ export function ServerFormDialog({ server, onSaved, triggerClassName }: ServerFo
       locationId: server?.location?.id ?? undefined,
       serverTypeId: server?.serverType?.id ?? undefined,
       networkTypeId: server?.networkType?.id ?? undefined,
+      rackId: server?.rack?.id ?? null,
+      rackUnitStart: server?.rackUnitStart ?? undefined,
+      rackSize: server?.rackSize ?? 1,
+      rackFace: server?.rackFace ?? "front",
       osType: server?.osType ?? "",
       isPrivateIp: server?.isPrivateIp ?? false,
       purpose: server?.purpose ?? "",
@@ -136,6 +233,10 @@ export function ServerFormDialog({ server, onSaved, triggerClassName }: ServerFo
   const locationId = watch("locationId");
   const networkTypeId = watch("networkTypeId");
   const environment = watch("environment");
+  const rackId = watch("rackId");
+  const rackUnitStart = watch("rackUnitStart");
+  const rackSize = watch("rackSize") ?? 1;
+  const rackFace = watch("rackFace") ?? "front";
 
   async function onSubmit(data: Record<string, unknown>) {
     try {
@@ -282,6 +383,23 @@ export function ServerFormDialog({ server, onSaved, triggerClassName }: ServerFo
           <LookupSelect label="Allocated To" type="allocated-to" value={allocatedToId ?? undefined} onChange={(v) => setValue("allocatedToId", v)} />
           <LookupSelect label="Location" type="locations" value={locationId ?? undefined} onChange={(v) => setValue("locationId", v)} />
           <LookupSelect label="Network Type" type="network-types" value={networkTypeId ?? undefined} onChange={(v) => setValue("networkTypeId", v)} />
+
+          <RackPlacementFields
+            locationId={locationId ?? null}
+            rackId={rackId ?? null}
+            unitStart={rackUnitStart}
+            size={rackSize}
+            face={rackFace}
+            onRackChange={(v) => {
+              setValue("rackId", v);
+              // The API clears a stale unit when the rack changes; mirror that
+              // here so the form never shows a U that is about to be dropped.
+              if (v !== (server?.rack?.id ?? null)) setValue("rackUnitStart", undefined);
+            }}
+            onUnitChange={(v) => setValue("rackUnitStart", v)}
+            onSizeChange={(v) => setValue("rackSize", v)}
+            onFaceChange={(v) => setValue("rackFace", v)}
+          />
 
           <div className="space-y-1">
             <Label>Remark</Label>
