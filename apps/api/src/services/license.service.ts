@@ -30,6 +30,8 @@ const FREE_FEATURES: Record<LicenseFeature, boolean> = {
   patch_management: false,
   drift_detection: false,
   access_expiry: false,
+  // T4-MSP: per-client tenancy is Enterprise-only. Free and Pro never see it.
+  msp: false,
 };
 
 const PRO_FEATURES: Record<LicenseFeature, boolean> = {
@@ -45,6 +47,7 @@ const PRO_FEATURES: Record<LicenseFeature, boolean> = {
   patch_management: true,
   drift_detection: true,
   access_expiry: true,
+  msp: false,
 };
 
 const ENTERPRISE_FEATURES: Record<LicenseFeature, boolean> = {
@@ -60,6 +63,9 @@ const ENTERPRISE_FEATURES: Record<LicenseFeature, boolean> = {
   patch_management: true,
   drift_detection: true,
   access_expiry: true,
+  // The MSP gate. `featuresJson` on a license record can also switch it on
+  // (custom ent), same mechanism every other flag has.
+  msp: true,
 };
 
 /** Get the current license status and active entitlements */
@@ -382,6 +388,7 @@ export async function assertFeatureEnabled(feature: LicenseFeature): Promise<voi
       patch_management: "Fleet Patch Management",
       drift_detection: "Configuration Drift Detection",
       access_expiry: "Time-boxed Access Grants",
+      msp: "Multi-Tenant MSP Mode (per-client contexts + white-labelling)",
     };
     const humanName = featureNames[feature] || feature;
     throw new AppError(

@@ -333,6 +333,18 @@ export const AUDIT_ACTIONS = [
   "cloud_sync.test",
   /** A completed sync run; the per-instance detail is queryable, this is the anchor. */
   "cloud_sync.run",
+  // ── T4-MSP multi-tenancy ──────────────────────────────────────────────────
+  // Tenant lifecycle + membership. Branding edits are audited because a logo
+  // or email-footer change is a white-label change (what customers see).
+  "tenant.create",
+  "tenant.update",
+  "tenant.deactivate",
+  "tenant.reactivate",
+  "tenant.brand_update",
+  "tenant.member_grant",
+  "tenant.member_revoke",
+  /** A request was refused because the caller holds no right on that tenant. */
+  "tenant.forbidden",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

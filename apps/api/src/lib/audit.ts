@@ -34,6 +34,8 @@ export interface AuditCtx {
   actorId?: string | null;
   actorEmail?: string | null;
   ip?: string | null;
+  /** T4-MSP: tenant the request resolved to, when MSP mode is on and it did. */
+  tenantId?: number | null;
 }
 
 export interface WriteAuditArgs {
@@ -68,6 +70,9 @@ export function writeAudit(args: WriteAuditArgs): Prisma.PrismaPromise<unknown> 
       afterJson: afterR ? JSON.stringify(afterR) : null,
       diffJson: diffR ? JSON.stringify(diffR) : null,
       ip: ctx.ip ?? null,
+      // T4-MSP: null whenever tenancy is off or unresolved — an unstampable
+      // row is an audited row all the same.
+      tenantId: ctx.tenantId ?? null,
     },
   });
 }
@@ -79,9 +84,13 @@ export async function writeAuditDirect(args: WriteAuditArgs) {
 
 export function getAuditCtx(c: { req: { header: (k: string) => string | undefined }; get: (k: string) => unknown }): AuditCtx {
   const user = c.get("user") as { id?: string; email?: string } | undefined;
+  // T4-MSP: pick up the resolved tenant lazily — routes that scoped their
+  // query have it; others write an unscoped row, which is the honest record.
+  const tenantId = c.get("resolvedTenantId");
   return {
     actorId: user?.id ?? null,
     actorEmail: user?.email ?? null,
     ip: getClientIp(c as unknown as Parameters<typeof getClientIp>[0]),
+    tenantId: typeof tenantId === "number" ? tenantId : null,
   };
 }

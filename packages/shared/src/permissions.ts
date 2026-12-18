@@ -272,6 +272,20 @@ export const statement = {
    *    that it CREATES servers, so it is still not a viewer/editor action.
    */
   cloudSync: ["read", "manage", "run"],
+  /**
+   * T4-MSP tenants (per-client contexts). Admin-only, both verbs:
+   *  - `read` lists tenants and per-tenant usage. Tenant names are commercial
+   *    information about the MSP's customers — a viewer has no business seeing
+   *    who the MSP bills.
+   *  - `manage` creates/renames/brands/deactivates tenants and assigns user
+   *    membership. It is the power to move inventory between clients' contexts,
+   *    so it sits next to `user.set-role`, not next to inventory rights.
+   * Nothing here grants access to a TENANT's data — that is membership
+   * (UserTenantRole), resolved by the tenantScope() seam, never by this
+   * statement holding it. An admin without membership sees the default tenant
+   * only when MSP mode is on.
+   */
+  tenant: ["read", "manage"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -431,6 +445,8 @@ export const admin = ac.newRole({
   // blocks in `statement`. Not granted to editor or viewer at all.
   discovery: ["read", "scan", "promote", "ignore"],
   cloudSync: ["read", "manage", "run"],
+  // T4-MSP: admin-only — see the `tenant` block in `statement`.
+  tenant: ["read", "manage"],
 });
 
 export const roles = { admin, editor, viewer };

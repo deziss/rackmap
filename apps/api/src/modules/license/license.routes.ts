@@ -9,6 +9,7 @@ import {
   deactivateLicense,
 } from "../../services/license.service.js";
 import { ActivateLicenseRequestSchema } from "@inv/shared";
+import { invalidateMspFlagCache } from "../../lib/tenant.js";
 
 export const licenseRoutes = new Hono();
 
@@ -31,6 +32,9 @@ licenseRoutes.post(
     }
     const body = c.req.valid("json");
     const status = await activateLicense(body);
+    // T4-MSP: the `msp` tenant flag is resolved from the licence; a fresh key
+    // can switch it on/off immediately rather than after the 60s cache TTL.
+    invalidateMspFlagCache();
 
     await writeAuditDirect({
       ctx: getAuditCtx(c),
@@ -56,6 +60,7 @@ licenseRoutes.post("/deactivate", async (c) => {
     throw forbidden("Admin access required to deactivate a license");
   }
   const status = await deactivateLicense();
+  invalidateMspFlagCache(); // T4-MSP: tenancy ends with the licence, immediately.
 
   await writeAuditDirect({
     ctx: getAuditCtx(c),
