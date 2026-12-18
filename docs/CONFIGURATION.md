@@ -1007,6 +1007,15 @@ CONTAINER_SCAN_CONCURRENCY=5
 # Nightly configuration snapshot for drift detection; snapshots kept per server.
 DRIFT_SCAN_CRON=30 3 * * *
 DRIFT_SNAPSHOT_KEEP=30
+# Compliance policy fleet sweep (T2-4). OPT-IN and OFF by default, unlike the
+# nightly drift scan: a compliance sweep is a fresh read-only SSH exec against
+# every host, and its output (a score nobody is obliged to read) pays for that
+# cost only when someone looks at it. Manual "Scan now" — per host or fleet —
+# always works whatever this is set to. Each run takes the `compliance:scan`
+# job lock, so multiple replicas never sweep the fleet twice for one tick.
+COMPLIANCE_SCAN_ENABLED=false
+# 5-field cron expression for that sweep.
+COMPLIANCE_SCAN_CRON=0 4 * * *
 # How often expired temporary accounts / SSH keys are revoked on their hosts.
 ACCESS_EXPIRY_SWEEP_INTERVAL_MS=60000
 # Scrape port advertised by GET /api/v1/prometheus/sd (node_exporter default).
