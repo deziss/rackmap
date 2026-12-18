@@ -102,6 +102,11 @@ export function buildPermissionMap(role: string): Record<string, boolean> {
     ["commandFilter.read", "commandFilter", "read"],
     ["commandFilter.manage", "commandFilter", "manage"],
     ["commandFilter.bypass", "commandFilter", "bypass"],
+    ["report.read", "report", "read"],
+    ["report.create", "report", "create"],
+    ["report.update", "report", "update"],
+    ["report.delete", "report", "delete"],
+    ["report.run", "report", "run"],
   ];
   return Object.fromEntries(checks.map(([key, r, a]) => [key, can(role, r, a)]));
 }

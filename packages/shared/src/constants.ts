@@ -216,6 +216,18 @@ export const AUDIT_ACTIONS = [
   "webhook_source.ingest_denied",
   /** An admin let inbound webhooks dispatch this runbook (or took the mark away). */
   "runbook.webhook_dispatch",
+  // ── T2-5 scheduled reports ───────────────────────────────────────────────
+  // Definition edits are recorded because a recipient list is an instruction to
+  // mail fleet data to specific addresses; `run` covers scheduler AND manual
+  // runs; `download` is audited because an emailed/derived inventory file is
+  // sensitive fleet data and "who pulled the access review" is itself a
+  // compliance question; `retention` records artifact pruning.
+  "report.create",
+  "report.update",
+  "report.delete",
+  "report.run",
+  "report.download",
+  "report.retention",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

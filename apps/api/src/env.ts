@@ -497,6 +497,49 @@ export const EnvSchema = z.object({
   // Configuration drift snapshots (users, sudoers, crontabs, ports, units, keys).
   DRIFT_SCAN_CRON: z.string().default("30 3 * * *"),
   DRIFT_SNAPSHOT_KEEP: z.coerce.number().int().min(2).default(30),
+  // ── T2-5 Scheduled reports ───────────────────────────────────────────────
+  /**
+   * Master switch for the report scheduler. OFF means the definitions still
+   * work through "generate now" and downloads; nothing fires on a cron. It
+   * exists because a report is the one job whose output leaves the building, so
+   * an operator must be able to halt that without deleting the definitions or
+   * un-approving the recipients.
+   */
+  REPORT_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /**
+   * Where generated artifacts are written. Like SSH recordings, a report file
+   * is inventory data that must never land inside a git checkout, so the path
+   * is resolved through lib/safe-storage-dir.ts: unset or inside the checkout
+   * falls back to $BACKUP_DIR/reports, then the OS temp directory.
+   */
+  REPORT_DIR: z.string().optional(),
+  /**
+   * How long generated artifacts stay on disk. The ReportRun rows (and their
+   * recipient snapshots) are kept FOREVER — they are the audit answer to "did
+   * the access review go out on 2 June" — but the bytes, which contain the
+   * fleet, expire. 90 days matches the SSH-recording window: long enough to
+   * re-download last quarter's review, short enough that a stale copy of the
+   * whole inventory is not sitting on a server indefinitely.
+   */
+  REPORT_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  /**
+   * Row cap per report. A report is built from one query and rendered fully
+   * into memory (PDF especially), and an emailed PDF has a size ceiling in most
+   * mail systems anyway, so the honest behaviour is to truncate and SAY so in
+   * the artifact rather than to OOM or send a 40 MB attachment.
+   */
+  REPORT_MAX_ROWS: z.coerce.number().int().min(1).default(20_000),
+  /**
+   * How often the scheduler re-reads the definitions and re-arms croner. Report
+   * cron expressions come from the UI, so the API must notice an edit without a
+   * restart; re-arming every minute is cheap (a handful of Cron objects) and
+   * bounds staleness, which is what a definition list implies but a live timer
+   * set would not.
+   */
+  REPORT_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(10_000).default(60_000),
   // How often expired access grants are revoked on their hosts.
   ACCESS_EXPIRY_SWEEP_INTERVAL_MS: z.coerce.number().int().min(10_000).default(60_000),
   // Default scrape port advertised by the Prometheus service-discovery endpoint (node_exporter).

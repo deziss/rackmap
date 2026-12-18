@@ -119,6 +119,28 @@ export const statement = {
    * editor — a filter an operator can quietly hand out is not a control.
    */
   commandFilter: ["read", "manage", "bypass"],
+  /**
+   * T2-5 scheduled reports.
+   *
+   * Reports re-expose data the holder can already see in the UI, so `read`
+   * follows the read permission of the underlying kinds rather than being
+   * admin-only: everyone who can read servers can list report DEFINITIONS.
+   * What a definition carries that the UI does not is a delivery instruction —
+   * the recipient list — so:
+   *  - `create`/`update`/`delete` (admin only, like the alerting plumbing that
+   *    also decides what leaves the box) govern who and what gets emailed. An
+   *    editor must not be able to point a full asset inventory at an external
+   *    mailbox; that is the same class of egress decision as `alertChannel:manage`.
+   *  - `run` (generate-now) is granted to editor too: running a report writes a
+   *    run row, artifacts and audit rows, and emails only to recipients an ADMIN
+   *    configured — the runner changes nothing about who receives them. Download
+   *    of an artifact is covered by `read` and is audited on every fetch.
+   * NOT licence-gated: a report reads rows the install already has (see the
+   * Tier-1/forecast precedent — gate on scale/governance, not on visibility),
+   * and access review is the compliance answer the free tier should not be
+   * without. No 13th LicenseFeature.
+   */
+  report: ["read", "create", "update", "delete", "run"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -144,6 +166,11 @@ export const viewer = ac.newRole({
   maintenanceWindow: ["read"],
   escalationPolicy: ["read"],
   statusPage: ["read"],
+  // Reports re-expose rows this role can already list (/servers, /patches,
+  // /ssl), and the person an auditor wants for an access review IS a viewer:
+  // read (and therefore artifact download) is theirs. Recipients, editing and
+  // scheduling are not — see the `report` block in `statement`.
+  report: ["read"],
   // A viewer reaches a host through an approval, exactly like an editor, so they
   // need to be able to register their own key and mint the certificate that
   // approval authorises. They never see anyone else's recordings.
@@ -179,6 +206,11 @@ export const editor = ac.newRole({
   // dispatched, so handing `manage` to an editor would be an escalation path from
   // ``can execute runbooks`` to ``can schedule any runbook from the internet``.
   webhook: ["read"],
+  // Editors may read reports and trigger a run now (the recipients an email
+  // goes to are whatever an ADMIN configured — triggering changes nothing about
+  // delivery). Creating/editing/deleting definitions — i.e. choosing who gets
+  // inventory data emailed — stays admin-only, next to alertChannel:manage.
+  report: ["read", "run"],
   sshCa: ["read", "sign"],
   sshCredential: ["manage"],
   // Reads their own recordings (the service enforces "their own"); cannot delete
@@ -235,6 +267,7 @@ export const admin = ac.newRole({
   // `bypass` is break-glass. Granting it anywhere else turns the deny-list into
   // a suggestion; see the commandFilter block in `statement`.
   commandFilter: ["read", "manage", "bypass"],
+  report: ["read", "create", "update", "delete", "run"],
 });
 
 export const roles = { admin, editor, viewer };
