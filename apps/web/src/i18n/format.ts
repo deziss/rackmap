@@ -47,10 +47,14 @@ export function fmtDate(locale: string, value: Date | number | string): string {
 }
 
 /** Localised clock time, e.g. "21:40" (de) / "9:40 PM" (en-US). */
-export function fmtTime(locale: string, value: Date | number | string): string {
+export function fmtTime(
+  locale: string,
+  value: Date | number | string,
+  timeStyle: DateFmtOpts["timeStyle"] = "short",
+): string {
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return "—";
-  return new Intl.DateTimeFormat(tag(locale), { timeStyle: "short" }).format(d);
+  return new Intl.DateTimeFormat(tag(locale), { timeStyle }).format(d);
 }
 
 /** ISO-8601 for tooltips — deliberately never localised. */

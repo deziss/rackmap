@@ -55,6 +55,34 @@ describe("t() through the app registry", () => {
     expect(dbg("does.not_exist")).toBe("[missing:de:does.not_exist]");
   });
 
+  it("every literal t(\"key\") in the source tree exists in en.json", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const srcRoot = path.resolve(__dirname, "../.."); // apps/web/src
+    const keysUsed = new Map<string, string>();
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== "node_modules") walk(p);
+        } else if (/\.tsx?$/.test(entry.name)) {
+          const code = fs.readFileSync(p, "utf8");
+          for (const m of code.matchAll(/\bt\(\s*"([a-z0-9_.]+)"/g)) {
+            if (!keysUsed.has(m[1])) keysUsed.set(m[1], p);
+          }
+        }
+      }
+    };
+    walk(srcRoot);
+    // Plural roots ("time.mins_ago") are written bare in code but shipped as
+    // *_one / *_other forms; the engine resolves them as plural counts.
+    const has = (k: string) =>
+      k in en || `${k}_other` in en || `${k}_one` in en;
+    const missing = [...keysUsed.keys()].filter((k) => !has(k));
+    expect(missing, `missing keys: ${missing.map((k) => `${k}@${keysUsed.get(k)}`).join(", ")}`).toEqual([]);
+    expect(keysUsed.size).toBeGreaterThan(250);
+  });
+
   it("en strings at load-bearing anchors are the pre-exact originals", () => {
     // These are asserted verbatim by Playwright e2e specs (auth.spec,
     // servers.spec). If one of these changes, English UI changed. Fix the
