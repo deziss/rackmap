@@ -887,7 +887,9 @@ function bytesToIpv6(bytes: number[]): string {
     }
     runStart = -1;
   }
-  const text = (i: number) => (words[i] ?? 0).toString(16);
+  // `map` passes the ELEMENT, not the index — formatting `words[i]` here with the
+  // element as `i` renders every address as "0::0".
+  const text = (word: number) => word.toString(16);
   if (bestStart < 0) return words.map(text).join(":");
   return `${words.slice(0, bestStart).map(text).join(":")}::${words.slice(bestStart + bestLen).map(text).join(":")}`;
 }

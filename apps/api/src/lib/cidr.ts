@@ -261,7 +261,10 @@ function bigIntToIpv6(value: bigint): string {
     }
     runStart = -1;
   }
-  const text = (i: number) => (words[i] ?? 0).toString(16);
+  // NOTE: `map` hands the ELEMENT to the callback, so this formats the word it
+  // is given. An earlier version indexed back into `words` with that value and
+  // quietly rendered every address as "0::0".
+  const text = (word: number) => word.toString(16);
   if (bestStart < 0) return words.map(text).join(":");
   const head = words.slice(0, bestStart).map(text).join(":");
   const tail = words.slice(bestStart + bestLen).map(text).join(":");
