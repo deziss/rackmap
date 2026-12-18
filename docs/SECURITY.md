@@ -97,6 +97,20 @@ The other outbound traffic is all **you** pointing RackMap at things you asked f
   `bmcAddress` is **not** writable through the ordinary `PATCH /servers/:id`; attaching a BMC
   needs `bmc.manage`.
 - **SMTP** — the relay in your `SMTP_*` settings.
+- **Object storage (backup copies)** — the S3-compatible endpoint you configured in
+  Settings → Object Storage. This is the one lane that carries **a full database dump**, so
+  unlike the others it is deliberately https-by-default rather than merely
+  private-address-gated: `OBJECTSTORE_OUTBOUND_ALLOW_HTTP=false` and
+  `OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE=false` in a stock install, and link-local /
+  cloud-metadata addresses stay refused whatever those say. TLS verification has no
+  insecure opt-in for this rule. It has its own switch set, so running MinIO on a LAN does
+  not widen what a webhook or a BMC probe may reach. There is **no** client-side encryption:
+  at-rest encryption is whatever `AES256` / `aws:kms` the endpoint honours, which is not the
+  same as holding the keys, so the recommendation is TLS plus SSE plus a bucket nobody else
+  can read. Saving the destination is admin-only (`objectStore.manage`) because repointing
+  it is a one-click exfiltration path, the secret access key is sealed at rest and has no
+  reveal endpoint, every dump download is audited and rate-limited, and remote deletes
+  (`objectStore.prune`) are refused for a prefix that could mean the whole bucket.
 - **SSH to your hosts** — your configured ports, out of necessity, using stock remote
   commands; nothing is installed on them (this is the product's core guarantee).
 
@@ -308,14 +322,14 @@ one box that would hurt most to lose, which you should firewall hardest".
 | Stolen credential / stolen session | TOTP 2FA for accounts; scoped API keys with expiry and minimum `scopeRole`; short, expiring access grants; password reveal is admin-or-approved-request only and audit-logged; sessions revocable |
 | Stolen licence/tenant secret | (licensing only — signature + issuer + expiry enforced; install binding outstanding, §3.5) |
 | Attacker who owns the RackMap **host/container** | Out of scope by construction — the box can decrypt. That is why §6 says to firewall this host the way you firewall a jump host: DB on `127.0.0.1` (`POSTGRES_BIND`, default), secrets in `.env` (mode 600), TLS from a reverse proxy you control |
-| Attacker who owns the database dump alone | Passwords are AES-256-GCM under `APP_ENCRYPTION_KEY`, and vault-wrapped secrets additionally need `VAULT_PASSPHRASE`, which is *not* in the DB (only salt + verifier). Keep either key out of the backup set |
+| Attacker who owns the database dump alone | Passwords are AES-256-GCM under `APP_ENCRYPTION_KEY`, and vault-wrapped secrets additionally need `VAULT_PASSPHRASE`, which is *not* in the DB (only salt + verifier). Keep either key out of the backup set — and remember the dump now usually exists in **two** places, `BACKUP_DIR` and the bucket, with RackMap holding no encryption key of its own for the copy |
 | SSRF via alert webhooks | Pin-to-resolved-IP, no redirects, private/link-local/metadata refused by default, explicit narrow allowlists; webhook signing with an `X-Rackmap-Delivery` id |
 | Command injection into managed hosts | Root work runs as a script uploaded over **stdin** (`X-Sudo-Password` reaches only sudo's stdin; nothing sensitive goes on a remote command line) plus shell-escaping helpers (`services/shell-escape.ts`); runbook scripts are authored only by admins, optionally gated on a second admin's approval, with before/after audit state |
 | Rogue/changed SSH server | Per-endpoint host-key pinning, `SSH_HOST_POLICY=accept-any|tofu` — pin everything once then switch to `tofu`; the default is `accept-any`, so the hardening checklist tells you to change it |
 | Supply chain | Dependabot, pinned lockfile, multi-stage non-root images (API runs as `node`, uid 1000). No SBOM artefact is published yet — see open items |
 
 **Trust boundaries you own:** the reverse proxy in front of RackMap, anything that can read
-`.env`, the backup volume, and every admin account. There is no SSO/SAML/OIDC, no SCIM, no
+`.env`, the backup volume, the backup bucket (and the object-store key that writes to it), and every admin account. There is no SSO/SAML/OIDC, no SCIM, no
 passkeys and no multi-tenancy today — a single flat instance is the assumption, which is
 fine for one team and a design limit for service providers, called out in
 [What RackMap is not](./why-rackmap.md#-what-rackmap-is-not).
