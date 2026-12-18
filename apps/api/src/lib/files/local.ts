@@ -168,6 +168,22 @@ export class FsLocalVfs implements Vfs {
     return { entries: sortEntries(entries), nextToken: nextOffset < names.length ? `t:${nextOffset}` : null };
   }
 
+  /**
+   * Metadata jail: every ANCESTOR must exist and be link-free (same L1+L2+L3 as
+   * `jail`), but the final component may BE a symlink — because this only ever
+   * `lstat`s it. That is what makes `list` and `stat` agree: the UI can show a
+   * link row from either entry point, while `openable()` (bytes!) still refuses.
+   */
+  private async jailForMeta(pathKey: string): Promise<string> {
+    if (pathKey === "") return this.base;
+    const safe = sanitizeRelativePath(pathKey);
+    const ioSegs = safe.io === "" ? [] : safe.io.split("/");
+    const finalRaw = ioSegs[ioSegs.length - 1]!;
+    const parentIo = ioSegs.slice(0, -1).join("/");
+    const parentAbs = await this.jail(parentIo, { mustExist: true });
+    return path.join(parentAbs, finalRaw);
+  }
+
   async stat(pathKey: string): Promise<VfsEntry | null> {
     if (pathKey === "") {
       const st = await fs.lstat(this.base).catch((err: NodeJS.ErrnoException) => {
@@ -189,7 +205,7 @@ export class FsLocalVfs implements Vfs {
         mimeType: null,
       };
     }
-    const abs = await this.jail(pathKey);
+    const abs = await this.jailForMeta(pathKey);
     const st = await fs.lstat(abs).catch((err: NodeJS.ErrnoException) => {
       if (err.code === "ENOENT") return null;
       throw err;
@@ -198,7 +214,7 @@ export class FsLocalVfs implements Vfs {
     const key = sanitizeRelativePath(pathKey).key;
     const name = key.slice(key.lastIndexOf("/") + 1);
     const entry = await this.entryFor(parentOf(key), name, abs);
-    if (st.isFile() && st.size <= CHEAP_ETAG_MAX_BYTES) {
+    if (st.isFile() && !st.isSymbolicLink() && st.size <= CHEAP_ETAG_MAX_BYTES) {
       entry.etag = await sha256Of(abs);
     }
     return entry;
