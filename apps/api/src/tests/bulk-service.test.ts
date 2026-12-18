@@ -119,12 +119,12 @@ afterEach(async () => {
 describe("selection resolution", () => {
   it("ORs the values inside one dimension", async () => {
     expect(await resolved({ tagIds: [tagA, tagB] })).toEqual(
-      [ids["a-onprem"], ids["a-cloud"], ids["b-cloud"], ids["ab-onprem"]].sort((a, b) => a - b),
+      [ids["a-onprem"]!, ids["a-cloud"]!, ids["b-cloud"]!, ids["ab-onprem"]!].sort((a, b) => a - b),
     );
   });
 
   it("ANDs dimensions together and unions serverIds on top", async () => {
-    expect(await resolved({ tagIds: [tagA], environments: ["cloud"] })).toEqual([ids["a-cloud"]].sort((a, b) => a - b));
+    expect(await resolved({ tagIds: [tagA], environments: ["cloud"] })).toEqual([ids["a-cloud"]!].sort((a, b) => a - b));
     const both = await resolved({ tagIds: [tagA], environments: ["cloud"], serverIds: [ids["plain"]!] });
     expect(both).toEqual(expect.arrayContaining([ids["a-cloud"]!, ids["plain"]!]));
     expect(both).toHaveLength(2);
@@ -132,11 +132,11 @@ describe("selection resolution", () => {
 
   it("subtracts excludeServerIds from the result, even when a filter matched", async () => {
     const r = await resolved({ tagIds: [tagA], excludeServerIds: [ids["a-cloud"]!] });
-    expect(r).toEqual([ids["a-onprem"], ids["ab-onprem"]].sort((a, b) => a - b));
+    expect(r).toEqual([ids["a-onprem"]!, ids["ab-onprem"]!].sort((a, b) => a - b));
   });
 
   it("selects by location and by rack", async () => {
-    expect(await resolved({ locationIds: [locX] })).toEqual([ids["a-onprem"], ids["ab-onprem"]].sort((a, b) => a - b));
+    expect(await resolved({ locationIds: [locX] })).toEqual([ids["a-onprem"]!, ids["ab-onprem"]!].sort((a, b) => a - b));
     expect(await resolved({ rackIds: [rackR] })).toEqual([ids["ab-onprem"]]);
   });
 
