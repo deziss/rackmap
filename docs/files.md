@@ -480,13 +480,16 @@ about HTTP, tenancy, or which root it belongs to.
 | Format | Pack | Extract | Notes |
 | --- | --- | --- | --- |
 | `tar.gz` | ✅ (default) | ✅ | Deterministic member order, mtime from the entry |
-| `tar` | ✅ | ✅ | Also accepted with no extension at all |
+| `tar` | ✅ | ✅ | Extract needs a recognisable name (`.tar`, `.tar.gz`/`.tgz`, `.tar.zst`/`.tzst`, `.zip`); an unrecognisable one is a 422, never a guess |
 | `tar.zst` | ✅ opt-in | ✅ | Needs `node:zlib` zstd — **Node ≥ 22.15**; below that, packing is a 422 `ARCHIVE_UNSUPPORTED` |
 | `zip` | ✅ | ✅ | Deflate level 6 per member (`ZipDeflate`); members are streamed, never held whole |
 
-The **container** is decided by the destination *filename* (`dest`), the
-**compression** by the archive's own magic bytes on the way in — a `.zip` that
-holds a tar stream is reported as what it is, not as what its name claims. Two
+The **container** is always decided by the *filename*, the **compression** by
+the archive's own magic bytes: `.zip` must actually be a zip (a gzip-wrapped
+zip is refused, because an exception to the name rule is where rot starts), and
+a `.tar.gz` whose bytes are not gzip is reported as corrupt, not re-guessed. `refuseLinks`
+skips nothing — it turns *any* skipped special member into a 422 for the whole
+archive, which is what you want in a pipeline. Two
 zstd rules worth stating plainly: `tar.zst` must never be the **only** copy of
 anything (an archive you cannot open on an older runtime is a backup you do
 not have), and extracts of zstd members are capped exactly like gzip ones

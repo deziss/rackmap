@@ -315,7 +315,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     renders `partial:true` as success. 64 new `files.ops.*` keys × 4 locales
     (638 → **702** each, parity asserted).
   - **108 new API tests / 6 files** (USTAR byte-level reader/writer round-trips
-    incl. the octal-field widths and GNU/PAX long-name headers; zip EOCD/ZIP64/
+    incl. the `prefix`/`name` split, octal-field widths, checksum-vs-magic
+    ordering, and *named* refusals for every non-POSIX typeflag (GNU `K`/`D`/`V`,
+    old-GNU `ustar `) instead of a generic bad-block; zip EOCD/ZIP64/
     encrypted/method refusals, CRC and *size* lies, local-header-vs-central
     differential, zip-slip corpus; extract plans on a real VFS with the full
     cap matrix; the ops dispatcher's capability matrix against in-memory
