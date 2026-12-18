@@ -297,6 +297,34 @@ export async function storeUsage(opts: { force?: boolean; maxAgeMs?: number; now
   return usageCache;
 }
 
+/**
+ * Enumerate every blob on disk with its size + mtimeMs. The GC sweep's ONLY
+ * disk view (and the only place that walks the blob tree besides storeUsage):
+ * the 2-level fan-out means this is bounded per directory and does no content
+ * reads. Returns [] if the store does not exist yet (fresh install).
+ */
+export async function listBlobs(): Promise<Array<{ hash: string; bytes: number; mtimeMs: number }>> {
+  const out: Array<{ hash: string; bytes: number; mtimeMs: number }> = [];
+  const blobsRoot = path.join(versionsRoot(), "blobs");
+  const levels = await fsp.readdir(blobsRoot, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+  for (const l1 of levels) {
+    if (!l1.isDirectory()) continue;
+    const d1 = path.join(blobsRoot, l1.name);
+    const l2s = await fsp.readdir(d1, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+    for (const l2 of l2s) {
+      if (!l2.isDirectory()) continue;
+      const d2 = path.join(d1, l2.name);
+      const files = await fsp.readdir(d2, { withFileTypes: true }).catch(() => [] as fs.Dirent[]);
+      for (const f of files) {
+        if (!f.isFile() || !isBlobHash(f.name)) continue;
+        const st = await fsp.stat(path.join(d2, f.name)).catch(() => null);
+        if (st) out.push({ hash: f.name, bytes: st.size, mtimeMs: st.mtimeMs });
+      }
+    }
+  }
+  return out;
+}
+
 /** Unit-test / ops escape: remove everything (the sweep test needs a clean store). */
 export async function clearVersionsRootForTests(): Promise<void> {
   await fsp.rm(path.join(versionsRoot(), "blobs"), { recursive: true, force: true });

@@ -315,6 +315,19 @@ export const AUDIT_ACTIONS = [
   "file.mkdir",
   "file.rename",
   "file.read_denied",
+  // T5-FM-EDIT: the editor + version store. `file.save` carries the CAS token
+  // pair (hashes only — never content); `file.version_diff` carries +/− stats
+  // computed server-side so the audit row itself is diff-evidence; prune/gc
+  // rows name counts and reclaimed bytes, never paths (an audit payload must
+  // not leak what inside a root was versioned when the reader lacks file:read).
+  "file.save",
+  "file.save_rejected",
+  "file.version_restore",
+  "file.version_pin",
+  "file.version_prune",
+  "file.version_diff",
+  "file.blob_gc",
+  "file.store_over_budget",
   /** Remote retention run. Emitted once per run (dry-run included) with prefix, age and outcomes. */
   "object_store.retention_prune",
   /** Retention refused to run (missing/unsafe prefix, disabled destination). A near-miss worth keeping. */
