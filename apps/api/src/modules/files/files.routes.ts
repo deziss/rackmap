@@ -18,5 +18,6 @@
 import { Hono } from "hono";
 import { rootsRoutes } from "./roots.routes.js";
 import { browseRoutes } from "./browse.routes.js";
+import { editRoutes } from "./edit.routes.js";
 
-export const filesRoutes = new Hono().route("/roots", rootsRoutes).route("/", browseRoutes);
+export const filesRoutes = new Hono().route("/roots", rootsRoutes).route("/", browseRoutes).route("/", editRoutes);
