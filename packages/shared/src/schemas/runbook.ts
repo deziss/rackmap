@@ -649,7 +649,8 @@ export interface RunbookRunDto {
   maxFailures: number | null;
   params: Record<string, string>;
   targetServerIds: number[];
-  triggeredBy: "user" | "schedule" | "api";
+  /** "webhook" = an inbound webhook (T2-6) requested it, and it waited for approval. */
+  triggeredBy: "user" | "schedule" | "api" | "webhook";
   dryRun: boolean;
   status: RunbookRunStatus;
   requestedBy: RunbookUserRef | null;

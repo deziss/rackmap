@@ -174,7 +174,8 @@ function toRunDto(r: RunRow): RunbookRunDto {
     maxFailures: r.maxFailures,
     params,
     targetServerIds: targets,
-    triggeredBy: r.triggeredBy === "schedule" || r.triggeredBy === "api" ? r.triggeredBy : "user",
+    triggeredBy:
+      r.triggeredBy === "schedule" || r.triggeredBy === "api" || r.triggeredBy === "webhook" ? r.triggeredBy : "user",
     dryRun: r.dryRun,
     status: r.status as RunbookRunStatus,
     requestedBy: ref(r.requestedBy),
