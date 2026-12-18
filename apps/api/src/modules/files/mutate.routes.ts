@@ -98,6 +98,34 @@ function multiStatus(results: { ok: boolean }[]): 200 | 207 {
   return results.every((r) => r.ok) ? 200 : 207;
 }
 
+/** Map an op-level error code back onto a thrown AppError so failFiles picks the
+ *  real status for single-item routes (the service layer stays HTTP-free). */
+function opErrorToApp(code: string, message: string): AppError {
+  const status: Record<string, 400 | 403 | 404 | 409 | 413> = {
+    VFS_CONFLICT: 409,
+    CONFLICT: 409,
+    VFS_DENIED: 403,
+    FORBIDDEN: 403,
+    VFS_NOT_FOUND: 404,
+    NOT_FOUND: 404,
+    VFS_NOT_SUPPORTED: 400,
+    ARCHIVE_LIMIT: 413,
+    PAYLOAD_TOO_LARGE: 413,
+  };
+  const codes: Record<string, "CONFLICT" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_ERROR" | "PAYLOAD_TOO_LARGE" | "ARCHIVE_LIMIT"> = {
+    VFS_CONFLICT: "CONFLICT",
+    CONFLICT: "CONFLICT",
+    VFS_DENIED: "FORBIDDEN",
+    FORBIDDEN: "FORBIDDEN",
+    VFS_NOT_FOUND: "NOT_FOUND",
+    NOT_FOUND: "NOT_FOUND",
+    VFS_NOT_SUPPORTED: "VALIDATION_ERROR",
+    ARCHIVE_LIMIT: "ARCHIVE_LIMIT",
+    PAYLOAD_TOO_LARGE: "PAYLOAD_TOO_LARGE",
+  };
+  return new AppError(codes[code] ?? "CONFLICT", message, status[code] ?? 409);
+}
+
 /** Session for the whole sub-router (matches edit.routes.ts); permission is per route. */
 export const mutateRoutes = new Hono().use(requireSession);
 const W = requirePermission({ file: ["write"] });
@@ -199,6 +227,13 @@ mutateRoutes.post(
         recursive: body.recursive,
         paths: results.map((r) => r.path),
       });
+      // ONE path that failed has ONE error: give it its real status (409 for
+      // 'needs recursive', 404-ish conflict for missing…), not a 207 envelope.
+      // Multiple paths report per-item honestly as 200/207 like batch.
+      if (results.length === 1 && !results[0]!.ok) {
+        const code = results[0]!.error?.code ?? "CONFLICT";
+        throw opErrorToApp(code, results[0]!.error?.message ?? "delete failed");
+      }
       return c.json({ results }, multiStatus(results));
     } catch (err) {
       return failFiles(c, err, "delete");
@@ -502,12 +537,11 @@ export async function archiveDownloadResponse(
   if (!format) {
     throw new AppError("ARCHIVE_UNSUPPORTED", "'as' must name a .tar/.tar.gz/.tgz/.tar.zst/.tzst/.zip container", 422);
   }
-  let p = "";
-  try {
-    p = cleanPath(path);
-  } catch {
-    throw new AppError("VALIDATION_ERROR", "path is required for an archive download", 400);
-  }
+  // An empty path has no archive meaning; a HOSTILE path must surface the
+  // jail's own 409 (VfsConflictError), not a generic 400 — the same difference
+  // browse's plain download makes.
+  if (path === "") throw new AppError("VALIDATION_ERROR", "path is required for an archive download", 400);
+  const p = cleanPath(path);
   const skipped: { name: string; reason: string }[] = [];
   const { sources } = walkToSources(vfs, [p], (name, reason) => skipped.push({ name, reason }), c.req.raw.signal);
   const packed = compressArchive(format, sources);

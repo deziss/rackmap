@@ -242,26 +242,6 @@ async function copyLeaf(vfs: Vfs, from: string, to: string, signal?: AbortSignal
   return src.bytes;
 }
 
-/** Delete everything under prefix `dir` (s3) or walk-and-delete (no native
- *  recursive remove). Returns the keys removed. Only ever for virtual dirs. */
-async function deletePrefix(vfs: Vfs, dir: string, signal?: AbortSignal): Promise<number> {
-  let removed = 0;
-  let token: string | null = null;
-  const rm = method(vfs, "remove", "delete entries");
-  do {
-    const page = await vfs.list(dir, { token, limit: 1000, signal });
-    for (const e of page.entries) {
-      if (isVirtualDir(e)) removed += await deletePrefix(vfs, e.path, signal);
-      else {
-        await rm(e.path, { recursive: e.type === "dir" });
-        removed += 1;
-      }
-    }
-    token = page.nextToken;
-  } while (token);
-  return removed;
-}
-
 /* ---------------------------------------------------------------- rename */
 
 export interface MoveCopyResult extends OpResult {
@@ -450,14 +430,57 @@ export async function removeOne(
   const st = await statOrNull(vfs, p);
   if (st === null) throw new VfsNotFoundError(`Not found: ${p}`);
   const rm = method(vfs, "remove", "delete entries");
-  const needsRecursive = st.type === "dir";
-  if (needsRecursive && !opts.recursive) throw new VfsConflictError(`${p} is a directory; pass recursive:true`);
-  if (needsRecursive && opts.recursive) {
+  if (st.type !== "dir") {
+    await rm(p, { signal: opts.signal });
+    return { op: "delete", ok: true, path: p };
+  }
+  // A directory refuses the adapter unless EMPTY (local's rmdir contract — and
+  // deliberately so: links inside must be emptied by hand, and that check lives
+  // in the adapter where the filesystem is). recursive:true therefore means
+  // "empty it child-first THROUGH THE JAIL, then remove the shell"; we never
+  // hand the adapter a blanket recursive hammer.
+  if (!opts.recursive) throw new VfsConflictError(`${p} is a directory; pass recursive:true`);
+  if (isVirtualDir(st)) {
+    // A synthesized s3 prefix: the adapter's batched prefix delete is the whole
+    // truth (keys only — there is no tree with symlinks to empty by hand).
     await rm(p, { recursive: true, signal: opts.signal });
     return { op: "delete", ok: true, path: p };
   }
+  await emptyDir(vfs, p, opts.signal);
   await rm(p, { signal: opts.signal });
   return { op: "delete", ok: true, path: p };
+}
+
+/** Depth-first empty of a directory through the public VFS surface. */
+async function emptyDir(vfs: Vfs, dir: string, signal?: AbortSignal): Promise<number> {
+  const rm = method(vfs, "remove", "delete entries");
+  let removed = 0;
+  let token: string | null = null;
+  do {
+    const page = await vfs.list(dir, { token, limit: 1000, includeHidden: true, signal });
+    for (const e of page.entries) {
+      if (e.symlink) {
+        // Adapters refuse to delete symlinks (fm-core rule, and the reason they
+        // exist: an operator must see what links go where before anything dies).
+        throw new VfsConflictError(`Symbolic links must be emptied manually: ${e.path}`);
+      }
+      if (isVirtualDir(e)) {
+        // An s3 prefix has no objects-in-objects and no symlinks: the adapter's
+        // batched prefix delete is BOTH the fast path and the whole truth.
+        await rm(e.path, { recursive: true, signal });
+        removed += 1;
+      } else if (e.type === "dir") {
+        await emptyDir(vfs, e.path, signal);
+        await rm(e.path, { signal });
+        removed += 1;
+      } else {
+        await rm(e.path, { signal });
+        removed += 1;
+      }
+    }
+    token = page.nextToken;
+  } while (token);
+  return removed;
 }
 
 /* ---------------------------------------------------------------- public */

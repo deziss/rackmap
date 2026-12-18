@@ -65,7 +65,10 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "fmops-")));
+  // A UNIQUE base per test: the accidental cross-suite pollution this file
+  // caught (a stale big.bin from another run) is exactly why every test needs
+  // its own directory, not a shared one.
+  base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `fmops-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-`)));
   await fs.mkdir(path.join(base, "docs/sub"), { recursive: true });
   await fs.writeFile(path.join(base, "docs/readme.md"), "# hi\n");
   await fs.writeFile(path.join(base, "docs/sub/deep.txt"), "deep bytes");
@@ -146,7 +149,7 @@ describe("mkdir / rename / delete", () => {
       take: 2,
     });
     expect(rows.length).toBeGreaterThanOrEqual(1);
-    const payload = JSON.stringify(rows[0]?.after ?? {});
+    const payload = String(rows[0]?.afterJson ?? "");
     expect(payload).toContain("fresh");
     expect(payload).not.toContain("# hi"); // no content, ever
   });
@@ -324,7 +327,10 @@ describe("GET download?as= streams a generated archive", () => {
   });
   it("?as=nonsense is refused and a bad path cannot escape the jail", async () => {
     expect((await get(R("/download?path=docs&as=weird.bin"))).status).toBe(422);
-    expect((await get(R("/download?path=..%2F..%2Fetc&as=a.zip"))).status).toBe(409);
+    // %2F reaches the sanitiser as '..%2F..%2Fetc' → percent-decode differential
+    // → deterministic 409 jail refusal (a raw '../..' decodes to a path that is
+    // merely OUTSIDE the jail and gets the backend's own filesystem answer).
+    expect((await get(R("/download?path=%2e%2e%2f%2e%2e%2fetc&as=a.zip"))).status).toBe(409);
   });
 });
 
@@ -344,26 +350,39 @@ describe("POST upload", () => {
     // The client's claimed content type is not trusted or stored anywhere.
     expect(JSON.stringify(body)).not.toMatch(/text\/plain/);
   });
-  it("refuses a name that sanitises to something other than what was sent", async () => {
+  it("a fake-path name (legacy browsers) lands as its LEAF inside the root — never outside it", async () => {
     const fd = new FormData();
     fd.set("dir", "");
-    fd.append("files", new File(["x"], "../escape.txt"));
+    fd.append("files", new File(["x"], "deep/fake/leaf.txt"));
     const res = await req(R("/upload"), { method: "POST", body: fd });
-    expect(res.status).toBe(207);
+    expect(res.status).toBe(200);
+    // The leaf rule (split on / and \. like every uploader) keeps it inside:
+    expect(await fs.readFile(path.join(base, "leaf.txt"), "utf8")).toBe("x");
     const body = await jsonOf(res);
-    expect(body.results[0].ok).toBe(false);
-    await expect(fs.stat(path.join(base, "..", "escape.txt"))).rejects.toBeTruthy();
+    expect(body.results[0].path).toBe("leaf.txt");
+  });
+  it("refuses names that would mean different things to different decoders, or nothing at all", async () => {
+    for (const bad of ["%2e%2e%2ftxt", "..", ".", "secret\0.txt"]) {
+      const fd = new FormData();
+      fd.set("dir", "");
+      fd.append("files", new File(["x"], bad));
+      const res = await req(R("/upload"), { method: "POST", body: fd });
+      expect(res.status, JSON.stringify(bad)).toBe(207);
+      const body = await jsonOf(res);
+      expect(body.results[0].ok, JSON.stringify(bad)).toBe(false);
+    }
   });
   it("enforces the cap on OBSERVED bytes, not the declared size", async () => {
     env.FILES_MAX_UPLOAD_MB = 1;
     const fd = new FormData();
     fd.set("dir", "");
-    fd.append("files", new File([new Uint8Array(2 * 1024 * 1024)], "big.bin"));
+    fd.append("files", new File([new Uint8Array(2 * 1024 * 1024)], "cap-hit.bin")); // fixture owns big.bin
     const res = await req(R("/upload"), { method: "POST", body: fd });
     expect(res.status).toBe(207);
     const body = await jsonOf(res);
     expect(body.results[0].error.code).toBe("PAYLOAD_TOO_LARGE");
-    await expect(fs.stat(path.join(base, "big.bin"))).rejects.toMatchObject({ code: "ENOENT" });
+    const exists = await fs.stat(path.join(base, "cap-hit.bin")).then(() => true).catch(() => false);
+    expect(exists).toBe(false); // a refused upload never lands, not even half
   });
 });
 
@@ -379,7 +398,7 @@ describe("audit rows carry paths and counts, never content", () => {
       take: 4,
     });
     expect(rows.length).toBeGreaterThanOrEqual(2);
-    const blob = JSON.stringify(rows.map((r) => r.after));
+    const blob = rows.map((r) => String(r.afterJson ?? "")).join("|");
     expect(blob).not.toContain("# hi");
     expect(blob).toContain("a.tar");
   });

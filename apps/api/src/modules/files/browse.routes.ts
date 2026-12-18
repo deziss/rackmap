@@ -183,7 +183,10 @@ export const browseRoutes = new Hono()
       // helper; same URL, same file:download permission, no temp file). Browse
       // owns /download and never calls next(), so the archive plane hooks HERE.
       const asName = c.req.query("as");
-      if (asName) return archiveDownloadResponse(c, row, vfs, path, asName);
+      // `return await`, not `return`: a bare returned promise escapes this
+      // handler's try, and a jail refusal would reach the app error handler as
+      // an unhandled 500 instead of failFiles' 409.
+      if (asName) return await archiveDownloadResponse(c, row, vfs, path, asName);
       const entry = await vfs.stat(path, { signal: c.req.raw.signal });
       if (!entry || entry.type !== "file") {
         return c.json({ error: { code: "VFS_NOT_FOUND", message: "File not found" } }, 404);
