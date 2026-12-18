@@ -76,6 +76,16 @@ export const ForecastDto = z.object({
   /** Fitted growth/day: percent-of-capacity for disk, load-per-core for cpu. */
   ratePerDay: z.number().nullable(),
   currentPct: z.number().nullable(),
+  /**
+   * Load rows only: the retained window's TYPICAL (median) load per core, so the
+   * UI can show "typical vs current" side by side. `ratePerDay` and `currentPct`
+   * both carry the CURRENT value on a cpu row — there is no growth rate to report
+   * for load — so without this field the page would print one number twice and
+   * have nothing to compare it against.
+   */
+  typicalPerCore: z.number().nullable(),
+  /** Load rows only: robust sigmas the current reading sits from typical. */
+  zScore: z.number().nullable(),
   samplesUsed: z.number().int(),
   coveredDays: z.number(),
   horizonSupported: z.boolean(),

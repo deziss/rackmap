@@ -476,6 +476,8 @@ type ForecastDbRow = {
   horizonSupported: boolean;
   limitation: string | null;
   computedAt: Date;
+  /** jsonb, so Prisma hands back JsonValue; read through `numOrNull`. */
+  detail: unknown;
   server: { hostname: string; ip: string; environment: string | null };
 };
 
@@ -498,8 +500,20 @@ function toDto(r: ForecastDbRow): ForecastDto {
     coveredDays: r.coveredDays,
     horizonSupported: r.horizonSupported,
     limitation: r.limitation,
+    // Lifted out of `detail` rather than shipped wholesale: these two are what the
+    // list and the detail page render, and a raw jsonb blob in a public contract
+    // would make every future internal diagnostic key a breaking API change.
+    typicalPerCore: numFromDetail(r.detail, "typicalPerCore"),
+    zScore: numFromDetail(r.detail, "zScore"),
     computedAt: r.computedAt.toISOString(),
   };
+}
+
+/** Reads one numeric key out of a jsonb `detail` blob. Absent/wrong type = null. */
+function numFromDetail(detail: unknown, key: string): number | null {
+  if (typeof detail !== "object" || detail === null || Array.isArray(detail)) return null;
+  const v = (detail as Record<string, unknown>)[key];
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
 const forecastInclude = { server: { select: { hostname: true, ip: true, environment: true } } } as const;
