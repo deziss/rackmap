@@ -16,6 +16,11 @@ const METRICS_CMD = [
   'echo "===NET1==="', "cat /proc/net/dev | tail -n +3",
   "sleep 1",
   'echo "===NET2==="', "cat /proc/net/dev | tail -n +3",
+  // Negotiated link speed per interface, so the UI can show traffic as a
+  // percentage of the pipe. Empty for veth/lo/wireless, which is informative —
+  // the UI then falls back to scaling against the busiest interface.
+  'echo "===NETSPEED==="',
+  'for f in /sys/class/net/*/speed; do [ -r "$f" ] || continue; n=$(basename "$(dirname "$f")"); v=$(cat "$f" 2>/dev/null); [ -n "$v" ] && echo "$n $v"; done; true',
   // GPU: delegated to the multi-vendor read-only probe (services/gpu). The
   // quick profile skips the cheap-but-slower extras (kernel-log XID scan, AMD
   // sysfs walk) that the periodic sampler has time for, because this path runs
@@ -124,9 +129,23 @@ function parseNetSample(lines: string[]): Record<string, { rx: number; tx: numbe
   return map;
 }
 
-function parseNet(s1: string[], s2: string[]): NetInfo[] {
+/** `iface <Mbps>` lines from /sys/class/net/[iface]/speed. Non-numeric
+ * (unknown, -1) becomes "no speed", same as a missing line. */
+function parseNetSpeeds(lines: string[]): Record<string, number> {
+  const map: Record<string, number> = {};
+  for (const line of lines) {
+    const [iface, speed] = line.trim().split(/\s+/);
+    if (!iface || !speed) continue;
+    const mbps = Number(speed);
+    if (Number.isFinite(mbps) && mbps > 0) map[iface] = mbps;
+  }
+  return map;
+}
+
+export function parseNet(s1: string[], s2: string[], speeds: string[]): NetInfo[] {
   const a = parseNetSample(s1);
   const b = parseNetSample(s2);
+  const speedMap = parseNetSpeeds(speeds);
   const net: NetInfo[] = [];
   for (const iface of Object.keys(b)) {
     const prev = a[iface];
@@ -136,6 +155,9 @@ function parseNet(s1: string[], s2: string[]): NetInfo[] {
       iface,
       rxBytesPerSec: Math.max(0, cur.rx - prev.rx),
       txBytesPerSec: Math.max(0, cur.tx - prev.tx),
+      rxBytesTotal: cur.rx,
+      txBytesTotal: cur.tx,
+      speedMbps: speedMap[iface] ?? null,
     });
   }
   return net;
@@ -173,7 +195,7 @@ function parseMetrics(raw: string): Omit<ServerMetricsDto, "collectedAt"> {
     topCpu: parseProcs(s.TOPCPU ?? []),
     topMem: parseProcs(s.TOPMEM ?? []),
     disks: parseDisks(s.DISK ?? []),
-    net: parseNet(s.NET1 ?? [], s.NET2 ?? []),
+    net: parseNet(s.NET1 ?? [], s.NET2 ?? [], s.NETSPEED ?? []),
     gpus,
     // Per-process owners, still attached to the GPU they belong to in
     // gpuDetail; flattened here for the summary view that already existed.

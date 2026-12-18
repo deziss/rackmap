@@ -290,6 +290,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `docs/CONFIGURATION.md`.
 
 ### Changed
+- **Network Traffic panel rebuilt to match the CPU and Memory panels.** The Live Metrics
+  net card was a flat list of every interface with raw RX/TX numbers — unusable on a box
+  with a dozen veth/bridge interfaces. It now follows the same rhythm as the CPU/Memory
+  panels: one summary line (fleet-wide ↓/↑ rate + `busy/total active`), the top-8 busiest
+  interfaces as ranked bars (green RX, blue TX, red/amber threshold colours), and a
+  collapsible "Show all (…)" disclosure for the rest. The same component
+  (`components/server-metrics/network-panel.tsx`) is used by the server page and the
+  server detail modal, replacing two divergent copies.
+  - **New data: negotiated link speed.** The probe now also reads
+    `/sys/class/net/[iface]/speed`, and `NetInfo` carries `speedMbps` plus cumulative
+    `rxBytesTotal`/`txBytesTotal`. With a speed the bar is a true percentage of the wire
+    (a 300 Mb/s burst on a 1 Gb/s link looks like 300 Mb/s, not like full utilisation);
+    interfaces without a reported speed (virtual, `lo`, drivers returning `-1`) scale
+    against the busiest interface and are marked with a dotted indicator and tooltip.
+- **Containers removed from the sidebar.** The page (`/containers`) and the per-server
+  Containers tab are unchanged — the top-level nav entry duplicated the server page,
+  which already shows containers per host.
 - **Documentation restructured.** `README.md` was 1737 lines and led with prose; it is now
   ~280 lines and leads with **Quick Start**. Everything moved out verbatim (nothing retyped)
   into `docs/why-rackmap.md`, `docs/features.md`, `docs/api.md`, `docs/deployment.md`,

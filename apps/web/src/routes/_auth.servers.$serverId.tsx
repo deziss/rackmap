@@ -47,6 +47,7 @@ import { CreateOsUserDialog, EditOsUserDialog, DeleteOsUserDialog } from "@/comp
 import { CronTab } from "@/components/cron/cron-tab";
 import { SystemdTab } from "@/components/systemd/systemd-tab";
 import { ContainersTab } from "@/components/containers/containers-tab";
+import { NetSummary } from "@/components/server-metrics/network-panel";
 import { ServerPatchCard } from "@/components/patches/server-patch-card";
 import { ServerGpuCard } from "@/components/gpu/server-gpu-card";
 import { ServerDriftCard } from "@/components/drift/server-drift-card";
@@ -1877,29 +1878,8 @@ function LiveMetricsTab({ serverId }: { serverId: number }) {
               <Network className="h-4 w-4 text-purple-500" /> Network Traffic Rates
             </CardTitle>
           </CardHeader>
-          <CardContent className="p-4 pt-0">
-            {m.net.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No network interfaces reporting</p>
-            ) : (
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="text-muted-foreground text-[10px]">
-                    <th className="text-left font-medium pb-1">Interface</th>
-                    <th className="text-right font-medium pb-1">↓ Inbound (RX)</th>
-                    <th className="text-right font-medium pb-1">↑ Outbound (TX)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/40 font-mono text-[11px]">
-                  {m.net.map((n) => (
-                    <tr key={n.iface}>
-                      <td className="py-1 font-medium">{n.iface}</td>
-                      <td className="py-1 text-right text-emerald-500">{fmtBytes(n.rxBytesPerSec)}/s</td>
-                      <td className="py-1 text-right text-blue-500">{fmtBytes(n.txBytesPerSec)}/s</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+          <CardContent className="p-4 pt-0 space-y-3">
+            <NetSummary nics={m.net} />
           </CardContent>
         </Card>
 

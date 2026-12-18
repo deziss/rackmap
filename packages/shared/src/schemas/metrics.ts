@@ -40,6 +40,12 @@ export const NetInfo = z.object({
   iface: z.string(),
   rxBytesPerSec: z.number(),
   txBytesPerSec: z.number(),
+  /** Raw cumulative counters — what the rate math was made from. */
+  rxBytesTotal: z.number(),
+  txBytesTotal: z.number(),
+  /** Negotiated link speed in Mb/s from /sys/class/net/<iface>/speed; null when
+   * the kernel does not report it (virtual, bonded or wireless interfaces). */
+  speedMbps: z.number().nullable(),
 });
 export type NetInfo = z.infer<typeof NetInfo>;
 

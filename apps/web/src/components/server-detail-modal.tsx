@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SshTerminal } from "@/components/ssh-terminal";
+import { NetSummary } from "@/components/server-metrics/network-panel";
 import { cn } from "@/lib/utils";
 import {
   Cpu, MemoryStick, HardDrive, Network, Zap, AlertTriangle,
@@ -452,24 +453,9 @@ export function ServerDetailModal({ serverId, onClose }: ServerDetailModalProps)
                   </CardHeader>
                   <CardContent className="p-4 pt-0">
                     {m.net.length === 0 ? <p className="text-xs text-muted-foreground">No interface data</p> : (
-                      <table className="w-full text-xs">
-                        <thead>
-                          <tr className="text-muted-foreground">
-                            <th className="text-left font-medium pb-1">Interface</th>
-                            <th className="text-right font-medium pb-1">↓ RX/s</th>
-                            <th className="text-right font-medium pb-1">↑ TX/s</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {m.net.map((n) => (
-                            <tr key={n.iface} className="border-t border-border/50">
-                              <td className="py-0.5 font-mono">{n.iface}</td>
-                              <td className="py-0.5 text-right font-mono text-green-600">{fmtBytes(n.rxBytesPerSec)}/s</td>
-                              <td className="py-0.5 text-right font-mono text-blue-600">{fmtBytes(n.txBytesPerSec)}/s</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                      <div className="space-y-3">
+                        <NetSummary nics={m.net} />
+                      </div>
                     )}
                   </CardContent>
                 </Card>
