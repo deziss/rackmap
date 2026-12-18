@@ -216,6 +216,39 @@ const REDFISH_SENSOR_TYPES: Record<string, BmcSensorDto["kind"]> = {
   Pressure: "other",
 };
 
+/** Unambiguous PhysicalContext values. Most of that enum describes LOCATION
+ * ("Exhaust", "Front", "Board"), which says nothing about what is measured, so
+ * only the positions that name a device are mapped. */
+const PHYSICAL_CONTEXT_KIND: Record<string, BmcSensorDto["kind"]> = {
+  PowerSupply: "power",
+  PowerElement: "power",
+  Motor: "fan",
+};
+
+/**
+ * What kind of thing a thermal sensor measures.
+ *
+ * `SensorType` (DMTF: Temperature | Fan | Voltage | Power | …) is the field that
+ * actually answers this, and it is what the map is keyed on. Firmware that omits
+ * it is common, so the fallback is the READING FIELD that carries a number —
+ * `ReadingCelsius` only ever exists on a temperature sensor — and finally
+ * `PhysicalContext`, but only for the positions that name a device. Reading
+ * `PhysicalContext` against the SensorType values instead (as this file
+ * originally did) silently classifies every sensor as `other`, which makes the
+ * power-supply sanity check in the UI permanently blind on Redfish hardware.
+ */
+function sensorKind(rec: Record<string, unknown>): BmcSensorDto["kind"] {
+  const byType = REDFISH_SENSOR_TYPES[str(rec.SensorType) ?? ""];
+  if (byType) return byType;
+  const byContext = PHYSICAL_CONTEXT_KIND[str(rec.PhysicalContext) ?? ""];
+  if (byContext) return byContext;
+  if (typeof rec.ReadingCelsius === "number") return "temperature";
+  if (typeof rec.ReadingRotationsPerMin === "number") return "fan";
+  if (typeof rec.ReadingVolts === "number") return "voltage";
+  if (typeof rec.ReadingAmps === "number" || typeof rec.ReadingWatt === "number") return "power";
+  return "other";
+}
+
 /**
  * ThermalSubsystem (classic Redfish) or Chassis/Members/Thermal (newer). Either
  * spelling is accepted; a missing Thermal is not an error, just no sensors.
@@ -230,7 +263,7 @@ export function parseRedfishThermal(body: unknown): BmcSensorDto[] {
   for (const item of [...tempArr, ...fansArr]) {
     const rec = record(item);
     if (!rec) continue;
-    const kind = REDFISH_SENSOR_TYPES[str(rec.PhysicalContext) ?? ""] ?? "other";
+    const kind = sensorKind(rec);
     const status = record(rec.Status);
     const health = str(status?.Health);
     const state = str(status?.HealthRollup) ?? health;
