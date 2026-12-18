@@ -46,7 +46,9 @@ import {
   FileBarChart2,
   Radar,
   CloudSync,
+  Building2,
 } from "lucide-react";
+import { TenantSwitcher } from "@/components/tenant-switcher";
 
 interface User {
   id: string;
@@ -92,7 +94,8 @@ type NavPath =
   | "/forecasts"
   | "/scheduled-reports"
   | "/discovery"
-  | "/cloud-sync";
+  | "/cloud-sync"
+  | "/tenants";
 
 interface NavItem {
   to: NavPath;
@@ -168,6 +171,10 @@ const navSections: NavSection[] = [
       { to: "/lookups", label: "Lookups", icon: List, roles: ["admin", "editor"] },
       { to: "/access-requests", label: "Access Requests", icon: KeyRound, roles: ["admin"] },
       { to: "/users", label: "Users", icon: Users, roles: ["admin"] },
+      // MSP console. Gated twice on purpose: the permission keeps non-admins
+      // out, and mspEnabled (present in /me ONLY when the licence flag is on,
+      // undefined otherwise) hides the entry entirely on non-MSP installs.
+      { to: "/tenants", label: "Tenants", icon: Building2, permission: "tenant.read" },
     ],
   },
   {
@@ -246,6 +253,12 @@ export function Sidebar({ user }: SidebarProps) {
         )}
       </div>
 
+      {/* MSP tenant switcher: renders nothing unless the install is
+          MSP-licensed and the user can see two or more tenants. */}
+      <div className={cn("pt-2", collapsed ? "px-2" : "px-2")}>
+        <TenantSwitcher collapsed={collapsed} />
+      </div>
+
       {/* Divided Navigation */}
       <nav className="flex-1 space-y-3 p-2 pt-3 overflow-y-auto overflow-x-hidden">
         {navSections.map((section, sIdx) => {
@@ -253,6 +266,10 @@ export function Sidebar({ user }: SidebarProps) {
             .filter((item) => !item.roles || item.roles.includes(role))
             .filter((item) => {
               if (item.to === "/ssh" && me && !me.features.sshEnabled) return false;
+              // The tenant.read permission key exists in every install's
+              // permission map, so the nav entry needs the feature flag too:
+              // mspEnabled is absent whenever MSP is off -> entry hidden.
+              if (item.to === "/tenants" && me && !me.features.mspEnabled) return false;
               if (item.permission && me && !me.can?.[item.permission]) return false;
               return true;
             });

@@ -284,7 +284,15 @@ export function deleteService(id: number) {
 }
 
 export function fetchMe() {
-  return apiFetch<{ id: string; email: string; name: string; role: string; can: Record<string, any>; features: { sshEnabled: boolean } }>("/api/v1/me");
+  return apiFetch<{
+    id: string;
+    email: string;
+    name: string;
+    role: string;
+    can: Record<string, any>;
+    // mspEnabled is PRESENT (true) only on MSP-licensed installs (T4).
+    features: { sshEnabled: boolean; mspEnabled?: boolean };
+  }>("/api/v1/me");
 }
 
 export function fetchPreferences() {

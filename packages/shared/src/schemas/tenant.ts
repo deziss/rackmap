@@ -86,7 +86,11 @@ export const TenantUsageDtoSchema = z.object({
   name: z.string(),
   slug: z.string(),
   enabled: z.boolean(),
+  /** Display only: the host licence stays instance-global (docs/msp.md). */
   hostCount: z.number(),
+  serviceCount: z.number(),
+  heartbeatCount: z.number(),
+  statusPageCount: z.number(),
 });
 export type TenantUsageDto = z.infer<typeof TenantUsageDtoSchema>;
 
