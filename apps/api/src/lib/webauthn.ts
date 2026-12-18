@@ -351,9 +351,9 @@ export function verifyAuthentication(params: {
     const jwk = JSON.parse(params.publicKeyJwk) as { crv?: string };
     const half = jwk.crv === "P-384" ? 48 : jwk.crv === "P-521" ? 66 : 32;
     const hash = jwk.crv === "P-384" ? "sha384" : jwk.crv === "P-521" ? "sha512" : "sha256";
-    ok = cryptoVerify(hash as never, signingInput, jwtEcdsaSigToDer(sig, half), key as never);
+    ok = cryptoVerify(hash as never, signingInput, key as never, jwtEcdsaSigToDer(sig, half));
   } else if (key.asymmetricKeyType === "rsa") {
-    ok = cryptoVerify("sha256", signingInput, sig, key as never);
+    ok = cryptoVerify("sha256", signingInput, key as never, sig);
   }
   if (!ok) throw new Error("webauthn: signature invalid");
 

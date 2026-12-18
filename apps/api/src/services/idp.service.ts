@@ -413,7 +413,7 @@ export async function verifyIdToken(
       // verifies ECDSA over DER. Converting (rather than refusing ES*) keeps
       // the algorithm set honest — the fake IdP exercises both paths.
       const sig = kt === "ec" ? jwtEcdsaSigToDer(signature, alg) : signature;
-      if (cryptoVerify(digest as never, Buffer.from(signingInput), sig, key as never)) {
+      if (cryptoVerify(digest as never, Buffer.from(signingInput), key as never, sig)) {
         verified = true;
         break;
       }
@@ -714,8 +714,11 @@ async function applyGroupMappingAtLogin(
 ): Promise<string> {
   const current = user.role ?? "viewer";
   if (!policy || !policy.groupMappingEnabled) return current;
-  const target = await computeMappedRole(idpId, groups);
-  if (target === null || target === current) return target ?? current;
+  // With the engine ON, an unmatched user resolves to the JIT default role —
+  // that is the demotion path: leave "rack-admins", drop back to the baseline
+  // on your next login (which is why mapping ON never keeps stale grants).
+  const target = (await computeMappedRole(idpId, groups)) ?? (policy.jitDefaultRole === "editor" ? "editor" : "viewer");
+  if (target === current) return current;
   await prisma.user.update({ where: { id: user.id }, data: { role: target } });
   await writeAuditDirect({
     ctx: { actorId: user.id, actorEmail: null, ip: null },
