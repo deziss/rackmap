@@ -399,6 +399,19 @@ export const AUDIT_ACTIONS = [
   /** Password login refused because the org MFA policy passed its deadline. */
   "auth.mfa_enforced_refused",
   "auth.recovery_codes_regenerate",
+
+  // ── T4-MSP multi-tenancy ──────────────────────────────────────────────────
+  // Tenant lifecycle + membership. Branding edits are audited because a logo
+  // or email-footer change is a white-label change (what customers see).
+  "tenant.create",
+  "tenant.update",
+  "tenant.deactivate",
+  "tenant.reactivate",
+  "tenant.brand_update",
+  "tenant.member_grant",
+  "tenant.member_revoke",
+  /** A request was refused because the caller holds no right on that tenant. */
+  "tenant.forbidden",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

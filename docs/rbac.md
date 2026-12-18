@@ -87,6 +87,8 @@ by the API; the UI hides what you cannot do.
 | Bulk maintenance window (booking fleet suppression = `maintenanceWindow:create`) | ✓ | — | — |
 | Status pages: create, edit, delete, reveal / rotate token | ✓ | — | — |
 | Users, license, checkout, audit log | ✓ | — | — |
+| MSP tenants (`tenant.read`): list tenants, per-tenant usage | ✓ ⁵ | — | — |
+| MSP tenants (`tenant.manage`): create, brand, deactivate, assign members | ✓ ⁵ | — | — |
 | Approve access requests | ✓ | — | — |
 | SSH CA: view status, public key and certificates | ✓ | ✓ | ✓ |
 | SSH CA: issue a certificate for your own verified key | ✓ | ✓ | ✓ |
@@ -104,6 +106,9 @@ gid 0 makes root-equivalent on that host).
 ² Ordinary users' crontabs only. Root's crontab, `/etc/crontab`, `/etc/cron.d`, and root-equivalent users need an admin.
 ³ Not protected units (SSH, networking, D-Bus, Docker, `systemd-*`, targets, mounts).
 ⁴ Root runs requested by editors, and runbooks marked *requires approval*, wait for a different admin to approve.
+⁵ `tenant.*` exists on every install but is inert while MSP mode is off: every `/api/v1/tenants*` endpoint 404s (Enterprise
+`msp` licence flag and `MSP_ENABLED`, see [MSP tenancy](./msp.md)). What a user sees *inside* a tenant is governed by the
+same admin/editor/viewer map — tenancy scopes which rows those permissions reach, it does not widen them.
 
 Viewers and editors submit access requests for the SSH terminal and password reveal; admins approve or reject with an
 expiry window. Several features also need a Pro license — see [Licensing tiers](./licensing.md#-licensing-tiers-licencia).

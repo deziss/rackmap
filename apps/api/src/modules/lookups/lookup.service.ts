@@ -15,6 +15,7 @@ function delegate(type: LookupType) {
   return map[type] as {
     findMany: (args?: object) => Promise<{ id: number; name: string; createdAt: Date; updatedAt: Date }[]>;
     findUnique: (args: object) => Promise<{ id: number; name: string } | null>;
+    findFirst: (args?: object) => Promise<{ id: number; name: string } | null>;
     create: (args: object) => Promise<{ id: number; name: string; createdAt: Date; updatedAt: Date }>;
     update: (args: object) => Promise<{ id: number; name: string; createdAt: Date; updatedAt: Date }>;
     delete: (args: object) => Promise<{ id: number; name: string }>;
@@ -22,26 +23,33 @@ function delegate(type: LookupType) {
   };
 }
 
-export async function listLookups(type: LookupType) {
-  return delegate(type).findMany({ orderBy: { name: "asc" } });
+// T4-MSP: Locations are the one tenant-scoped lookup type (their unique is
+// (tenantId, name) now). `tenantId` is the active tenant from the seam — null
+// whenever MSP is off, in which case every filter below collapses to exactly
+// the pre-MSP query.
+const tenantScoped = (type: LookupType, tenantId: number | null) =>
+  type === "locations" && tenantId !== null ? { tenantId } : {};
+
+export async function listLookups(type: LookupType, tenantId: number | null = null) {
+  return delegate(type).findMany({ where: tenantScoped(type, tenantId), orderBy: { name: "asc" } });
 }
 
-export async function createLookup(type: LookupType, name: string) {
-  const existing = await delegate(type).findUnique({ where: { name } });
+export async function createLookup(type: LookupType, name: string, tenantId: number | null = null) {
+  const existing = await delegate(type).findFirst({ where: { name, ...tenantScoped(type, tenantId) } });
   if (existing) throw conflict(`${name} already exists`);
-  return delegate(type).create({ data: { name } });
+  return delegate(type).create({ data: { name, ...tenantScoped(type, tenantId) } });
 }
 
-export async function updateLookup(type: LookupType, id: number, name: string) {
-  const existing = await delegate(type).findUnique({ where: { id } });
+export async function updateLookup(type: LookupType, id: number, name: string, tenantId: number | null = null) {
+  const existing = await delegate(type).findFirst({ where: { id, ...tenantScoped(type, tenantId) } });
   if (!existing) throw notFound("Lookup entry");
-  const dup = await delegate(type).findUnique({ where: { name } });
+  const dup = await delegate(type).findFirst({ where: { name, ...tenantScoped(type, tenantId) } });
   if (dup && dup.id !== id) throw conflict(`${name} already exists`);
   return delegate(type).update({ where: { id }, data: { name } });
 }
 
-export async function deleteLookup(type: LookupType, id: number) {
-  const existing = await delegate(type).findUnique({ where: { id } });
+export async function deleteLookup(type: LookupType, id: number, tenantId: number | null = null) {
+  const existing = await delegate(type).findFirst({ where: { id, ...tenantScoped(type, tenantId) } });
   if (!existing) throw notFound("Lookup entry");
   // Check for referencing servers using the Server table
   const fkCol = {

@@ -30,8 +30,8 @@ type UserWithAdminFields = {
  * demanding a cookie session — that is what lets a Bearer API key satisfy the
  * same route guards as a browser session.
  */
-export async function requireSession(c: Context, next: Next) {
-  if (c.get("user")) return next();
+export async function authenticate(c: Context): Promise<Response | null> {
+  if (c.get("user")) return null;
 
   const session = await auth.api.getSession({
     headers: c.req.raw.headers,
@@ -55,6 +55,13 @@ export async function requireSession(c: Context, next: Next) {
     name: u.name,
     role: u.role ?? "viewer",
   });
+  return null;
+}
+
+/** Require a valid, non-banned caller: 401 if absent, 403 if banned. */
+export async function requireSession(c: Context, next: Next) {
+  const err = await authenticate(c);
+  if (err) return err;
   return next();
 }
 

@@ -48,6 +48,7 @@ import {
   getDiscoveryPolicy,
 } from "../../lib/outbound-http.js";
 import { acquireJobLock, releaseJobLock, renewJobLock } from "../job-lock.service.js";
+import { isMspEnabled } from "../../lib/tenant.js";
 import { writeAuditDirect, type AuditCtx } from "../../lib/audit.js";
 import { conflict } from "../../lib/errors.js";
 
@@ -321,6 +322,8 @@ export interface StartScanArgs {
   ports: number[];
   ctx: AuditCtx;
   sshBannerPorts?: number[];
+  /** MSP: the tenant the scan runs in. Null (flag off) leaves the row default. */
+  tenantId?: number | null;
 }
 
 export interface StartScanResult {
@@ -442,6 +445,7 @@ export async function startScan(args: StartScanArgs): Promise<StartScanResult> {
         totalAddresses: addressCount,
         totalProbes: probes,
         createdBy: args.ctx.actorEmail ?? null,
+        ...(args.tenantId !== null && args.tenantId !== undefined ? { tenantId: args.tenantId } : {}),
       },
     });
     scanId = row.id;
@@ -491,6 +495,7 @@ export async function startScan(args: StartScanArgs): Promise<StartScanResult> {
 
 interface ResultBufferRow {
   scanId: number;
+  tenantId: number;
   address: string;
   port: number;
   reachable: boolean;
@@ -537,6 +542,9 @@ async function runScan(scanId: number, cidr: Cidr, canonical: string, lockName: 
   try {
     const row = await prisma.discoveryScan.findUnique({ where: { id: scanId } });
     if (!row) return;
+    // MSP: every result row inherits the scan's tenant, so a tenant's triage
+    // table only ever shows its own discoveries.
+    const scanTenantId = row.tenantId;
     const ports = (Array.isArray(row.ports) ? (row.ports as unknown[]) : [])
       .filter((p): p is number => typeof p === "number" && p >= 1 && p <= 65535)
       .sort((a, b) => a - b);
@@ -644,6 +652,7 @@ async function runScan(scanId: number, cidr: Cidr, canonical: string, lockName: 
 
             buffer.push({
               scanId,
+              tenantId: scanTenantId,
               address,
               port,
               reachable: probe.reachable,
@@ -726,8 +735,16 @@ export async function annotateKnownServers(scanId: number): Promise<number> {
     distinct: ["address"],
   });
   if (rows.length === 0) return 0;
+  const mspOn = await isMspEnabled();
+  const scanRow = mspOn
+    ? await prisma.discoveryScan.findUnique({ where: { id: scanId }, select: { tenantId: true } })
+    : null;
   const servers = await prisma.server.findMany({
-    where: { deletedAt: null, ip: { in: rows.map((r) => r.address) } },
+    where: {
+      deletedAt: null,
+      ip: { in: rows.map((r) => r.address) },
+      ...(scanRow ? { tenantId: scanRow.tenantId } : {}),
+    },
     select: { id: true, ip: true },
   });
   const byIp = new Map<string, number>();

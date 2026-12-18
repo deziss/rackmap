@@ -25,6 +25,7 @@ import { evaluateCheck, type CheckOutcome } from "./check-engine.js";
 import { ComplianceProbeError, parseComplianceTranscript } from "./transcript.js";
 import { COMPLIANCE_MAX_OUTPUT_BYTES, COMPLIANCE_PROBE_SCRIPT } from "./probe-script.js";
 import { appliesToHost, loadHostAttributes, resolveApplicableServerIds, type HostAttributes } from "./applicability.js";
+import { isMspEnabled } from "../../lib/tenant.js";
 
 /**
  * Compliance scanning: run the FIXED probe on a host, evaluate every enabled
@@ -139,9 +140,11 @@ export function toViolationDto(row: {
 }
 
 export async function toPolicyDto(row: PolicyRow, hostCache?: HostAttributes[]): Promise<CompliancePolicyDto> {
+  const mspOn = await isMspEnabled();
+  const sc = policyScope(row, mspOn);
   const applicable = hostCache
-    ? hostCache.filter((h) => appliesToHost({ scope: policyScope(row).scope, scopeValues: policyScope(row).scopeValues }, h)).length
-    : (await resolveApplicableServerIds(policyScope(row))).length;
+    ? hostCache.filter((h) => appliesToHost(sc, h)).length
+    : (await resolveApplicableServerIds(sc)).length;
   const [counts, open] = await Promise.all([
     prisma.complianceCheckResult.groupBy({ by: ["status"], where: { policyId: row.id }, _count: { _all: true } }),
     prisma.complianceViolation.count({ where: { policyId: row.id, resolvedAt: null } }),
@@ -166,9 +169,10 @@ export async function toPolicyDto(row: PolicyRow, hostCache?: HostAttributes[]):
   };
 }
 
-function policyScope(row: PolicyRow): { scope: (typeof COMPLIANCE_SCOPES)[number]; scopeValues: string[] } {
+/** mspOn: tenant coherence is only enforced when MSP is on (flag-off invariant). */
+function policyScope(row: PolicyRow, mspOn = false): { scope: (typeof COMPLIANCE_SCOPES)[number]; scopeValues: string[]; tenantId?: number } {
   const scope = (COMPLIANCE_SCOPES as readonly string[]).includes(row.scope) ? (row.scope as (typeof COMPLIANCE_SCOPES)[number]) : "all";
-  return { scope, scopeValues: jsonScopeValues(row.scopeValues) };
+  return { scope, scopeValues: jsonScopeValues(row.scopeValues), ...(mspOn ? { tenantId: row.tenantId } : {}) };
 }
 function policyScopeSeverity(row: PolicyRow): ComplianceSeverity {
   return isSeverity(row.severity) ? row.severity : "warning";
@@ -265,12 +269,16 @@ export async function closeViolationsForPolicy(policyId: number, reason: "disabl
 
 /** Enabled, non-deleted policies whose scope contains this host, typed. */
 export async function applicablePoliciesForHost(host: HostAttributes): Promise<{ row: PolicyRow; check: CompliancePolicyCheck }[]> {
-  const rows = await prisma.compliancePolicy.findMany({ where: { enabled: true, deletedAt: null }, orderBy: { id: "asc" } });
+  const mspOn = await isMspEnabled();
+  const rows = await prisma.compliancePolicy.findMany({
+    where: { enabled: true, deletedAt: null, ...(mspOn ? { tenantId: host.tenantId } : {}) },
+    orderBy: { id: "asc" },
+  });
   const out: { row: PolicyRow; check: CompliancePolicyCheck }[] = [];
   for (const row of rows) {
     const check = asPolicyCheck(row.checkKind, row.checkArgs);
     if (!check) continue; // a corrupt policy is skipped, never guessed at; the route 422s it on edits
-    if (appliesToHost(policyScope(row), host)) out.push({ row, check });
+    if (appliesToHost(policyScope(row, mspOn), host)) out.push({ row, check });
   }
   return out;
 }
@@ -344,13 +352,14 @@ export async function scanServer(
 ): Promise<ComplianceScanResponse> {
   const server = await prisma.server.findFirst({
     where: { id: serverId, deletedAt: null },
-    select: { id: true, hostname: true, environment: true, location: { select: { name: true } }, tags: { select: { tag: { select: { name: true } } } } },
+    select: { id: true, hostname: true, environment: true, tenantId: true, location: { select: { name: true } }, tags: { select: { tag: { select: { name: true } } } } },
   });
   if (!server) throw notFound("Server");
   const host: HostAttributes = {
     id: server.id,
     hostname: server.hostname,
     environment: server.environment,
+    tenantId: server.tenantId,
     locationName: server.location?.name ?? null,
     tagNames: server.tags.map((t) => t.tag.name),
   };
@@ -439,9 +448,9 @@ export interface FleetScanResult {
  * reported down is skipped rather than waited on, and one failed host never
  * stops the sweep. Verdict counters for each host come from the store step.
  */
-export async function scanFleet(serverIds?: number[], opts: { skipDown?: boolean } = {}): Promise<FleetScanResult> {
+export async function scanFleet(serverIds?: number[], opts: { skipDown?: boolean; tenantId?: number | null } = {}): Promise<FleetScanResult> {
   const out: FleetScanResult = { scanned: 0, failed: 0, skipped: 0, newViolations: 0, resolvedViolations: 0 };
-  const hosts = await loadHostAttributes(serverIds);
+  const hosts = await loadHostAttributes(serverIds, opts.tenantId ?? null);
   const queue = [...hosts];
   const workers = Array.from({ length: Math.min(FLEET_CONCURRENCY, queue.length || 1) }, async () => {
     for (;;) {

@@ -122,6 +122,20 @@ export const EnvSchema = z.object({
   STATUS_PAGE_CACHE_SECONDS: z.coerce.number().int().min(0).max(3600).default(30),
   /** Anonymous requests per peer per minute across all public status pages. */
   STATUS_PAGE_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(10_000).default(120),
+  // ── T4-MSP multi-tenancy ──────────────────────────────────────────────────
+  /**
+   * Belt-and-braces OFF switch for MSP mode. The real gate is the Enterprise
+   * `msp` licence flag; MSP_ENABLED=false forces tenancy off even with a
+   * valid licence (so an operator can disable it without waiting on billing).
+   * It can never switch tenancy ON by itself.
+   */
+  MSP_ENABLED: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /** Ceiling on ENABLED tenants; creating past it is refused. Existing
+   *  over-limit tenants keep working (nothing is deleted by a limit change). */
+  MSP_MAX_TENANTS: z.coerce.number().int().min(1).max(10_000).default(50),
   // How long a background job's database lease stays valid before another replica
   // may take it (services/job-lock.service.ts). The holder renews it every TTL/3
   // while the job is running, so in practice it only ever expires when that process

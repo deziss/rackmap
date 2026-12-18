@@ -65,6 +65,7 @@ export function sha256(text: string): string {
 
 export interface RunbookSnapshotSource {
   id: number;
+  tenantId: number;
   version: number;
   script: string;
   interpreter: string;
@@ -98,6 +99,7 @@ export async function insertRun(input: InsertRunInput): Promise<number> {
     const run = await tx.runbookRun.create({
       data: {
         runbookId: runbook.id,
+        tenantId: runbook.tenantId,
         runbookVersion: runbook.version,
         scriptSnapshot: runbook.script,
         interpreter: runbook.interpreter,

@@ -44,7 +44,7 @@ import {
 } from "./alerting/license.js";
 import { policyForChannel, publicBaseUrl, sendFormatted, toFormatChannel, type SendOutcome } from "./alerting/send.js";
 import { recordChannelHealth } from "./alerting/dispatcher.js";
-import { isEmailConfigured } from "./email.service.js";
+import { emailBrandCtx, isEmailConfigured } from "./email.service.js";
 import type { ChannelSecret, FormatChannel, FormatEvent } from "./alerting/types.js";
 
 /**
@@ -209,9 +209,12 @@ function filtersJson(f: unknown): Prisma.InputJsonValue | typeof Prisma.DbNull {
 
 // ─── CRUD ────────────────────────────────────────────────────────────────────
 
-export async function listChannels(): Promise<AlertChannelListResponse> {
+export async function listChannels(tenantId: number | null = null): Promise<AlertChannelListResponse> {
   const [rows, licensed, multi] = await Promise.all([
-    prisma.alertChannel.findMany({ orderBy: [{ managedBy: "asc" }, { id: "asc" }] }),
+    prisma.alertChannel.findMany({
+      where: tenantId !== null ? { tenantId } : {},
+      orderBy: [{ managedBy: "asc" }, { id: "asc" }],
+    }),
     getLicensedChannelIds(),
     isMultiChannelLicensed(),
   ]);
@@ -238,7 +241,7 @@ export async function getChannel(id: number): Promise<AlertChannelDto> {
   return toChannelDto(row, licensed);
 }
 
-export async function createChannel(input: AlertChannelCreateInput, actorId: string | null): Promise<AlertChannelDto> {
+export async function createChannel(input: AlertChannelCreateInput, actorId: string | null, tenantId: number | null = null): Promise<AlertChannelDto> {
   const { secret, config } = splitInput(input);
   const n: Normalized = {
     secret: secret as ChannelSecret,
@@ -249,6 +252,7 @@ export async function createChannel(input: AlertChannelCreateInput, actorId: str
 
   const row = await prisma.alertChannel.create({
     data: {
+      ...(tenantId !== null ? { tenantId } : {}),
       name: input.name,
       type: input.type,
       enabled: input.enabled ?? true,
@@ -399,9 +403,9 @@ export async function listDeliveries(channelId: number, q: AlertDeliveryListQuer
   };
 }
 
-export async function listEvents(q: AlertEventListQuery): Promise<AlertEventListResponse> {
+export async function listEvents(q: AlertEventListQuery, tenantId: number | null = null): Promise<AlertEventListResponse> {
   const rows = await prisma.alertEvent.findMany({
-    where: { ...(q.type ? { type: q.type } : {}), ...(q.cursor ? { id: { lt: q.cursor } } : {}) },
+    where: { ...(tenantId !== null ? { tenantId } : {}), ...(q.type ? { type: q.type } : {}), ...(q.cursor ? { id: { lt: q.cursor } } : {}) },
     include: {
       deliveries: {
         select: { id: true, channelId: true, status: true, attempts: true, lastStatusCode: true, channel: { select: { name: true, type: true } } },
@@ -463,10 +467,19 @@ const SERVER_EVENT_TYPES: readonly string[] = [
 
 /** Channels this server's alerts would reach (filters evaluated against its tags/environment). */
 export async function channelsForServer(serverId: number): Promise<ServerAlertChannelDto[]> {
-  const server = await prisma.server.findUnique({ where: { id: serverId }, select: { id: true } });
+  const server = await prisma.server.findUnique({ where: { id: serverId }, select: { id: true, tenantId: true } });
   if (!server) throw notFound("Server");
+  // T4-MSP: mirror emitAlert's dispatch rule — own channels plus the
+  // instance-wide env-managed ones from the default tenant. Flag-off: `{}`.
+  const { isMspEnabled, DEFAULT_TENANT_ID } = await import("../lib/tenant.js");
+  const mspOn = await isMspEnabled();
+  const tenantFilter = !mspOn
+    ? {}
+    : server.tenantId === DEFAULT_TENANT_ID
+      ? { tenantId: DEFAULT_TENANT_ID }
+      : { OR: [{ tenantId: server.tenantId }, { tenantId: DEFAULT_TENANT_ID, managedBy: "env" }] };
   const [rows, licensed, scope] = await Promise.all([
-    prisma.alertChannel.findMany({ orderBy: { id: "asc" } }),
+    prisma.alertChannel.findMany({ where: tenantFilter, orderBy: { id: "asc" } }),
     getLicensedChannelIds(),
     resolveEventScope({ serverId }),
   ]);
@@ -507,11 +520,11 @@ function testEvent(channelName: string, type: AlertChannelType, id: number, now:
   };
 }
 
-async function sendTest(channel: FormatChannel, managedBy: string, secret: ChannelSecret, event: FormatEvent, deliveryId: string): Promise<SendOutcome> {
+async function sendTest(channel: FormatChannel, managedBy: string, secret: ChannelSecret, event: FormatEvent, deliveryId: string, testBrandTenantId?: number): Promise<SendOutcome> {
   const formatter = formatterFor(channel.type);
   if (!formatter) return { ok: false, retryable: false, statusCode: null, error: "Unknown channel type" };
   const policy = policyForChannel({ managedBy });
-  const ctx = { deliveryId, now: new Date(), baseUrl: publicBaseUrl() };
+  const ctx = { deliveryId, now: new Date(), baseUrl: publicBaseUrl(), ...(await emailBrandCtx(testBrandTenantId)) };
   const req = formatter.format(event, channel, secret, ctx);
   if (req.kind === "skip") return { ok: false, retryable: false, statusCode: null, error: req.reason };
   const out = await sendFormatted(req, formatter, policy);
@@ -570,7 +583,7 @@ export async function testChannel(target: number | AlertChannelCreateInput): Pro
   const delivery = await prisma.alertDelivery.create({
     data: { eventId: eventRow.id, channelId: row.id, status: "sending", lockedBy: "test", maxAttempts: 1, lockedUntil: new Date(now.getTime() + 60_000) },
   });
-  const out = await sendTest(toFormatChannel(row), row.managedBy, opened.secret, { ...ev, id: eventRow.id }, String(delivery.id));
+  const out = await sendTest(toFormatChannel(row), row.managedBy, opened.secret, { ...ev, id: eventRow.id }, String(delivery.id), row.tenantId);
   await prisma.alertDelivery.update({
     where: { id: delivery.id },
     data: {

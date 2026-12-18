@@ -319,7 +319,8 @@ function Footer({ page, hasToken, onForget }: { page: PublicStatusPageResponse; 
         </p>
       )}
       <div className="flex items-center justify-between text-[11px] text-slate-500">
-        <span>RackMap</span>
+        {/* T4-MSP white-label: the tenant's brand line replaces the RackMap credit. */}
+        <span>{page.brand ?? "RackMap"}</span>
         {hasToken && (
           <button onClick={onForget} className="hover:text-slate-300 transition-colors">
             Forget this access link on this device

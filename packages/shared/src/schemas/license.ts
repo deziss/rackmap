@@ -16,6 +16,9 @@ export const LicenseFeatureSchema = z.enum([
   "patch_management",
   "drift_detection",
   "access_expiry",
+  // T4-MSP: per-client tenancy + white-labelling. Enterprise-only; every
+  // other feature map in license.service.ts resolves it to false.
+  "msp",
 ]);
 export type LicenseFeature = z.infer<typeof LicenseFeatureSchema>;
 

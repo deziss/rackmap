@@ -77,6 +77,9 @@ model User {
   /// writes N rows and never lockouts anyone mid-grace-window.
   mfaDeadlineAt    DateTime?
 
+  // ── T4-MSP tenancy: per-tenant role assignments (Users stay GLOBAL) ──
+  tenantMemberships      UserTenantRole[]
+
   @@map("user")
 }
 
@@ -208,11 +211,17 @@ model AllocatedTo {
 
 model Location {
   id        Int      @id @default(autoincrement())
-  name      String   @unique
+  // T4-MSP tenancy. Unique name becomes per-tenant (see TenantLocations).
+  tenantId  Int      @default(1)
+  tenant    Tenant   @relation("LocationTenant", fields: [tenantId], references: [id], onDelete: Restrict)
+  name      String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   servers   Server[]
   racks     Rack[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
 }
 
 /// DCIM-lite rack (T2-12). Deliberately minimal — the question it answers is
@@ -220,6 +229,9 @@ model Location {
 /// out of scope on purpose (roadmap §7: we do not compete with NetBox on DCIM).
 model Rack {
   id         Int       @id @default(autoincrement())
+  // T4-MSP tenancy.
+  tenantId   Int       @default(1)
+  tenant     Tenant    @relation("RackTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   name       String
   /// Short label for elevation headers and pickers, e.g. "R04". Optional.
   code       String?
@@ -236,6 +248,7 @@ model Rack {
 
   @@unique([locationId, name])
   @@index([locationId])
+  @@index([tenantId])
 }
 
 model ServerType {
@@ -276,6 +289,9 @@ model ServerTag {
 // ─── Inventory ───────────────────────────────────────────────────────────────
 model Server {
   id                Int            @id @default(autoincrement())
+  // ── T4-MSP tenancy (flag-off: always the reserved default tenant) ──
+  tenantId          Int            @default(1)
+  tenant            Tenant         @relation("ServerTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   hostname          String
   ip                String
   username          String
@@ -387,6 +403,7 @@ model Server {
   @@index([serverTypeId])
   @@index([networkTypeId])
   @@index([deletedAt])
+  @@index([tenantId, deletedAt])
   @@index([hostname])
   @@index([ip])
   @@index([rackId])
@@ -426,6 +443,9 @@ model AuditLog {
   action     String
   entity     String?
   entityId   String?
+  /// T4-MSP: the tenant the request resolved to, when one did. Plain id, no FK —
+  /// audit rows must survive everything.
+  tenantId   Int?
   actorId    String?
   actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
   /// Snapshot — survives user deletion
@@ -442,6 +462,7 @@ model AuditLog {
   @@index([createdAt])
   @@index([actorId])
   @@index([category, createdAt])
+  @@index([tenantId, createdAt])
 }
 
 // ─── Access Requests (viewer approval for SSH / password reveal) ─────────────
@@ -528,6 +549,9 @@ model NotificationPreference {
 // ─── Services ────────────────────────────────────────────────────────────────
 model Service {
   id           Int     @id @default(autoincrement())
+  // T4-MSP tenancy.
+  tenantId     Int     @default(1)
+  tenant       Tenant  @relation("ServiceTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   serviceName  String  @map("service_name")
   serviceType  String? @map("service_type")
   serverIp     String? @map("server_ip")
@@ -566,6 +590,7 @@ model Service {
   accessRequests AccessRequest[]
   statusChecks   StatusCheck[]
 
+  @@index([tenantId, deletedAt])
   @@map("services")
 }
 
@@ -749,6 +774,9 @@ model SchedulerLock {
 
 model AlertChannel {
   id                  Int             @id @default(autoincrement())
+  // T4-MSP tenancy: a channel belongs to one client's notifications.
+  tenantId            Int             @default(1)
+  tenant              Tenant          @relation("AlertChannelTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   name                String
   /// ALERT_CHANNEL_TYPES: slack | teams | discord | pagerduty | telegram | webhook | email
   type                String
@@ -788,6 +816,9 @@ model AlertChannel {
 
 model AlertEvent {
   id           Int             @id @default(autoincrement())
+  // T4-MSP tenancy: denormalised from the subject resource where one exists.
+  tenantId     Int             @default(1)
+  tenant       Tenant          @relation("AlertEventTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   /// ALERT_EVENT_TYPES
   type         String
   /// ALERT_SEVERITIES
@@ -843,6 +874,9 @@ model AlertDelivery {
 
 model Heartbeat {
   id                Int             @id @default(autoincrement())
+  // T4-MSP tenancy.
+  tenantId          Int             @default(1)
+  tenant            Tenant          @relation("HeartbeatTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   name              String
   description       String?
   /// sha256 hex of the ping token — the lookup key; the raw token is never stored in clear
@@ -886,6 +920,7 @@ model Heartbeat {
   @@index([status, alertAt])
   @@index([status, expectedAt])
   @@index([serverId])
+  @@index([tenantId])
   @@map("heartbeat")
 }
 
@@ -911,7 +946,10 @@ model HeartbeatPing {
 
 model Runbook {
   id                  Int          @id @default(autoincrement())
-  name                String       @unique
+  // T4-MSP tenancy. Name uniqueness became per-tenant when tenancy landed.
+  tenantId            Int          @default(1)
+  tenant              Tenant       @relation("RunbookTenant", fields: [tenantId], references: [id], onDelete: Restrict)
+  name                String
   description         String?
   script              String
   /// "bash" | "sh"
@@ -950,12 +988,16 @@ model Runbook {
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
 
+  @@unique([tenantId, name])
   @@index([scheduleEnabled, nextScheduledAt])
   @@map("runbook")
 }
 
 model RunbookRun {
   id                Int                 @id @default(autoincrement())
+  // T4-MSP tenancy: denormalised from the parent runbook for cheap filtering.
+  tenantId          Int                 @default(1)
+  tenant            Tenant              @relation("RunbookRunTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   runbookId         Int
   runbook           Runbook             @relation(fields: [runbookId], references: [id], onDelete: Restrict)
   // Snapshot of the runbook at request time, so edits never change a queued run.
@@ -1400,6 +1442,9 @@ model GpuPrice {
 
 model MaintenanceWindow {
   id          Int      @id @default(autoincrement())
+  // T4-MSP tenancy.
+  tenantId    Int      @default(1)
+  tenant      Tenant   @relation("MaintenanceWindowTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   name        String
   description String?
   /// "one_off" | "recurring"
@@ -1675,6 +1720,9 @@ model EscalationStepDelivery {
 
 model StatusPage {
   id           Int      @id @default(autoincrement())
+  // T4-MSP tenancy: the page carries its tenant's brand as well as its own.
+  tenantId     Int      @default(1)
+  tenant       Tenant   @relation("StatusPageTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   name         String
   /// URL segment: /status/:slug. Unique among non-deleted pages.
   slug         String   @unique
@@ -2446,7 +2494,10 @@ model ReportArtifact {
 /// checking this" control.
 model CompliancePolicy {
   id          Int      @id @default(autoincrement())
-  name        String   @unique
+  // T4-MSP tenancy. Name uniqueness became per-tenant.
+  tenantId    Int      @default(1)
+  tenant      Tenant   @relation("CompliancePolicyTenant", fields: [tenantId], references: [id], onDelete: Restrict)
+  name        String
   description String?
   /// Closed check set: "sshd_option" | "ntp_synchronized" | "timezone"
   checkKind   String
@@ -2476,6 +2527,7 @@ model CompliancePolicy {
   updatedAt   DateTime @updatedAt
   deletedAt   DateTime?
 
+  @@unique([tenantId, name])
   @@index([enabled, deletedAt])
   @@index([checkKind])
   @@map("compliance_policy")
@@ -2555,6 +2607,9 @@ model ComplianceViolation {
 /// fleet password, so one credential row deliberately serves many servers.
 model BmcCredential {
   id       Int    @id @default(autoincrement())
+  // T4-MSP tenancy: credentials are per-client.
+  tenantId Int    @default(1)
+  tenant   Tenant @relation("BmcCredentialTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   name     String
   /// "redfish" (HTTPS to the BMC) | "ipmi" (ipmitool LAN over UDP 623).
   provider String
@@ -2828,6 +2883,9 @@ model BackupObjectCopy {
 /// one network double the packet rate against the operator's own gear.
 model DiscoveryScan {
   id        Int    @id @default(autoincrement())
+  // T4-MSP tenancy.
+  tenantId  Int    @default(1)
+  tenant    Tenant @relation("DiscoveryScanTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   /// Normalised CIDR, e.g. "10.0.5.0/24". Also the lock key suffix.
   cidr      String
   /// TCP ports probed on every address (JSON array of ints), e.g. [22].
@@ -2871,6 +2929,9 @@ model DiscoveryScan {
 /// public PTR record. Nothing below can execute anything.
 model DiscoveryResult {
   id      Int  @id @default(autoincrement())
+  // T4-MSP tenancy: denormalised from the scan.
+  tenantId Int     @default(1)
+  tenant   Tenant  @relation("DiscoveryResultTenant", fields: [tenantId], references: [id], onDelete: Restrict)
   scanId  Int
   scan    DiscoveryScan @relation(fields: [scanId], references: [id], onDelete: Cascade)
   /// Normalised IP literal (RFC 5952 for v6).
@@ -2929,7 +2990,10 @@ model DiscoveryIgnored {
 /// regions, and the last-run summary.
 model CloudSyncConfig {
   id   Int    @id @default(autoincrement())
-  name String @unique
+  // T4-MSP tenancy. Name uniqueness became per-tenant.
+  tenantId Int      @default(1)
+  tenant   Tenant   @relation("CloudSyncConfigTenant", fields: [tenantId], references: [id], onDelete: Restrict)
+  name String
   /// API dialect: "hetzner" | "digitalocean" | "ovh" | "aws" | "gcp".
   /// Only providers in the implemented set can be created (enforced in the
   /// service and the picker); an unimplemented dialect must never appear.
@@ -2959,6 +3023,7 @@ model CloudSyncConfig {
 
   runs CloudSyncRun[]
 
+  @@unique([tenantId, name])
   @@index([provider])
   @@map("cloud_sync_config")
 }
@@ -3317,4 +3382,78 @@ model Passkey {
 
   @@index([userId])
   @@map("passkey")
+}
+
+// ─── T4-MSP multi-tenancy ────────────────────────────────────────────────────
+/// One CLIENT of the MSP instance. Tenant rows are never hard-deleted —
+/// `enabled: false` hides everything (the honest alternative to deleting a
+/// customer's inventory). `id` is an autoincrement int so the tenantId column
+/// on scoped tables stays a small int, and row estimates stay sane at 10^2
+/// tenants (MSP_MAX_TENANTS defaults to 50).
+///
+/// The reserved `default` tenant (slug "default", created + backfilled in
+/// migration 20261221000000_t4_msp_tenancy) holds every row that predates
+/// tenancy. While the `msp` licence flag is off it is the ONLY tenant the API
+/// resolves, every request lands in it, and `tenantId` never appears in a
+/// response — which is what makes flag-off behaviour byte-identical to
+/// pre-tenancy RackMap.
+model Tenant {
+  id      Int     @id @default(autoincrement())
+  name    String
+  /// URL segment + the identity operators type in the switcher. Case-unique.
+  slug    String  @unique
+  /// White-label brand pack: displayName/logoUrl/accentColor/emailFromName/
+  /// emailFooter/statusPageBrand. JSON text so branding edits never migrate.
+  brandingJson String @default("{}")
+  /// Uploaded logo bytes (png/jpeg/webp, cap enforced in the route, 256 KiB).
+  /// Kept in the database rather than the filesystem: it must be served
+  /// anonymously next to public status pages and survive container rebuilds.
+  logoBytes      Bytes?
+  logoContentType String?
+  /// false = hidden everywhere (lists, switcher, status pages, email), rows kept.
+  enabled Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Back-relations for every tenant-scoped table (see each model's tenantId).
+  servers           Server[]            @relation("ServerTenant")
+  locations         Location[]          @relation("LocationTenant")
+  racks             Rack[]              @relation("RackTenant")
+  alertChannels     AlertChannel[]      @relation("AlertChannelTenant")
+  alertEvents       AlertEvent[]        @relation("AlertEventTenant")
+  maintenanceWindows MaintenanceWindow[] @relation("MaintenanceWindowTenant")
+  runbooks          Runbook[]           @relation("RunbookTenant")
+  runbookRuns       RunbookRun[]        @relation("RunbookRunTenant")
+  discoveryScans    DiscoveryScan[]     @relation("DiscoveryScanTenant")
+  discoveryResults  DiscoveryResult[]   @relation("DiscoveryResultTenant")
+  cloudSyncConfigs  CloudSyncConfig[]   @relation("CloudSyncConfigTenant")
+  compliancePolicies CompliancePolicy[] @relation("CompliancePolicyTenant")
+  statusPages       StatusPage[]        @relation("StatusPageTenant")
+  bmcCredentials    BmcCredential[]     @relation("BmcCredentialTenant")
+  services          Service[]           @relation("ServiceTenant")
+  heartbeats        Heartbeat[]         @relation("HeartbeatTenant")
+  members           UserTenantRole[]
+
+  @@map("tenant")
+}
+
+/// "admin in tenant A, nothing in tenant B". The pair (userId, tenantId)
+/// stores the per-tenant role; the GLOBAL User.role still decides WHICH
+/// actions a user may take at all (RBAC matrix unchanged), this table decides
+/// WHERE. A user with no rows here sees only the default tenant when MSP mode
+/// is on — see lib/tenant.ts resolveTenantSet().
+model UserTenantRole {
+  id       Int    @id @default(autoincrement())
+  userId   String
+  user     User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tenantId Int
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// "admin" | "member" | "viewer" — the seat the MSP gives this person AT
+  /// this client. Enforced by the tenantScope seam, not by the RBAC matrix.
+  role     String @default("member")
+  createdAt DateTime @default(now())
+
+  @@unique([userId, tenantId])
+  @@index([tenantId])
+  @@map("user_tenant_role")
 }

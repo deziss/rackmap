@@ -241,6 +241,10 @@ export const PublicStatusPageResponse = z.object({
   description: z.string().nullable(),
   accentColor: z.string().nullable(),
   logoUrl: z.string().nullable(),
+  /** T4-MSP: the tenant's white-label brand line ("Monitoring by AcmeOps").
+   *  OMITTED while MSP is off or when the tenant set no statusPageBrand, so a
+   *  flag-off payload is byte-identical to the pre-tenancy response. */
+  brand: z.string().optional(),
   /** Instant this payload was built, so a cached page can say "updated …". */
   generatedAt: z.string(),
   historyDays: z.number().int(),

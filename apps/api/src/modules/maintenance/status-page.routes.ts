@@ -12,6 +12,7 @@ import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { activeTenantId, isMspEnabled, tenantWhere } from "../../lib/tenant.js";
 import { validationError, conflict, notFound } from "../../lib/errors.js";
 import {
   generateStatusPageToken,
@@ -39,14 +40,16 @@ type ComponentInput = StatusPageCreateInput["components"][number];
  * host would render an "unknown" box forever with no clue why, and a component
  * without a target would publish a name attached to nothing.
  */
-async function assertComponentsResolve(components: ComponentInput[]): Promise<void> {
+/** MSP: page components may only reference rows in the page's own tenant. */
+async function assertComponentsResolve(components: ComponentInput[], tenantId: number | null = null): Promise<void> {
+  const tf = tenantId !== null ? { tenantId } : {};
   const serverIds = components.map((c) => c.serverId).filter((x): x is number => x !== undefined);
   const serviceIds = components.map((c) => c.serviceId).filter((x): x is number => x !== undefined);
   const heartbeatIds = components.map((c) => c.heartbeatId).filter((x): x is number => x !== undefined);
   const [servers, services, heartbeats] = await Promise.all([
-    serverIds.length ? prisma.server.count({ where: { id: { in: serverIds }, deletedAt: null } }) : 0,
-    serviceIds.length ? prisma.service.count({ where: { id: { in: serviceIds }, deletedAt: null } }) : 0,
-    heartbeatIds.length ? prisma.heartbeat.count({ where: { id: { in: heartbeatIds } } }) : 0,
+    serverIds.length ? prisma.server.count({ where: { id: { in: serverIds }, deletedAt: null, ...tf } }) : 0,
+    serviceIds.length ? prisma.service.count({ where: { id: { in: serviceIds }, deletedAt: null, ...tf } }) : 0,
+    heartbeatIds.length ? prisma.heartbeat.count({ where: { id: { in: heartbeatIds }, ...tf } }) : 0,
   ]);
   if (servers !== new Set(serverIds).size) throw validationError("One or more selected servers no longer exist");
   if (services !== new Set(serviceIds).size) throw validationError("One or more selected services no longer exist");
@@ -84,7 +87,9 @@ export const statusPageRoutes = new Hono()
   .use(requireSession)
 
   .get("/", requirePermission({ statusPage: ["read"] }), async (c) => {
-    const rows = await prisma.statusPage.findMany({ orderBy: { name: "asc" }, select: STATUS_PAGE_SELECT });
+    // MSP: pages are per-tenant (slugs stay globally unique — they are public
+    // URL segments, so no client may squat another client's name).
+    const rows = await prisma.statusPage.findMany({ where: await tenantWhere(c), orderBy: { name: "asc" }, select: STATUS_PAGE_SELECT });
     const items: StatusPageDto[] = [];
     for (const r of rows) items.push(await withSourceNames(toStatusPageDto(r)));
     const body: StatusPageListResponse = { items, total: items.length };
@@ -106,7 +111,7 @@ export const statusPageRoutes = new Hono()
     zValidator("json", StatusPageCreateInput),
     async (c) => {
       const input = c.req.valid("json");
-      await assertComponentsResolve(input.components);
+      await assertComponentsResolve(input.components, await activeTenantId(c));
       assertNoDuplicateComponents(input.components);
       if (await prisma.statusPage.findUnique({ where: { slug: input.slug }, select: { id: true } })) {
         throw conflict(`A status page with the slug "${input.slug}" already exists`);
@@ -136,6 +141,7 @@ export const statusPageRoutes = new Hono()
           historyDays: input.historyDays,
           enabled: input.enabled,
           createdById: ctx.actorId ?? null,
+          ...(await tenantWhere(c)),
         },
         select: STATUS_PAGE_SELECT,
       });
@@ -174,7 +180,7 @@ export const statusPageRoutes = new Hono()
       if (!before) throw notFound("Status page");
 
       if (input.components) {
-        await assertComponentsResolve(input.components);
+        await assertComponentsResolve(input.components, (await isMspEnabled()) ? before.tenantId : null);
         assertNoDuplicateComponents(input.components);
       }
       if (input.slug && input.slug !== before.slug) {

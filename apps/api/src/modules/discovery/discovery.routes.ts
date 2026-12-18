@@ -39,6 +39,7 @@ import {
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { AppError } from "../../lib/errors.js";
 import { rateLimit } from "../../middleware/rate-limit.js";
 import { ScanPolicyError, discoveryLimits, requestLocalCancel, startScan } from "../../services/discovery/scan.service.js";
@@ -95,7 +96,7 @@ export const discoveryRoutes = new Hono()
     async (c) => {
       const { cidr, ports, sshBannerPorts } = c.req.valid("json");
       try {
-        const result = await startScan({ cidr, ports, sshBannerPorts, ctx: getAuditCtx(c) });
+        const result = await startScan({ cidr, ports, sshBannerPorts, ctx: getAuditCtx(c), tenantId: await activeTenantId(c) });
         return c.json(result, 202);
       } catch (err) {
         return policyFailure(c, err);
@@ -106,7 +107,7 @@ export const discoveryRoutes = new Hono()
   .get("/scans", requireSession, requirePermission({ discovery: ["read"] }), zValidator("query", limitQuery), async (c) => {
     const { limit } = c.req.valid("query");
     const cursor = c.req.query("cursor");
-    return c.json(await listScans(limit, cursor ? Number(cursor) : undefined));
+    return c.json(await listScans(limit, cursor ? Number(cursor) : undefined, await activeTenantId(c)));
   })
 
   .get("/scans/:id", requireSession, requirePermission({ discovery: ["read"] }), zValidator("param", idParam), async (c) => {
@@ -170,7 +171,7 @@ export const discoveryRoutes = new Hono()
     requirePermission({ discovery: ["promote"] }),
     zValidator("json", DiscoveryPromoteInput),
     async (c) => {
-      const result = await promoteResults(c.req.valid("json"), getAuditCtx(c));
+      const result = await promoteResults(c.req.valid("json"), getAuditCtx(c), await activeTenantId(c));
       // 201 only when inventory actually grew; a batch where every result was
       // stale or already known is a 200 with the per-result reasons.
       return c.json(result, result.created.length > 0 ? 201 : 200);
@@ -182,7 +183,7 @@ export const discoveryRoutes = new Hono()
     requireSession,
     requirePermission({ discovery: ["ignore"] }),
     zValidator("json", DiscoveryIgnoreInput),
-    async (c) => c.json(await ignoreResults(c.req.valid("json"), getAuditCtx(c))),
+    async (c) => c.json(await ignoreResults(c.req.valid("json"), getAuditCtx(c), await activeTenantId(c))),
   )
 
   .get("/ignored", requireSession, requirePermission({ discovery: ["read"] }), zValidator("query", limitQuery), async (c) => {

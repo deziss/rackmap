@@ -72,7 +72,10 @@ export async function sendFormatted(
 ): Promise<SendOutcome> {
   if (req.kind === "email") {
     try {
-      await sendEmailOrThrow({ to: req.to, subject: req.subject, html: req.html, text: req.text });
+      // MSP white-label: the email formatter stamps the channel's tenant on
+      // the request; sendEmail swaps in that tenant's From name + footer.
+      // Undefined while MSP is off, which keeps the legacy path untouched.
+      await sendEmailOrThrow({ to: req.to, subject: req.subject, html: req.html, text: req.text, tenantId: req.tenantId });
       return { ok: true, retryable: false, statusCode: null, error: null };
     } catch (err) {
       if (err instanceof EmailNotConfiguredError) {

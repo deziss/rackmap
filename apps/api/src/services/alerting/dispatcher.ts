@@ -9,6 +9,7 @@ import { sanitizeError } from "./formatters/common.js";
 import { getLicensedChannelIds, isLicensed, UNLICENSED_REASON } from "./license.js";
 import { policyForChannel, publicBaseUrl, sendFormatted, toFormatChannel, toFormatEvent } from "./send.js";
 import { applyQuietHours } from "../maintenance/store.js";
+import { emailBrandCtx } from "../email.service.js";
 import { parseQuietHours } from "../maintenance/quiet-hours.js";
 
 /**
@@ -234,6 +235,9 @@ async function deliverClaimed(
         deliveryId: String(d.id),
         now,
         baseUrl: publicBaseUrl(),
+        // MSP white-label: emails carry the CHANNEL's tenant brand (the client
+        // whose pager rings owns the mail). Empty object when MSP is off.
+        ...(await emailBrandCtx(d.channel.tenantId)),
       });
     } catch (err) {
       const msg = sanitizeError(`Could not build the message: ${(err as Error).message}`);

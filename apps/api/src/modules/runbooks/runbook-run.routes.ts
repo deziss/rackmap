@@ -4,6 +4,7 @@ import { z } from "zod";
 import { RunbookOutputQuery, RunbookRejectInput, RunbookRerunInput, RunbookRunListQuery } from "@inv/shared";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { callerOf, runRequestLimit } from "./runbook.context.js";
 import {
   approveRun,
@@ -33,12 +34,12 @@ export const runbookRunRoutes = new Hono()
 
   // GET /runbook-runs?runbookId&status&cursor
   .get("/", requirePermission({ runbook: ["read"] }), zValidator("query", RunbookRunListQuery), async (c) => {
-    return c.json(await listRuns(c.req.valid("query")));
+    return c.json(await listRuns(c.req.valid("query"), await activeTenantId(c)));
   })
 
   // GET /runbook-runs/pending-count — sidebar approvals badge
   .get("/pending-count", requirePermission({ runbook: ["approve"] }), async (c) => {
-    return c.json({ count: await pendingApprovalCount() });
+    return c.json({ count: await pendingApprovalCount(await activeTenantId(c)) });
   })
 
   // GET /runbook-runs/:id — run plus host rows, without output

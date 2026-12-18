@@ -10,6 +10,7 @@ import { assertFeatureEnabled } from "./license.service.js";
 import { kickRunbookWorker } from "./runbook-executor.service.js";
 import { decodeScheduleParams, insertRun, sha256 } from "./runbook-run-factory.js";
 import { parseStoredSelector, resolveTargets } from "./runbook-targets.js";
+import { isMspEnabled } from "../lib/tenant.js";
 
 /**
  * Scheduled runbooks. Called every 30s by runbook-background.ts under the
@@ -115,7 +116,11 @@ export async function runRunbookScheduleTick(now: Date = new Date()): Promise<Sc
 
     let servers;
     try {
-      const resolved = await resolveTargets(parseStoredSelector(rb.targetSelector));
+      // MSP: a scheduled run only ever targets its own tenant's servers.
+      const mspOn = await isMspEnabled();
+      const resolved = await resolveTargets(parseStoredSelector(rb.targetSelector), {
+        tenantId: mspOn ? rb.tenantId : null,
+      });
       if (resolved.exceeded) {
         skip("targets", `selector matches more than ${resolved.maxTargets} servers`);
         continue;

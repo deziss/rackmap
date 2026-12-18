@@ -19,6 +19,7 @@ import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { activeTenantId, isMspEnabled, tenantWhere } from "../../lib/tenant.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import { can } from "../../lib/permissions.js";
 import { assertFeatureEnabled } from "../../services/license.service.js";
@@ -87,10 +88,15 @@ async function loadHeartbeat(id: number): Promise<HeartbeatWithServer> {
   return hb;
 }
 
-async function assertServerExists(serverId: number | null | undefined): Promise<void> {
-  if (serverId === null || serverId === undefined) return;
-  const s = await prisma.server.findFirst({ where: { id: serverId, deletedAt: null }, select: { id: true } });
-  if (!s) throw new AppError("VALIDATION_ERROR", `Server ${serverId} does not exist`, 400);
+async function assertServerExists(serverId: number | null | undefined, tenantId: number | null = null): Promise<number | null> {
+  if (serverId === null || serverId === undefined) return null;
+  const s = await prisma.server.findFirst({ where: { id: serverId, deletedAt: null }, select: { id: true, tenantId: true } });
+  // MSP: a server in another tenant does not exist for this request; and the
+  // heartbeat lands in the SERVER's tenant so monitoring follows the host.
+  if (!s || (tenantId !== null && s.tenantId !== tenantId)) {
+    throw new AppError("VALIDATION_ERROR", `Server ${serverId} does not exist`, 400);
+  }
+  return s.tenantId;
 }
 
 function checkSchedule(kind: string, schedule: string | null, timezone: string, periodSeconds: number | null): void {
@@ -134,7 +140,7 @@ export const heartbeatRoutes = new Hono()
   .get("/", requirePermission({ heartbeat: ["read"] }), zValidator("query", HeartbeatListQuery), async (c) => {
     const { serverId, status } = c.req.valid("query");
     const rows = await prisma.heartbeat.findMany({
-      where: { ...(serverId ? { serverId } : {}), ...(status ? { status } : {}) },
+      where: { ...(serverId ? { serverId } : {}), ...(status ? { status } : {}), ...(await tenantWhere(c)) },
       include: heartbeatInclude,
       orderBy: [{ name: "asc" }, { id: "asc" }],
       take: 1000,
@@ -152,7 +158,9 @@ export const heartbeatRoutes = new Hono()
   .post("/", requirePermission({ heartbeat: ["create"] }), zValidator("json", HeartbeatCreateInput), async (c) => {
     const input = c.req.valid("json");
     const user = c.get("user");
-    await assertServerExists(input.serverId);
+    const activeTenant = await activeTenantId(c);
+    const serverTenant = await assertServerExists(input.serverId, activeTenant);
+    const hbTenant = serverTenant ?? activeTenant;
     const schedule = input.kind === "cron" ? (input.schedule ?? null) : null;
     const periodSeconds = input.kind === "period" ? (input.periodSeconds ?? null) : null;
     checkSchedule(input.kind, schedule, input.timezone, periodSeconds);
@@ -177,6 +185,7 @@ export const heartbeatRoutes = new Hono()
         // Nothing is expected until the first ping: the job may not be wired up yet.
         status: "new",
         createdById: user.id,
+        ...(hbTenant !== null ? { tenantId: hbTenant } : {}),
       },
       include: heartbeatInclude,
     });
@@ -230,7 +239,11 @@ export const heartbeatRoutes = new Hono()
       const { id } = c.req.valid("param");
       const input = c.req.valid("json");
       const before = await loadHeartbeat(id);
-      if (input.serverId !== undefined && input.serverId !== before.serverId) await assertServerExists(input.serverId);
+      // MSP: an app-level guard already ensured `before` is in this tenant; a
+      // new server association must live in the heartbeat's tenant.
+      if (input.serverId !== undefined && input.serverId !== before.serverId) {
+        await assertServerExists(input.serverId, (await isMspEnabled()) ? before.tenantId : null);
+      }
 
       const kind = input.kind ?? before.kind;
       const merged = {

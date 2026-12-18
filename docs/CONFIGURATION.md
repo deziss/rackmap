@@ -711,6 +711,32 @@ STATUS_PAGE_CACHE_SECONDS=30      # 0 disables the cache
 STATUS_PAGE_RATE_LIMIT_MAX=120    # anonymous requests per peer per minute
 ```
 
+### MSP multi-tenancy (T4)
+
+Turns one install into several white-labelled client contexts ("tenants"). The
+real gate is the Enterprise `msp` licence flag; `MSP_ENABLED` is only a
+belt-and-braces OFF switch — `false` forces tenancy off even with a valid
+licence, and `true` can never switch it on by itself. With the flag off this
+instance behaves exactly as a non-MSP RackMap: no header is read, every query
+is untouched, and `MSP_MAX_TENANTS` changes nothing.
+
+```ini
+# Forced-off switch (default true = "licence decides").
+MSP_ENABLED=true
+# Ceiling on ENABLED tenants; creating past it is refused with 403. Existing
+# over-limit tenants keep working — a limit change never deletes anything.
+MSP_MAX_TENANTS=50
+```
+
+Users stay global; per-tenant access is a role assignment (admin/editor/viewer)
+made in the tenant console. Routing comes from the `X-Rackmap-Tenant` header
+(slug or id) that the web switcher sends, falling back to `?tenant=` and then
+the default tenant. Cross-tenant ids answer 404, indistinguishable from
+non-existent rows. Per-tenant branding (name, logo, accent, e-mail from-address,
+status-page brand) and the tenant console are documented in
+[docs/msp.md](./msp.md), including the list of tables that are tenant-scoped
+and the subsystems that deliberately remain global.
+
 ### Webhooks (inbound and outbound, T2-6)
 
 Two independent halves that share nothing but a name and one secret-rotation

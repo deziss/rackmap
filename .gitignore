@@ -63,3 +63,4 @@ docs/superpowers/
 .DS_Store
 Thumbs.db
 graphify-out/
+.rm-env

@@ -29,6 +29,7 @@ import { cronErrorToHttp, cronTargetLabel, readCronTarget, writeCronTarget } fro
 import { RemoteExecError } from "./remote-exec.service.js";
 import { SshError } from "./ssh.service.js";
 import { computeInitial, assertSchedulable } from "./heartbeat-schedule.js";
+import { isMspEnabled } from "../lib/tenant.js";
 import {
   PUBLIC_BASE_URL_WARNING,
   buildPingUrl,
@@ -253,9 +254,11 @@ async function readTarget(serverId: number, target: CronTarget, ctx: CronMonitor
   return snapshot;
 }
 
-async function assertServer(serverId: number): Promise<void> {
-  const server = await prisma.server.findFirst({ where: { id: serverId, deletedAt: null }, select: { id: true } });
+/** Returns the server's tenant so monitorCronEntry can stamp it. */
+async function assertServer(serverId: number): Promise<number> {
+  const server = await prisma.server.findFirst({ where: { id: serverId, deletedAt: null }, select: { id: true, tenantId: true } });
   if (!server) throw new AppError("NOT_FOUND", "Server not found", 404);
+  return server.tenantId;
 }
 
 export async function monitorCronEntry(
@@ -265,7 +268,8 @@ export async function monitorCronEntry(
 ): Promise<HeartbeatMonitorResponse> {
   assertCronAccess(ctx.role, input.target, false);
   const pingBase = requirePingBase();
-  await assertServer(serverId);
+  // MSP: the monitor follows the host — its heartbeat lives in the server's tenant.
+  const serverTenantId = await assertServer(serverId);
 
   const snapshot = await readTarget(serverId, input.target, ctx, input.baseHash);
   const kind = cronKindOf(input.target);
@@ -341,6 +345,7 @@ export async function monitorCronEntry(
       tokenEnc: tok.tokenEnc,
       tokenPrefix: tok.tokenPrefix,
       status: "new",
+      ...(await isMspEnabled() ? { tenantId: serverTenantId } : {}),
       expectedAt: deadlines.expectedAt,
       alertAt: deadlines.alertAt,
       cronSource: cronSource as unknown as Prisma.InputJsonValue,

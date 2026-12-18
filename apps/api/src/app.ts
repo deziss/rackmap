@@ -82,6 +82,14 @@ import { scimRoutes } from "./modules/enterprise-auth/scim.routes.js";
 import { authAdminRoutes } from "./modules/enterprise-auth/auth-admin.routes.js";
 import { passkeyRoutes } from "./modules/enterprise-auth/passkey.routes.js";
 
+import { tenantRoutes, tenantPublicLogoRoutes } from "./modules/tenants/tenant.routes.js";
+import { captureRequestedTenant, scopedRowGuard } from "./lib/tenant.js";
+
+/** One-column existence probe used by the /api/v1/* tenant row guards. */
+function dbRow<T extends { findFirst: (a: any) => Promise<any> }>(model: T, id: number) {
+  return model.findFirst({ where: { id }, select: { tenantId: true } });
+}
+
 export function createApp() {
   const app = new Hono();
 
@@ -182,6 +190,10 @@ export function createApp() {
   // rate limits — same shape as the ping surface below. They answer with a
   // projection that carries no hostname, IP or id of anything unlisted.
   app.route("/api/v1/public/status", publicStatusRoutes);
+  // T4-MSP: the tenant logo is the anonymous half of white-labelling — public
+  // status pages render it, so it is served pre-auth like the pages above.
+  // 404 unless MSP mode is on; only sniffed image types are ever stored.
+  app.route("/api/v1/public/tenant-logo", tenantPublicLogoRoutes);
 
   // Unauthenticated heartbeat check-ins from cron jobs on managed hosts. The
   // token in the path is the credential. Mounted before apiKeyAuth so a stray
@@ -217,6 +229,66 @@ export function createApp() {
   // route group still decides whether authentication is required, so public
   // routes stay public and cookie traffic is unchanged.
   app.use("/api/v1/*", apiKeyAuth);
+  // T4-MSP: capture the requested tenant (header X-RackMap-Tenant / ?tenant=)
+  // without validating it — validation happens lazily at the single
+  // enforcement seam (lib/tenant.ts activeTenantId). With MSP_ENABLED=false
+  // this reads one env var and touches nothing. Public surfaces are mounted
+  // above and are never wrapped by this.
+  app.use("/api/v1/*", captureRequestedTenant);
+
+  // T4-MSP: row-level tenant guards at the middleware layer. Hono runs every
+  // middleware whose pattern matches a request BEFORE the matched handler,
+  // so `app.use("/api/v1/servers/:id/*", ...)` covers servers/:id and every
+  // sub-path under it (ssh, metrics, bulk-targets, BMC, maintenance ...),
+  // including the other Hono instances mounted at the same prefix. One row
+  // read per request, ONLY when MSP is on; cross-tenant ids answer 404 there,
+  // indistinguishable from non-existent rows. Flag-off: next(), untouched.
+  const mspGuard = {
+    server: scopedRowGuard((id) => dbRow(prisma.server, id), "Server"),
+    serverId: scopedRowGuard((id) => dbRow(prisma.server, id), "Server", "serverId"),
+    rack: scopedRowGuard((id) => dbRow(prisma.rack, id), "Rack"),
+    location: scopedRowGuard((id) => dbRow(prisma.location, id), "Lookup entry"),
+    alertChannel: scopedRowGuard((id) => dbRow(prisma.alertChannel, id), "Alert channel"),
+    window: scopedRowGuard((id) => dbRow(prisma.maintenanceWindow, id), "Maintenance window"),
+    runbook: scopedRowGuard((id) => dbRow(prisma.runbook, id), "Runbook"),
+    runbookRun: scopedRowGuard((id) => dbRow(prisma.runbookRun, id), "Run"),
+    scan: scopedRowGuard((id) => dbRow(prisma.discoveryScan, id), "Scan"),
+    config: scopedRowGuard((id) => dbRow(prisma.cloudSyncConfig, id), "Cloud config"),
+    policy: scopedRowGuard((id) => dbRow(prisma.compliancePolicy, id), "Policy"),
+    statusPage: scopedRowGuard((id) => dbRow(prisma.statusPage, id), "Status page"),
+    bmcCredential: scopedRowGuard((id) => dbRow(prisma.bmcCredential, id), "BMC credential"),
+    service: scopedRowGuard((id) => dbRow(prisma.service, id), "Service"),
+    heartbeat: scopedRowGuard((id) => dbRow(prisma.heartbeat, id), "Heartbeat"),
+  };
+  app.use("/api/v1/servers/:id/*", mspGuard.server);
+  app.use("/api/v1/servers/:id", mspGuard.server);
+  app.use("/api/v1/racks/:id/*", mspGuard.rack);
+  app.use("/api/v1/racks/:id", mspGuard.rack);
+  app.use("/api/v1/services/:id/*", mspGuard.service);
+  app.use("/api/v1/services/:id", mspGuard.service);
+  app.use("/api/v1/lookups/locations/:id/*", mspGuard.location);
+  app.use("/api/v1/lookups/locations/:id", mspGuard.location);
+  app.use("/api/v1/alert-channels/:id/*", mspGuard.alertChannel);
+  app.use("/api/v1/alert-channels/:id", mspGuard.alertChannel);
+  app.use("/api/v1/maintenance-windows/:id/*", mspGuard.window);
+  app.use("/api/v1/maintenance-windows/:id", mspGuard.window);
+  app.use("/api/v1/runbooks/:id/*", mspGuard.runbook);
+  app.use("/api/v1/runbooks/:id", mspGuard.runbook);
+  app.use("/api/v1/runbook-runs/:id/*", mspGuard.runbookRun);
+  app.use("/api/v1/runbook-runs/:id", mspGuard.runbookRun);
+  app.use("/api/v1/discovery/scans/:id/*", mspGuard.scan);
+  app.use("/api/v1/discovery/scans/:id", mspGuard.scan);
+  app.use("/api/v1/cloud-sync/configs/:id/*", mspGuard.config);
+  app.use("/api/v1/cloud-sync/configs/:id", mspGuard.config);
+  app.use("/api/v1/compliance/policies/:id/*", mspGuard.policy);
+  app.use("/api/v1/compliance/policies/:id", mspGuard.policy);
+  app.use("/api/v1/compliance/scan/:serverId", mspGuard.serverId);
+  app.use("/api/v1/status-pages/:id/*", mspGuard.statusPage);
+  app.use("/api/v1/status-pages/:id", mspGuard.statusPage);
+  app.use("/api/v1/bmc-credentials/:id/*", mspGuard.bmcCredential);
+  app.use("/api/v1/bmc-credentials/:id", mspGuard.bmcCredential);
+  app.use("/api/v1/heartbeats/:id/*", mspGuard.heartbeat);
+  app.use("/api/v1/heartbeats/:id", mspGuard.heartbeat);
 
   // Authenticated app routes
   app.route("/api/v1/metrics", metricsExportRoutes);
@@ -317,6 +389,10 @@ export function createApp() {
   // T4-AUTH: admin Authentication page surface + the user-facing passkey list.
   app.route("/api/v1/auth-admin", authAdminRoutes);
   app.route("/api/v1/passkeys", passkeyRoutes);
+
+  // T4-MSP: tenant console. Entirely 404s when the Enterprise `msp` licence
+  // flag (or MSP_ENABLED) is off — see modules/tenants/tenant.routes.ts.
+  app.route("/api/v1/tenants", tenantRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);

@@ -35,6 +35,7 @@ import { CloudSyncConfigCreateInput, CloudSyncConfigUpdateInput, CloudSyncResult
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx } from "../../lib/audit.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { rateLimit } from "../../middleware/rate-limit.js";
 import {
   createConfig,
@@ -71,14 +72,14 @@ export const cloudSyncRoutes = new Hono()
     c.json({ items: listProviders() }),
   )
 
-  .get("/configs", requireSession, requirePermission({ cloudSync: ["read"] }), async (c) => c.json({ items: await listConfigs() }))
+  .get("/configs", requireSession, requirePermission({ cloudSync: ["read"] }), async (c) => c.json({ items: await listConfigs(await activeTenantId(c)) }))
 
   .post(
     "/configs",
     requireSession,
     requirePermission({ cloudSync: ["manage"] }),
     zValidator("json", CloudSyncConfigCreateInput),
-    async (c) => c.json(await createConfig(c.req.valid("json"), getAuditCtx(c)), 201),
+    async (c) => c.json(await createConfig(c.req.valid("json"), getAuditCtx(c), await activeTenantId(c)), 201),
   )
 
   .get("/configs/:id", requireSession, requirePermission({ cloudSync: ["read"] }), zValidator("param", idParam), async (c) =>
@@ -135,12 +136,12 @@ export const cloudSyncRoutes = new Hono()
     zValidator("query", CloudSyncRunListQuery),
     async (c) => {
       const q = c.req.valid("query");
-      return c.json(await listRuns(q.limit, q.cursor, q.configId));
+      return c.json(await listRuns(q.limit, q.cursor, q.configId, await activeTenantId(c)));
     },
   )
 
   .get("/runs/:id", requireSession, requirePermission({ cloudSync: ["read"] }), zValidator("param", idParam), async (c) =>
-    c.json(await getRun(c.req.valid("param").id)),
+    c.json(await getRun(c.req.valid("param").id, await activeTenantId(c))),
   )
 
   .get(
@@ -152,6 +153,8 @@ export const cloudSyncRoutes = new Hono()
     async (c) => {
       const { id } = c.req.valid("param");
       const q = c.req.valid("query");
-      return c.json(await listRunResults(id, { limit: q.limit, cursor: q.cursor, ...(q.outcome ? { outcome: q.outcome } : {}) }));
+      return c.json(
+        await listRunResults(id, { limit: q.limit, cursor: q.cursor, tenantId: await activeTenantId(c), ...(q.outcome ? { outcome: q.outcome } : {}) }),
+      );
     },
   );

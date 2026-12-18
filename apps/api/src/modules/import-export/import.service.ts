@@ -42,16 +42,25 @@ interface ImportResult {
   errors: ImportRowResult[];
 }
 
-// Auto-create lookup by name, return id (or null if name blank)
+// Auto-create lookup by name, return id (or null if name blank).
+// MSP: with a tenant set, the lookup namespace is the tenant's own — an
+// import never resolves (or extends) another client's location.
+interface NameLookupModel<T> {
+  findFirst: (q: { where: { name: string; tenantId?: number } }) => Promise<T | null>;
+  create: (q: { data: { name: string; tenantId?: number }; select: { id: true } }) => Promise<{ id: number }>;
+}
+
 async function resolveOrCreate<T extends { id: number }>(
-  model: { findFirst: (q: { where: { name: string } }) => Promise<T | null>; create: (q: { data: { name: string }; select: { id: true } }) => Promise<{ id: number }> },
+  model: NameLookupModel<T>,
   name: string | null | undefined,
+  tenantId: number | null = null,
 ): Promise<number | null> {
   if (!name?.trim()) return null;
   const clean = name.trim();
-  const existing = await model.findFirst({ where: { name: clean } });
+  const tf = tenantId !== null ? { tenantId } : {};
+  const existing = await model.findFirst({ where: { name: clean, ...tf } });
   if (existing) return existing.id;
-  const created = await model.create({ data: { name: clean }, select: { id: true } });
+  const created = await model.create({ data: { name: clean, ...tf }, select: { id: true } });
   return created.id;
 }
 
@@ -61,6 +70,7 @@ export async function importServers(
   mapping: ColMapping,
   dryRun: boolean,
   ctx: AuditCtx,
+  tenantId: number | null = null,
 ): Promise<ImportResult> {
   const wb = XLSX.read(buffer, { type: "buffer" });
   const ws = wb.Sheets[wb.SheetNames[0] ?? ""];
@@ -82,8 +92,8 @@ export async function importServers(
       continue;
     }
 
-    // Check for duplicate hostname
-    const existing = await prisma.server.findFirst({ where: { hostname } });
+    // Check for duplicate hostname (per tenant when MSP is on)
+    const existing = await prisma.server.findFirst({ where: { hostname, ...(tenantId !== null ? { tenantId } : {}) } });
     if (existing) {
       result.skipped++;
       result.errors.push({ row: rowNum, hostname, status: "skip", message: "hostname already exists" });
@@ -139,10 +149,13 @@ export async function importServers(
         // Racks are unique per location. Resolve the row's location by NAME
         // (findFirst — never auto-create here) so the same lookup works in a
         // dry run, where the create path's resolveOrCreate has not run yet.
-        const rowLocation = locationName ? await prisma.location.findFirst({ where: { name: locationName } }) : null;
+        const rowLocation = locationName
+          ? await prisma.location.findFirst({ where: { name: locationName, ...(tenantId !== null ? { tenantId } : {}) } })
+          : null;
+        const rackTenant = tenantId !== null ? { tenantId } : {};
         const rack = rowLocation
-          ? await prisma.rack.findFirst({ where: { name: rackName, locationId: rowLocation.id } })
-          : await prisma.rack.findFirst({ where: { name: rackName } });
+          ? await prisma.rack.findFirst({ where: { name: rackName, locationId: rowLocation.id, ...rackTenant } })
+          : await prisma.rack.findFirst({ where: { name: rackName, ...rackTenant } });
         if (!rack) throw new Error(`Rack "${rackName}" not found${rowLocation ? " in this location" : ""}`);
         await validatePlacement({ rackId: rack.id, ...rackPlacement, locationId: rack.locationId });
         rackId = rack.id;
@@ -153,7 +166,7 @@ export async function importServers(
           resolveOrCreate(prisma.cloudProvider, cloudProviderName),
           resolveOrCreate(prisma.gpuType, gpuTypeName),
           resolveOrCreate(prisma.allocatedTo, allocatedToName),
-          resolveOrCreate(prisma.location, locationName),
+          resolveOrCreate(prisma.location, locationName, tenantId),
           resolveOrCreate(prisma.serverType, serverTypeName),
         ]);
 
@@ -181,6 +194,7 @@ export async function importServers(
               allocatedToId,
               locationId,
               serverTypeId,
+              ...(tenantId !== null ? { tenantId } : {}),
               ...(rackId !== null && rackPlacement
                 ? { rackId, rackUnitStart: rackPlacement.rackUnitStart, rackSize: rackPlacement.rackSize, rackFace: rackPlacement.rackFace }
                 : {}),
@@ -241,6 +255,8 @@ export function serverExportWhere(filters: Record<string, string | undefined>): 
     // Added for the T2-5 asset-inventory report, which scopes by environment.
     // Additive: no existing caller passes it, so no existing export changes.
     ...(filters.environment ? { environment: filters.environment } : {}),
+    // MSP: an export only ever ships the active tenant's inventory.
+    ...(filters.tenantId ? { tenantId: Number(filters.tenantId) } : {}),
   };
 }
 
@@ -337,6 +353,7 @@ export async function exportServersJson(filters: Record<string, string | undefin
     ...(filters.allocatedToId ? { allocatedToId: Number(filters.allocatedToId) } : {}),
     ...(filters.serverTypeId ? { serverTypeId: Number(filters.serverTypeId) } : {}),
     ...(filters.status ? { lastStatus: filters.status } : {}),
+    ...(filters.tenantId ? { tenantId: Number(filters.tenantId) } : {}),
   };
 
   const servers = await prisma.server.findMany({

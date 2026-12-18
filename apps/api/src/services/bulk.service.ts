@@ -61,7 +61,7 @@ export interface ResolvedBulkTargets {
 }
 
 /** The one where-clause both the executing path and the preview path need. */
-function selectionWhere(selection: BulkSelection): Record<string, unknown> {
+function selectionWhere(selection: BulkSelection, tenantId: number | null = null): Record<string, unknown> {
   const dims: Record<string, unknown>[] = [];
   if (selection.tagIds.length) dims.push({ tags: { some: { tagId: { in: selection.tagIds } } } });
   if (selection.environments.length) dims.push({ environment: { in: selection.environments } });
@@ -76,6 +76,8 @@ function selectionWhere(selection: BulkSelection): Record<string, unknown> {
   if (anyOf.length === 0) throw validationError("Select at least one server, tag, environment, location or rack.");
 
   return {
+    // T4-MSP: a fleet action never reaches into another client's fleet.
+    ...(tenantId !== null ? { tenantId } : {}),
     deletedAt: null,
     OR: anyOf,
     ...(selection.excludeServerIds.length ? { id: { notIn: selection.excludeServerIds } } : {}),
@@ -90,9 +92,9 @@ function selectionWhere(selection: BulkSelection): Record<string, unknown> {
  * `excludeServerIds` is subtracted from the result. Deleted servers are never
  * included, and a host excluded is excluded even if a filter matches it.
  */
-async function resolve(selection: BulkSelection, maxTargets: number, onExceeded: "error" | "truncate"): Promise<ResolvedBulkTargets> {
+async function resolve(selection: BulkSelection, maxTargets: number, onExceeded: "error" | "truncate", tenantId: number | null = null): Promise<ResolvedBulkTargets> {
   const rows = await prisma.server.findMany({
-    where: selectionWhere(selection),
+    where: selectionWhere(selection, tenantId),
     select: { id: true, hostname: true },
     orderBy: { id: "asc" },
     // One more than the cap is enough to know it was exceeded.
@@ -115,13 +117,13 @@ async function resolve(selection: BulkSelection, maxTargets: number, onExceeded:
 }
 
 /** Executing path: over the cap is an error, never a truncation. */
-export function resolveBulkTargets(selection: BulkSelection, maxTargets: number = env.BULK_MAX_TARGETS): Promise<ResolvedBulkTargets> {
-  return resolve(selection, maxTargets, "error");
+export function resolveBulkTargets(selection: BulkSelection, maxTargets: number = env.BULK_MAX_TARGETS, tenantId: number | null = null): Promise<ResolvedBulkTargets> {
+  return resolve(selection, maxTargets, "error", tenantId);
 }
 
 /** Preview path: over the cap is reported in the body so the UI can warn first. */
-export function previewBulkTargets(selection: BulkSelection, maxTargets: number = env.BULK_MAX_TARGETS): Promise<BulkPreviewResponse> {
-  return resolve(selection, maxTargets, "truncate").then((r) => ({
+export function previewBulkTargets(selection: BulkSelection, maxTargets: number = env.BULK_MAX_TARGETS, tenantId: number | null = null): Promise<BulkPreviewResponse> {
+  return resolve(selection, maxTargets, "truncate", tenantId).then((r) => ({
     selection: r.echo,
     overCap: r.exceeded,
     maxTargets: r.maxTargets,
@@ -291,6 +293,7 @@ async function windowResults(
   body: Extract<BulkExecuteInput, { operation: "maintenance_window" }>,
   ctx: AuditCtx,
   force: boolean,
+  tenantId: number | null = null,
 ): Promise<{ results: BulkHostResult[]; window: BulkWindowEcho }> {
   const targets: WindowWriteInput["targets"] = servers.map((s) => ({ kind: "server", targetId: s.id }));
   const window = await createMaintenanceWindow(
@@ -321,7 +324,7 @@ async function windowResults(
       enabled: true,
     },
     ctx,
-    { force },
+    { force, tenantId: tenantId ?? null },
   );
   return {
     results: servers.map((s) => ok(s, `window #${window.id}`)),
@@ -348,9 +351,9 @@ async function windowResults(
 export async function executeBulk(
   parsed: BulkExecuteInput,
   ctx: AuditCtx,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; tenantId?: number | null } = {},
 ): Promise<BulkExecuteResponse> {
-  const { servers, echo } = await resolveBulkTargets(parsed.selection);
+  const { servers, echo } = await resolveBulkTargets(parsed.selection, env.BULK_MAX_TARGETS, opts.tenantId ?? null);
 
   let results: BulkHostResult[];
   let window: BulkWindowEcho | null = null;
@@ -378,7 +381,7 @@ export async function executeBulk(
       // A window with no targets is refused by assertTargetsResolve(); saying so
       // before creating anything beats a 400 from deep inside the window engine.
       if (servers.length === 0) throw validationError("This selection matches no servers.");
-      const r = await windowResults(servers, parsed, ctx, opts.force === true);
+      const r = await windowResults(servers, parsed, ctx, opts.force === true, opts.tenantId ?? null);
       results = r.results;
       window = r.window;
       break;

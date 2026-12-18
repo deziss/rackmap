@@ -28,6 +28,7 @@ import { writeAuditDirect, type AuditCtx } from "../../lib/audit.js";
 import { AppError, conflict, forbidden, notFound } from "../../lib/errors.js";
 import { can } from "../../lib/permissions.js";
 import { canonicalTraceparent } from "../../lib/otel.js";
+import { isMspEnabled } from "../../lib/tenant.js";
 import type { SessionUser } from "../../middleware/session.js";
 import { emitAlert } from "../../services/alerting/emit.js";
 import { assertFeatureEnabled } from "../../services/license.service.js";
@@ -205,9 +206,10 @@ async function loadRunbook(id: number) {
   return rb;
 }
 
-export async function listRunbooks(): Promise<RunbookDto[]> {
+export async function listRunbooks(tenantId: number | null = null): Promise<RunbookDto[]> {
   const rows = await prisma.runbook.findMany({
-    where: { deletedAt: null },
+    // MSP: null (flag off) leaves the pre-tenancy query untouched.
+    where: { deletedAt: null, ...(tenantId !== null ? { tenantId } : {}) },
     include: runbookInclude,
     orderBy: { name: "asc" },
   });
@@ -266,7 +268,7 @@ function auditView(r: {
   };
 }
 
-export async function createRunbook(input: RunbookCreateInput, caller: Caller): Promise<RunbookDto> {
+export async function createRunbook(input: RunbookCreateInput, caller: Caller, tenantId: number | null = null): Promise<RunbookDto> {
   await assertFeatureEnabled("runbooks");
 
   const schedule = input.schedule?.trim() ? input.schedule.trim() : null;
@@ -296,6 +298,7 @@ export async function createRunbook(input: RunbookCreateInput, caller: Caller): 
         nextScheduledAt: input.scheduleEnabled ? computeNextScheduledAt(schedule, input.scheduleTimezone, now) : null,
         createdById: caller.user.id,
         updatedById: caller.user.id,
+        ...(tenantId !== null ? { tenantId } : {}),
       },
       include: runbookInclude,
     });
@@ -475,8 +478,13 @@ function needsConfirmation(runAs: string, targets: { environment: string | null 
   return runAs === "root" || targets.length > 10 || targets.some((t) => t.environment?.toLowerCase() === "production");
 }
 
-async function resolveForRun(rb: { targetSelector: unknown; allowTargetOverride: boolean }, override: number[] | undefined, opts: { allowOverride: boolean }) {
-  const resolved = await resolveTargets(parseStoredSelector(rb.targetSelector));
+async function resolveForRun(rb: { tenantId: number; targetSelector: unknown; allowTargetOverride: boolean }, override: number[] | undefined, opts: { allowOverride: boolean }) {
+  // MSP: targets come only from the runbook's own tenant, so a selector naming
+  // foreign server ids resolves to nothing. Flag-off the query is unchanged.
+  const mspOn = await isMspEnabled();
+  const resolved = await resolveTargets(parseStoredSelector(rb.targetSelector), {
+    tenantId: mspOn ? rb.tenantId : null,
+  });
   if (resolved.exceeded) {
     throw validationError(`The selector matches more than ${resolved.maxTargets} servers (RUNBOOK_MAX_TARGETS). Narrow it first.`);
   }
@@ -751,9 +759,10 @@ async function getRunDto(id: number): Promise<RunbookRunDto> {
   return toRunDto(run);
 }
 
-export async function listRuns(q: RunbookRunListQuery): Promise<RunbookRunListResponse> {
+export async function listRuns(q: RunbookRunListQuery, tenantId: number | null = null): Promise<RunbookRunListResponse> {
   const rows = await prisma.runbookRun.findMany({
     where: {
+      ...(tenantId !== null ? { tenantId } : {}),
       ...(q.runbookId ? { runbookId: q.runbookId } : {}),
       ...(q.status ? { status: q.status } : {}),
       ...(q.cursor ? { id: { lt: q.cursor } } : {}),
@@ -766,9 +775,13 @@ export async function listRuns(q: RunbookRunListQuery): Promise<RunbookRunListRe
   return { items: page.map(toRunDto), nextCursor: rows.length > q.limit ? page[page.length - 1]!.id : null };
 }
 
-export async function pendingApprovalCount(): Promise<number> {
+export async function pendingApprovalCount(tenantId: number | null = null): Promise<number> {
   return prisma.runbookRun.count({
-    where: { status: "pending_approval", createdAt: { gte: new Date(Date.now() - approvalTtlMs()) } },
+    where: {
+      status: "pending_approval",
+      createdAt: { gte: new Date(Date.now() - approvalTtlMs()) },
+      ...(tenantId !== null ? { tenantId } : {}),
+    },
   });
 }
 

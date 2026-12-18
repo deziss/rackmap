@@ -47,6 +47,18 @@ export default async function globalSetup() {
       const list = tables.map((t) => `"${t.tablename.replace(/"/g, '""')}"`).join(", ");
       await prisma.$executeRawUnsafe(`TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE`);
     }
+    // `db push` skips migrations, so the default-tenant row that
+    // 20261221000000_t4_msp_tenancy inserts does not exist here. Every
+    // tenantId column has an FK to it, so re-create it exactly like the
+    // migration does (id 1, slug "default") after each reset.
+    await prisma.$executeRawUnsafe(
+      `INSERT INTO "tenant" ("id", "slug", "name", "createdAt", "updatedAt")
+       VALUES (1, 'default', 'Default', now(), now())
+       ON CONFLICT ("id") DO NOTHING`,
+    );
+    await prisma.$executeRawUnsafe(
+      `SELECT setval(pg_get_serial_sequence('"tenant"', 'id'), GREATEST(1, (SELECT MAX("id") FROM "tenant")))`,
+    );
   } finally {
     await prisma.$disconnect();
   }

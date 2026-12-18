@@ -121,8 +121,11 @@ async function main() {
   for (const name of ["ML Team", "DevOps", "Research", "QA"])
     await prisma.allocatedTo.upsert({ where: { name }, create: { name }, update: {} });
 
-  for (const name of ["DC1-Rack-A", "DC1-Rack-B", "DC2-Rack-A", "Cloud-US-East"])
-    await prisma.location.upsert({ where: { name }, create: { name }, update: {} });
+  for (const name of ["DC1-Rack-A", "DC1-Rack-B", "DC2-Rack-A", "Cloud-US-East"]) {
+    // Location names are unique per tenant now (tenantId, name); upsert by findFirst+create.
+    const existing = await prisma.location.findFirst({ where: { name } });
+    if (!existing) await prisma.location.create({ data: { name } });
+  }
 
   for (const name of ["GPU Server", "CPU Server", "Storage Server", "Edge Node"])
     await prisma.serverType.upsert({ where: { name }, create: { name }, update: {} });

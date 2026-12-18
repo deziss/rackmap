@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { requireSession } from "../../middleware/session.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
 import { IdParam, RackCreateInput, RackUpdateInput, RackListQuery } from "@inv/shared";
@@ -33,7 +34,7 @@ export const rackRoutes = new Hono()
 
   // GET /racks — all authenticated users can list (same rule as /servers)
   .get("/", zValidator("query", RackListQuery), async (c) => {
-    return c.json(await listRacks(c.req.valid("query")));
+    return c.json(await listRacks(c.req.valid("query"), await activeTenantId(c)));
   })
 
   // GET /racks/:id — one rack with capacity numbers
@@ -51,7 +52,7 @@ export const rackRoutes = new Hono()
   // POST /racks
   .post("/", requirePermission({ rack: ["create"] }), zValidator("json", RackCreateInput), async (c) => {
     const input = c.req.valid("json");
-    const rack = await createRack(input);
+    const rack = await createRack(input, await activeTenantId(c));
     await writeAuditDirect({
       ctx: getAuditCtx(c),
       category: "data",

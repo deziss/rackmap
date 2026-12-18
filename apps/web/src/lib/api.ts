@@ -1,4 +1,5 @@
 import type { ErrorResponse } from "@inv/shared";
+import { getStoredTenant, setStoredTenant } from "./tenant-store";
 
 export class ApiError extends Error {
   code: string;
@@ -70,7 +71,11 @@ function targetServerId(path: string, init?: RequestInit): number | null {
   return null;
 }
 
+/** 403 wording the tenant seam uses when the stored tenant is no longer usable. */
+const TENANT_FORBIDDEN = /no access to this tenant/i;
+
 async function send(path: string, init: RequestInit | undefined, sudoPassword?: string): Promise<Response> {
+  const tenant = getStoredTenant();
   // Spread `init` first: its own `headers` must not replace the JSON content type.
   return fetch(path, {
     credentials: "include",
@@ -78,6 +83,7 @@ async function send(path: string, init: RequestInit | undefined, sudoPassword?: 
     headers: {
       "Content-Type": "application/json",
       ...init?.headers,
+      ...(tenant ? { "x-rackmap-tenant": tenant } : {}),
       ...(sudoPassword ? { "X-Sudo-Password": sudoPassword } : {}),
     },
   });
@@ -112,7 +118,15 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     res = await send(path, init, sudoPassword);
   }
 
-  if (!res.ok) throw await toApiError(res);
+  if (!res.ok) {
+    const err = await toApiError(res);
+    // A stale stored tenant (membership revoked / tenant deactivated): fall
+    // back to the default tenant instead of leaving every page on a 403.
+    if (err.status === 403 && getStoredTenant() && TENANT_FORBIDDEN.test(err.message)) {
+      setStoredTenant(null);
+    }
+    throw err;
+  }
 
   if (answer && sudoPassword) {
     if (answer.remember) rememberedSudo.set(key, sudoPassword);

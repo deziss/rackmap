@@ -9,6 +9,7 @@ import type {
   StatusPageDto,
 } from "@inv/shared";
 import { prisma } from "../db.js";
+import { isMspEnabled, parseBranding } from "../lib/tenant.js";
 import { env } from "../env.js";
 import { encryptSecret, decryptSecretDetailed } from "../lib/crypto.js";
 import { loadCoverage } from "./maintenance/store.js";
@@ -65,6 +66,7 @@ export interface StatusPageRow {
   showHeartbeats: boolean;
   historyDays: number;
   enabled: boolean;
+  tenantId: number;
   createdAt: Date;
   updatedAt: Date;
   components: {
@@ -98,6 +100,7 @@ export const STATUS_PAGE_SELECT = {
   showHeartbeats: true,
   historyDays: true,
   enabled: true,
+  tenantId: true,
   createdAt: true,
   updatedAt: true,
   components: { orderBy: { position: "asc" }, select: { id: true, kind: true, serverId: true, serviceId: true, heartbeatId: true, displayName: true, description: true, position: true, hidden: true } },
@@ -535,6 +538,17 @@ export async function buildPublicPage(row: StatusPageRow): Promise<PublicBuildRe
   const acknowledged = await publicAckNotes(visible);
 
   const overall = overallStatus(components);
+  // T4-MSP white-label: the tenant's brand line under the page. Only when MSP
+  // is on — flag-off the payload keeps exactly its pre-tenancy shape.
+  let brand: string | undefined;
+  if (await isMspEnabled()) {
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: row.tenantId },
+      select: { brandingJson: true },
+    });
+    const b = tenant ? parseBranding(tenant.brandingJson) : {};
+    if (b.statusPageBrand) brand = b.statusPageBrand;
+  }
   return {
     payload: {
       name: row.name,
@@ -543,6 +557,7 @@ export async function buildPublicPage(row: StatusPageRow): Promise<PublicBuildRe
       description: row.description,
       accentColor: row.accentColor,
       logoUrl: row.logoUrl,
+      ...(brand !== undefined ? { brand } : {}),
       generatedAt: now.toISOString(),
       historyDays: days,
       showUptime: row.showUptime,

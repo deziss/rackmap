@@ -7,6 +7,7 @@ import { LOOKUP_TYPE_KEYS, type LookupType } from "@inv/shared";
 import { listLookups, createLookup, updateLookup, deleteLookup } from "./lookup.service.js";
 import { notFound } from "../../lib/errors.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { activeTenantId } from "../../lib/tenant.js";
 
 const nameSchema = z.object({ name: z.string().min(1).max(100).trim() });
 const idParamSchema = z.object({ id: z.coerce.number().int().positive() });
@@ -22,7 +23,7 @@ export const lookupRoutes = new Hono()
   // GET /lookups/:type — viewers can read
   .get("/:type", async (c) => {
     const type = parseLookupType(c.req.param("type"));
-    return c.json(await listLookups(type));
+    return c.json(await listLookups(type, await activeTenantId(c)));
   })
 
   // POST /lookups/:type — editor+
@@ -33,7 +34,7 @@ export const lookupRoutes = new Hono()
     async (c) => {
       const type = parseLookupType(c.req.param("type"));
       const { name } = c.req.valid("json");
-      const created = await createLookup(type, name);
+      const created = await createLookup(type, name, await activeTenantId(c));
       await writeAuditDirect({
         ctx: getAuditCtx(c),
         category: "data",
@@ -56,8 +57,9 @@ export const lookupRoutes = new Hono()
       const type = parseLookupType(c.req.param("type"));
       const { id } = c.req.valid("param");
       const { name } = c.req.valid("json");
-      const before = await listLookups(type).then((list) => list.find((e) => e.id === id) ?? null);
-      const updated = await updateLookup(type, id, name);
+      const tenant = await activeTenantId(c);
+      const before = await listLookups(type, tenant).then((list) => list.find((e) => e.id === id) ?? null);
+      const updated = await updateLookup(type, id, name, tenant);
       await writeAuditDirect({
         ctx: getAuditCtx(c),
         category: "data",
@@ -79,7 +81,7 @@ export const lookupRoutes = new Hono()
     async (c) => {
       const type = parseLookupType(c.req.param("type"));
       const { id } = c.req.valid("param");
-      const deleted = await deleteLookup(type, id);
+      const deleted = await deleteLookup(type, id, await activeTenantId(c));
       await writeAuditDirect({
         ctx: getAuditCtx(c),
         category: "data",

@@ -1,5 +1,6 @@
 import { runCheck } from "../../services/status.service.js";
 import { prisma } from "../../db.js";
+import { isMspEnabled } from "../../lib/tenant.js";
 import { encryptSecret, decryptSecret } from "../../lib/crypto.js";
 import {
   encryptPasswordWithVault,
@@ -97,12 +98,14 @@ function toDto(raw: { passwordEnc: string | null; tags: { tag: { id: number; nam
   } as ServerDto & { hardwareInfo?: any };
 }
 
-export async function listServers(query: ServerListQuery, isAdmin: boolean) {
+export async function listServers(query: ServerListQuery, isAdmin: boolean, tenantId: number | null = null) {
   const { cursor, limit = 50, sortBy, sortDir, q, cloudProviderId, gpuTypeId, allocatedToId, locationId, serverTypeId, tagId, status, includeDeleted } = query;
 
   const showDeleted = isAdmin && includeDeleted;
 
   const where = {
+    // T4-MSP: `{}` when tenancy is off — the exact pre-MSP query.
+    ...(tenantId !== null ? { tenantId } : {}),
     ...(showDeleted ? {} : { deletedAt: null }),
     ...(q ? {
       OR: [
@@ -188,7 +191,24 @@ export async function getServer(id: number) {
   return toDto(server);
 }
 
-export async function createServer(input: ServerCreateInput, ctx: AuditCtx = {}, sessionToken?: string) {
+/** Tenant consistency check for placement references on create/update. */
+async function assertPlacementBelongsToTenant(
+  rackId: number | null,
+  locationId: number | null,
+  tenantId: number,
+): Promise<void> {
+  const { validationError } = await import("../../lib/errors.js");
+  if (rackId !== null) {
+    const rack = await prisma.rack.findUnique({ where: { id: rackId }, select: { tenantId: true } });
+    if (!rack || rack.tenantId !== tenantId) throw validationError("Invalid rack assignment");
+  }
+  if (locationId !== null) {
+    const loc = await prisma.location.findUnique({ where: { id: locationId }, select: { tenantId: true } });
+    if (!loc || loc.tenantId !== tenantId) throw validationError("Invalid location assignment");
+  }
+}
+
+export async function createServer(input: ServerCreateInput, ctx: AuditCtx = {}, sessionToken?: string, tenantId: number | null = null) {
   const { password, tagIds, ...data } = input;
   // Racks are validated before the transaction: a bad placement is a 400 with
   // a human message, never a half-created server.
@@ -199,6 +219,12 @@ export async function createServer(input: ServerCreateInput, ctx: AuditCtx = {},
     rackFace: data.rackFace ?? "front",
     locationId: data.locationId ?? null,
   });
+  // T4-MSP: a cross-tenant rackId/locationId smuggled into the body must not
+  // place a tenant-A host inside tenant-B's rack. 400 — same shape as an
+  // unknown id, no information about which tenant owns it.
+  if (tenantId !== null) {
+    await assertPlacementBelongsToTenant(data.rackId ?? null, data.locationId ?? null, tenantId);
+  }
   const server = await prisma.$transaction(async (tx) => {
     const hasGpu = (data.gpuCount !== null && data.gpuCount !== undefined && data.gpuCount > 0) || (data.gpuTypeId !== null && data.gpuTypeId !== undefined);
     const typeName = hasGpu ? "GPU Server" : "CPU Server";
@@ -207,6 +233,8 @@ export async function createServer(input: ServerCreateInput, ctx: AuditCtx = {},
     const s = await tx.server.create({
       data: {
         ...data,
+        // Stamp after the spread: the body can never pick its own tenant.
+        ...(tenantId !== null ? { tenantId } : {}),
         // Nothing to upgrade on create: there is no stored row yet, and what we write here is
         // already the current envelope (vault v2 when unlocked, otherwise crypto.ts v3).
         passwordEnc: password ? encryptPasswordWithVault(password, sessionToken) : null,
@@ -227,6 +255,8 @@ export async function createServer(input: ServerCreateInput, ctx: AuditCtx = {},
         actorEmail: ctx.actorEmail ?? null,
         afterJson: JSON.stringify(redact({ ...data, hasPassword: !!password })),
         ip: ctx.ip ?? null,
+        // T4-MSP: stamp the resolved tenant when one is active; null flag-off.
+        tenantId,
       },
     });
     return s;
@@ -259,10 +289,17 @@ export async function updateServer(id: number, input: ServerUpdateInput, ctx: Au
   const placementTouched =
     data.rackId !== undefined || data.rackUnitStart !== undefined ||
     data.rackSize !== undefined || data.rackFace !== undefined ||
-    // Moving the server to another site must not leave it mounted in a rack
-    // that belongs to the old one.
-    (finalRackId !== null && data.locationId !== undefined);
+    // Any location change is a placement change: moving to another site must
+    // not leave the server mounted in a rack of the old one, and (T4-MSP) the
+    // tenant coherence check below must see every location the row claims —
+    // including on an un-racked server, where validatePlacement exits early.
+    data.locationId !== undefined;
   if (placementTouched) {
+    // The row itself is already tenant-guarded by the seam's route guard, so
+    // its own tenantId is the correct home for any rack/location it claims.
+    if (await isMspEnabled()) {
+      await assertPlacementBelongsToTenant(finalRackId ?? null, finalLocationId ?? null, existing.tenantId);
+    }
     await validatePlacement({
       serverId: id,
       rackId: finalRackId,
