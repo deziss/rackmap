@@ -19,10 +19,13 @@ import { Hono } from "hono";
 import { rootsRoutes } from "./roots.routes.js";
 import { browseRoutes } from "./browse.routes.js";
 import { previewRoutes } from "./preview.routes.js";
+import { editRoutes } from "./edit.routes.js";
 
 export const filesRoutes = new Hono()
   .route("/roots", rootsRoutes)
   .route("/", browseRoutes)
   // fm-view: inline media previews (the only route that answers inline) +
   // the read-only ssh mounts/block-device view of a server (docs/files.md).
-  .route("/", previewRoutes);
+  .route("/", previewRoutes)
+  // fm-edit: text editing over CAS + the local version store (docs/files.md §10).
+  .route("/", editRoutes);

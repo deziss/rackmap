@@ -19,6 +19,14 @@ export const ErrorCode = z.enum([
    *  refused. Distinct from INTERNAL so the UI can say "your IdP is down"
    *  rather than blaming RackMap, and so ops grep it separately. */
   "UPSTREAM",
+  /** T5-FM-EDIT: compare-and-set refused — the file moved under the editor.
+   *  Carries {yourHash, currentHash, currentVerId} in the body so the UI can
+   *  offer keep-mine / reload-theirs / download-mine. */
+  "FILE_CONFLICT",
+  /** T5-FM-EDIT: content has a NUL in the first 8 kB; the editor refuses it. */
+  "BINARY_CONTENT",
+  /** T5-FM-EDIT: above FILES_TEXT_MAX_BYTES; download or transfer instead. */
+  "EDITOR_TOO_LARGE",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 

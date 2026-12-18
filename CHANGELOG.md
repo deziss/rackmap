@@ -76,6 +76,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     adapters against real temp dirs + the signature-verifying fake bucket, root
     and browse RBAC incl. cross-tenant → 404). Suite: **3785 tests / 161 files**.
     Contract, jail model and honest limits: [docs/files.md](docs/files.md).
+- **T5-FILES (2 of 6): editing comes with memory — a text editor on top of a
+  local, content-addressed version store, with S3 semantics and S3's absence
+  of lies.** Every accepted save becomes an immutable `FileVersion` row plus a
+  `sha256`-addressed blob under `FILES_PRIVATE_DIR/versions/blobs/…` —
+  **the backing store keeps exactly one current copy per file; history is
+  RackMap's own data, one code path for local/s3/ssh** (waves 3–4's transfers
+  can never strand or clobber it). Object versions, delete markers,
+  `NoncurrentDays`/`NewerNoncurrentVersions`, async-then-GC deletion and
+  ObjectLock-style pins all map to their bucket analogues one-for-one, and
+  where the analogy ends, the API says so.
+  - **`FileEntry` + `FileVersion`** (migration `20261223000000_t5_file_versions`):
+    the pointer row (`sha256` of the **NFC path** as key, current version id +
+    content hash) and immutable version rows (`seq` monotonic per path, `op:
+    put|delete-marker|restore`, `blobRef` null on markers, `causeVerId` for
+    restores, `keepForever` pins). Blob writes are tmp + `O_EXCL` + rename
+    (`0600`, dir `0700`), reads re-verify the hash — **`BlobIntegrityError`,
+    not a silently-altered version** — and identical bytes dedup to one blob.
+  - **`commit()` is the whole feature**: content read → dedup (`unchanged`, no
+    row) → pointer CAS inside a `FOR UPDATE` transaction (conditional UPDATE;
+    a lost race is `409` with yours/theirs, never a lost write) → rows before
+    blobs → remote write through the VFS **last**, and a remote failure rolls
+    the attempt back and answers `503` — pointer, rows and world agree again.
+    Blind overwrites are structurally gone: a `PUT` without `If-Match` is
+    **428** with a fresh token in the body. Backup-job writers debounce
+    separately from human saves, which are never debounced.
+  - **Delete is a marker** (the history stays; twice-deleted answers
+    `already`), **restore is replay** — a *new* version carrying `causeVerId`,
+    CAS'd against current, refused on `s3` roots because a bucket's versioning
+    is the bucket's business. Server-side diff (`diff@9`, context 3, hunk-capped)
+    refuses markers `409` and binary `415`; both diff and a version's raw bytes
+    are `Cache-Control: private, immutable` forever, which is exactly what a
+    content-addressed store deserves.
+  - **Retention runs nightly** (`FILES_PRUNE_CRON`): protections first
+    (current, newest-real-under-a-marker, pins, restore causality), then the
+    count rule, then the age rule, then a global store budget that revokes —
+    never revokes away — current versions and pins; **GC unlinks only blobs
+    unreferenced longer than `FILES_GC_GRACE_MINUTES`**, so rows-before-blobs
+    is crash-safe and an over-collected `GET` honestly says `blobPresent:
+    false`.
+  - **UI**: `/files` text rows open a lazily-loaded CodeMirror 6 pane (~133 kB
+    gz separate chunk — browsing never downloads an editor) with extension-
+    and-shebang grammar selection, dirty-navigation blocking, a 2 MB text cap
+    that hands oversized files a download URL + `rsync` hint instead of a
+    spinner, and a versions panel (history, pin, restore, side-by-side diff,
+    conflict resolution on `409`). 49 strings × 4 locales.
+  - New env (all documented with bounds): `FILES_EDIT_ENABLED` (auto = follow
+    `FILES_ENABLED`, OFF is one env away from wave-1 behaviour),
+    `FILES_TEXT_MAX_BYTES` (2 MiB), `FILES_VERSION_MAX_BYTES` (256 MiB),
+    `FILES_VERSION_KEEP_DAYS` (30), `FILES_VERSION_KEEP_COUNT` (20),
+    `FILES_STORE_MAX_BYTES` (5 GiB), `FILES_GC_GRACE_MINUTES` (60),
+    `FILES_PRUNE_CRON`, `FILES_VERSION_MIN_INTERVAL_SEC` (0). New deps:
+    `diff@9` (API) and the CodeMirror 6 family (web, lazy chunk only).
+  - 5 new test files / 81 tests (CAS races incl. concurrent identical-token
+    saves, marker/restore semantics, rollback on ssh-write failure, retention
+    plan with an injected clock, GC grace and budget, golden `structuredPatch`
+    corpus, binary sniffing, the 428/409 editor plane over HTTP). Honest
+    limits: per-file versioning is key-based — a host-side rename starts a new
+    history; NFC path keys; ssh CAS cannot see an out-of-band edit between read
+    and write (content re-verified at commit time still dedups it); S3 roots
+    keep their own versioning, restore-refused. Version store contract:
+    [docs/files.md §10](docs/files.md).
 
 - **T5-FILES (3 of 6): previews that cannot script your origin, gallery view,
   and a read-only look at what a server has mounted.** (Slices are numbered by

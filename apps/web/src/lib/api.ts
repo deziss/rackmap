@@ -4,11 +4,19 @@ import { getStoredTenant, setStoredTenant } from "./tenant-store";
 export class ApiError extends Error {
   code: string;
   status: number;
-  constructor(code: string, message: string, status: number) {
+  /**
+   * Parsed JSON body when the route sent one. Additive + optional: existing
+   * catch-sites read only code/message/status. Needed by the files editor,
+   * which branches on the structured 409/428 payloads (currentHash etc) —
+   * T5-FM-EDIT.
+   */
+  body?: unknown;
+  constructor(code: string, message: string, status: number, body?: unknown) {
     super(message);
     this.name = "ApiError";
     this.code = code;
     this.status = status;
+    this.body = body;
   }
 }
 
@@ -96,7 +104,7 @@ async function toApiError(res: Response): Promise<ApiError> {
   } catch {
     // ignore parse failures
   }
-  return new ApiError(body?.error.code ?? "UNKNOWN", body?.error.message ?? res.statusText, res.status);
+  return new ApiError(body?.error.code ?? "UNKNOWN", body?.error.message ?? res.statusText, res.status, body);
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {

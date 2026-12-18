@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff, Images, List, HardDrive } from "lucide-react";
+import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff, Images, List, HardDrive, PencilLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -15,6 +15,7 @@ import { Gallery } from "./gallery";
 import { Lightbox } from "./lightbox";
 import { MountsView } from "./mounts-view";
 import { emptySelection, selectAllIn, toggleInSelection, type FileSelection } from "./selection";
+import { EditorPane, type OpenedFile } from "./editor-pane";
 
 /**
  * One-pane file browser over a single root.
@@ -32,7 +33,22 @@ import { emptySelection, selectAllIn, toggleInSelection, type FileSelection } fr
  * carries an attachment disposition + CSP sandbox + nosniff, so no JS blob
  * round trip is needed and a middle click behaves.
  */
-export function Browser({ root, onSelectRoot }: { root: FileRootDto; onSelectRoot?: (slug: string) => void }) {
+/**
+ * T5-FM-EDIT: opening a file REPLACES the list in this same pane (list state
+ * lives in ListPane and survives behind <EditorPane>; closing returns to the
+ * same directory). One pane, one focus — no modal-on-modal file UI. The split
+ * into two components is hook-order discipline, not taste: EditorPane owns
+ * its queries, so the list's hooks must retire with the list.
+ */
+export function Browser({ root, canWrite = false, onSelectRoot }: { root: FileRootDto; canWrite?: boolean; onSelectRoot?: (slug: string) => void }) {
+  const [openFile, setOpenFile] = useState<OpenedFile | null>(null);
+  if (openFile) {
+    return <EditorPane root={root} file={openFile} canWrite={canWrite} onClose={() => setOpenFile(null)} />;
+  }
+  return <ListPane root={root} canWrite={canWrite} onSelectRoot={onSelectRoot} onOpen={setOpenFile} />;
+}
+
+function ListPane({ root, canWrite, onSelectRoot, onOpen }: { root: FileRootDto; canWrite: boolean; onSelectRoot?: (slug: string) => void; onOpen: (f: OpenedFile) => void }) {
   const t = useT();
   const locale = getActiveLocale();
   const [dir, setDir] = useState("");
@@ -216,6 +232,8 @@ export function Browser({ root, onSelectRoot }: { root: FileRootDto; onSelectRoo
                       : undefined
                   }
                   onPreview={(entry) => setOpenPath(entry.path)}
+                  canWrite={canWrite}
+                  onOpenFile={onOpen}
                 />
               ))}
             </tbody>
@@ -251,6 +269,8 @@ function Row({
   selected,
   onToggle,
   onPreview,
+  canWrite,
+  onOpenFile,
 }: {
   entry: VfsEntry;
   root: FileRootDto;
@@ -259,6 +279,8 @@ function Row({
   selected: boolean;
   onToggle?: (shift: boolean) => void;
   onPreview?: (e: VfsEntry) => void;
+  canWrite: boolean;
+  onOpenFile: (f: OpenedFile) => void;
 }) {
   const t = useT();
   const isDir = entry.type === "dir";
@@ -311,7 +333,20 @@ function Row({
       <td className="px-4 py-1.5 text-right tabular-nums text-muted-foreground whitespace-nowrap">
         {entry.mtime ? fmtDateTime(locale, entry.mtime) : "—"}
       </td>
-      <td className="px-4 py-1.5 text-right">
+      <td className="px-4 py-1.5 text-right whitespace-nowrap">
+        {!isDir && !entry.symlink && (kind === "text" || kind === "code") && (
+          <button
+            className="inline-flex p-1.5 text-muted-foreground hover:text-foreground"
+            title={t(canWrite ? "files.list.edit" : "files.list.view")}
+            aria-label={t(canWrite ? "files.list.edit" : "files.list.view")}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onOpenFile({ path: entry.path, name: entry.name, mimeType: entry.mimeType });
+            }}
+          >
+            <PencilLine className="h-4 w-4" />
+          </button>
+        )}
         {!isDir && (
           <a
             href={browseDownloadUrl(root.slug, entry.path)}

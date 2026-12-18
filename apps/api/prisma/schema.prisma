@@ -3441,6 +3441,7 @@ model Tenant {
   services          Service[]           @relation("ServiceTenant")
   heartbeats        Heartbeat[]         @relation("HeartbeatTenant")
   fileRoots         FileRoot[]          @relation("FileRootTenant")
+  fileEntries       FileEntry[]         @relation("FileEntryTenant")
   members           UserTenantRole[]
 
   @@map("tenant")
@@ -3539,4 +3540,97 @@ model FileRoot {
   @@index([tenantId])
   @@index([kind, enabled])
   @@map("file_root")
+
+  // T5-FM-EDIT: version rows hang off the root; deleting a root deletes its
+  // pointer rows (and via them the version rows) — the DISK blobs are reclaimed
+  // by the GC sweep, never by Postgres.
+  entries FileEntry[] @relation("FileRootEntries")
+}
+
+/// T5-FM-EDIT: the mutable CURRENT pointer of one path inside one root —
+/// the S3 "latest version" analogue (RESEARCH §3). Keyed by (rootId, pathHash)
+/// because that IS the product requirement ("versions keyed by root + path"):
+/// `pathHash` is sha256 of the NFC-normalised root-relative path (`VfsEntry.path`
+/// is NFC by contract; the raw-byte name is kept in `displayPath` for the UI
+/// only). The key is hashed, not stored raw, so a root whose layout should be
+/// invisible can never leak through an index or a version-list URL.
+///
+/// `currentVerId`/`contentHash`/`bytes`/`remoteMtime` are DENORMALISED copies of
+/// the current version row — deliberately so: the editor's If-Match check runs
+/// on every save and must not join. `currentVerId` is a bare Int on purpose:
+/// an FK FileEntry -> FileVersion while FileVersion -> FileEntry exists (the
+/// versions FK) builds a reference cycle Postgres can only resolve deferred;
+/// the service maintains the pointer inside the same transaction and the
+/// `file-versions` tests pin that invariant (a pointer may only dangle by
+/// being null = "never versioned").
+model FileEntry {
+  rootId Int
+  root   FileRoot @relation("FileRootEntries", fields: [rootId], references: [id], onDelete: Cascade)
+  // T4-MSP tenancy (DiscoveryScan block): the pointer row belongs to the tenant
+  // that owns the root; enforced at every route by the root resolve, stored so
+  // direct-DB queries (prune job, admin tooling) can scope without a join.
+  tenantId Int    @default(1)
+  tenant   Tenant @relation("FileEntryTenant", fields: [tenantId], references: [id], onDelete: Restrict)
+  /// sha256 hex of the NFC root-relative path. NEVER derived from a display name.
+  pathHash     String
+  /// Original-path text for the UI (list rows, diff headers). Never used for I/O
+  /// and never trusted; can be renamed under a version row without touching keys.
+  displayPath  String
+  /// Current version row id; null = path is known but never versioned.
+  currentVerId Int?
+  /// `sha256:<hex>` content token (cheap ETag / If-Match without joining versions).
+  contentHash  String?
+  bytes        Int?
+  remoteMtime  DateTime?
+  updatedAt    DateTime @updatedAt
+
+  versions FileVersion[]
+
+  @@id([rootId, pathHash])
+  @@index([rootId, currentVerId])
+  @@index([tenantId])
+  @@map("file_entry")
+}
+
+/// T5-FM-EDIT: append-only version log, the S3 "object version" analogue. The
+/// app layer NEVER updates (except the explicit `keepForever` pin toggle) and
+/// NEVER deletes a row — pruning unlinks BLOBS in the separate GC sweep and
+/// leaves rows behind (rows are small, the log stays linear and auditable; a
+/// pruned version reports `blobPresent: false` rather than vanishing).
+/// A delete of the underlying file is itself a ROW (`op: "delete-marker"`),
+/// mirroring S3 delete markers: list still shows the path as deleted, `GET
+/// text` answers 404, and a restore is a new `op: "restore"` row whose
+/// `causeVerId` names the version it replayed.
+model FileVersion {
+  id     Int @id @default(autoincrement())
+  rootId Int
+  /// Set together with rootId = the FileEntry composite key (FK below).
+  pathHash String
+  seq      Int      /// monotonic per (rootId, pathHash); 1 = first-ever write
+  /// sha256 of the content == content address == dedup + GC key. For a
+  /// delete-marker this is the sha256 of EMPTY so the column stays NOT NULL;
+  /// the marker has no blob (`blobRef` null), which is what makes it a marker.
+  blobHash String
+  bytes    Int
+  /// "put" | "delete-marker" | "restore"
+  op       String
+  /// Blob address (= blobHash) for a real version, null for a delete-marker.
+  blobRef String?
+  authorId   String
+  /// "user" | "backup-job" | "restore" — who wrote it (backup jobs get their own
+  /// kind so a debounced storm of machine writes is visible in the UI).
+  authorKind String
+  /// Restore provenance: the version whose bytes were replayed. Null otherwise.
+  causeVerId Int?
+  /// Exempt from pruning AND from blob GC (pin = keep forever, S3 storage-class
+  /// analogue of `s3:ObjectLock retain`).
+  keepForever Boolean @default(false)
+  createdAt   DateTime @default(now())
+
+  entry FileEntry @relation(fields: [rootId, pathHash], references: [rootId, pathHash], onDelete: Cascade)
+
+  @@unique([rootId, pathHash, seq])
+  @@index([blobHash])                    /// GC refcount lookup
+  @@index([rootId, pathHash, createdAt]) /// pruning by age inside a path
+  @@map("file_version")
 }
