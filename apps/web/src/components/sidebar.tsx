@@ -11,37 +11,38 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { RackMapLogo } from "@/components/rackmap-logo";
 import {
-  Server,
-  LogOut,
-  Users,
-  List,
-  Clock,
-  Shield,
-  LayoutDashboard,
-  Terminal,
+  BarChart3,
   ChevronLeft,
   ChevronRight,
-  KeyRound,
-  Settings,
-  Globe,
-  Lock,
-  BarChart3,
-  Sparkles,
-  HeartPulse,
-  PlayCircle,
-  PackageCheck,
+  Clock,
   Container,
   Cpu,
-  GitCompareArrows,
-  TimerReset,
-  Wrench,
-  PhoneCall,
-  MonitorDot,
-  Webhook,
-  ShieldCheck,
+  FileBarChart2,
   FileClock,
+  GitCompareArrows,
+  Globe,
+  HeartPulse,
+  KeyRound,
+  LayoutDashboard,
+  List,
+  Lock,
+  LogOut,
+  MonitorDot,
+  PackageCheck,
+  PhoneCall,
+  PlayCircle,
+  Server,
   ServerCog,
+  Settings,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  TimerReset,
   TrendingUp,
+  Users,
+  Webhook,
+  Wrench,
 } from "lucide-react";
 
 interface User {
@@ -83,7 +84,8 @@ type NavPath =
   | "/webhooks"
   | "/ssh-ca"
   | "/ssh-sessions"
-  | "/forecasts";
+  | "/forecasts"
+  | "/scheduled-reports";
 
 interface NavItem {
   to: NavPath;
@@ -157,7 +159,11 @@ const navSections: NavSection[] = [
   {
     title: "Observability",
     items: [
-      { to: "/reports", label: "Reports", icon: BarChart3, roles: ["admin"] },
+      // `/reports` is the audit-log PDF view; the scheduled-reports feature
+      // (T2-5) is permission-gated rather than role-gated, so the entry and the
+      // page's own report:read check can never disagree. Labels disambiguate.
+      { to: "/scheduled-reports", label: "Reports", icon: FileBarChart2, permission: "report.read" },
+      { to: "/reports", label: "Audit Reports", icon: BarChart3, roles: ["admin"] },
       { to: "/audit", label: "Audit Log", icon: Clock, roles: ["admin"] },
       { to: "/security", label: "Security", icon: Shield },
       { to: "/settings", label: "Settings", icon: Settings },
