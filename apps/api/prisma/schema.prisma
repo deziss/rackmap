@@ -321,6 +321,13 @@ model Server {
   /// column a human edits, and a human who clears the remark must not silently
   /// orphan the instance its sync updates key on.
   cloudProviderKey  String?        @map("cloud_provider_key")
+  /// True while cloud sync OWNS this row: created by a sync and not since
+  /// edited by a human. Any human PATCH through the normal server routes
+  /// clears it (one line in updateServer), and from then on sync reports the
+  /// instance "skipped (manually edited)" instead of overwriting it. A boolean
+  /// rather than a timestamp comparison because "was a human here after us?"
+  /// must survive clock skew, re-imports and bulk edits.
+  cloudSyncManaged  Boolean        @default(false) @map("cloud_sync_managed")
   deletedAt         DateTime?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
@@ -2567,6 +2574,11 @@ model DiscoveryScan {
   cidr      String
   /// TCP ports probed on every address (JSON array of ints), e.g. [22].
   ports     Json
+  /// Subset of `ports` where the engine additionally reads the first protocol
+  /// line (the SSH banner). Default [22]. Reading a banner from a port that
+  /// never sends unsolicited data (an HTTP listener, say) would just stall the
+  /// probe by the banner timeout, so it is opt-in per port, not blanket.
+  sshBannerPorts Json?
   /// queued | running | completed | cancelled | timeout | failed
   status    String @default("queued")
   /// Address count computed BEFORE probing (the size guard's evidence).

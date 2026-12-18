@@ -114,6 +114,13 @@ export function buildPermissionMap(role: string): Record<string, boolean> {
     ["bmc.read", "bmc", "read"],
     ["bmc.control", "bmc", "control"],
     ["bmc.manage", "bmc", "manage"],
+    ["discovery.read", "discovery", "read"],
+    ["discovery.scan", "discovery", "scan"],
+    ["discovery.promote", "discovery", "promote"],
+    ["discovery.ignore", "discovery", "ignore"],
+    ["cloudSync.read", "cloudSync", "read"],
+    ["cloudSync.manage", "cloudSync", "manage"],
+    ["cloudSync.run", "cloudSync", "run"],
   ];
   return Object.fromEntries(checks.map(([key, r, a]) => [key, can(role, r, a)]));
 }

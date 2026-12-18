@@ -271,6 +271,29 @@ export const AUDIT_ACTIONS = [
    * the default is verify, and every deviation gets a row.
    */
   "bmc.tls_insecure_enabled",
+  // ── T3-C subnet discovery ─────────────────────────────────────────────────
+  // Active scanning is a NETWORK WRITE against third-party hosts, so every
+  // lifecycle event is audited and the scan-start row names the exact range.
+  "discovery.scan_start",
+  "discovery.scan_cancel",
+  /** The scan engine finished a scan (status/count deltas live in `after`). */
+  "discovery.scan_finish",
+  /** Policy refused a range or address — kept separate so a policy bug is visible. */
+  "discovery.target_blocked",
+  /** Results promoted to unauthenticated servers; names the server ids. */
+  "discovery.promote",
+  "discovery.ignore",
+  "discovery.ignore_remove",
+  // ── T3-C cloud inventory sync ─────────────────────────────────────────────
+  // Config edits are audited WITHOUT credential material (writeAudit's
+  // REDACTED_FIELDS plus the service never putting it in the payload).
+  "cloud_sync.config_create",
+  "cloud_sync.config_update",
+  "cloud_sync.config_delete",
+  /** The probe call itself; `after` names the exact API call and outcome. */
+  "cloud_sync.test",
+  /** A completed sync run; the per-instance detail is queryable, this is the anchor. */
+  "cloud_sync.run",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

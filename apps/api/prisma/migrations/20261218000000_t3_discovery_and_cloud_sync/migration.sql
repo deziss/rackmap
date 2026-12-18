@@ -1,11 +1,13 @@
 -- AlterTable
-ALTER TABLE "Server" ADD COLUMN     "cloud_provider_key" TEXT;
+ALTER TABLE "Server" ADD COLUMN     "cloud_provider_key" TEXT,
+ADD COLUMN     "cloud_sync_managed" BOOLEAN NOT NULL DEFAULT false;
 
 -- CreateTable
 CREATE TABLE "discovery_scan" (
     "id" SERIAL NOT NULL,
     "cidr" TEXT NOT NULL,
     "ports" JSONB NOT NULL,
+    "sshBannerPorts" JSONB,
     "status" TEXT NOT NULL DEFAULT 'queued',
     "totalAddresses" INTEGER NOT NULL DEFAULT 0,
     "totalProbes" INTEGER NOT NULL DEFAULT 0,

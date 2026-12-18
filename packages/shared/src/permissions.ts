@@ -180,6 +180,54 @@ export const statement = {
    *    that accepts it, which makes it the same class of credential as `sshCa.manage`.
    */
   bmc: ["read", "control", "manage"],
+  /**
+   * T3-C active subnet discovery. Admin-only, every action, and deliberately
+   * not split for delegation: an active scan is a NETWORK WRITE against hosts
+   * that are not in the inventory yet — there is no per-host grant to scope it
+   * to, no approval subject to request, and firewalls and IDS on the operator's
+   * network will see it. Four statements so the audit log can distinguish them:
+   *
+   *  - `read` lists scans and results. Scan results name live hosts on the
+   *    internal network (address, banner, PTR), which is exactly what a network
+   *    mapper sells, so it is not a viewer-visible list.
+   *  - `scan` starts and cancels a scan. The target range is additionally
+   *    bounded by DISCOVERY_ALLOWED_CIDRS and the metadata/multicast refusal in
+   *    lib/outbound-http.ts — permission AND operator configuration, the BMC
+   *    pattern, because one compromised operator session must not be able to
+   *    point the scanner at a neighbouring tenant.
+   *  - `promote` turns results into inventory rows. Promoted servers are
+   *    UNAUTHENTICATED (no credential in the payload, and none obtainable from
+   *    a scan), so this is inventory `create` with provenance, not a privilege.
+   *  - `ignore` records the suppression set, which is a durable triage
+   *    decision: an ignored address stays out of every future scan's triage.
+   *
+   * NOT licence-gated, following the Tier-1/Tier-2 precedent recorded in
+   * modules/gpu/gpu.routes.ts and the `forecast`/`compliance` blocks above: no
+   * 13th LicenseFeature. Reusing the existing `hardware_discovery` flag would be
+   * wrong rather than merely lazy — that flag gates the SSH hardware probe
+   * (services/discovery.service.ts), which asks a host you already have
+   * credentials for what it is. This feature is onboarding, the thing the free
+   * tier needs most, and a paywall on "find my 400 hosts" is the adoption wall
+   * the feature exists to remove. The guardrails that matter (allowlist, size
+   * ceiling, metadata refusal, rate limit, admin-only) apply on every tier.
+   */
+  discovery: ["read", "scan", "promote", "ignore"],
+  /**
+   * T3-C cloud inventory sync. Admin-only because a config row holds a live
+   * read credential for somebody's cloud account, and the write it performs is
+   * into the shared inventory:
+   *
+   *  - `read` lists configs, runs and per-instance outcomes. It never returns
+   *    credential material (`hasCredential` only) — same rule as `bmc.read`.
+   *  - `manage` creates/edits/deletes configs and their credentials, i.e. the
+   *    power to point a long-lived cloud token at RackMap. Admin-only like
+   *    `bmc.manage` and `sshCa.manage`.
+   *  - `run` triggers a sync now. Held separately from `manage` so a future
+   *    on-call role can refresh inventory without holding the credential edit
+   *    power. Sync never deletes or human-edits anything; the honest limit is
+   *    that it CREATES servers, so it is still not a viewer/editor action.
+   */
+  cloudSync: ["read", "manage", "run"],
 } as const;
 
 export const ac = createAccessControl(statement);
@@ -319,6 +367,10 @@ export const admin = ac.newRole({
   commandFilter: ["read", "manage", "bypass"],
   report: ["read", "create", "update", "delete", "run"],
   bmc: ["read", "control", "manage"],
+  // T3-C: admin-only on both halves — see the `discovery` and `cloudSync`
+  // blocks in `statement`. Not granted to editor or viewer at all.
+  discovery: ["read", "scan", "promote", "ignore"],
+  cloudSync: ["read", "manage", "run"],
 });
 
 export const roles = { admin, editor, viewer };
