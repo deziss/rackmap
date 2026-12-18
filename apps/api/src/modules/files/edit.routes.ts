@@ -51,7 +51,7 @@ import {
 import type { CommitActor, CommitResult } from "../../services/files/versions.js";
 import { diffVersions } from "../../services/files/diff.js";
 import { runPruneAndGc } from "../../services/files/prune.js";
-import { statBlob } from "../../lib/file-blobs.js";
+import { statBlob, pathKey } from "../../lib/file-blobs.js";
 import { failFiles, filesOff, isFilesEnabled, scopedTenantId } from "./shared.js";
 
 const identZ = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9_-]+$/, "id or slug");
@@ -67,6 +67,12 @@ async function openFor(c: Context, forWrite: boolean) {
   const tenantId = await scopedTenantId(c);
   const ident = c.req.param("ident") ?? "";
   const row = await resolveRoot(ident, tenantId);
+  // readOnly is a 409 here, NOT openVfs's 403: "forbidden" blames the caller,
+  // but the caller's PERMISSION is fine — the ROOT refuses. The brief pins the
+  // code; fm-core's browse plane never reaches this branch (it opens r/o).
+  if (forWrite && row.readOnly) {
+    throw new VfsConflictError("This file root is read-only (409): RackMap will not write to it, with any permission.");
+  }
   const vfs = await openVfs(row, { forWrite });
   return { row, vfs };
 }
@@ -174,7 +180,7 @@ export const editRoutes = new Hono()
         if (!entry || entry.type !== "file") {
           // Marker-aware 404: "deleted via RackMap, restore from history" beats
           // a bare not-found whenever WE are the one who deleted it.
-          const cur = await currentVersionOf(row.id, key);
+          const cur = await currentVersionOf(row.id, pathKey(key));
           if (cur?.op === "delete-marker") {
             return c.json(
               { error: { code: "VFS_NOT_FOUND", message: "This file was deleted (RackMap delete marker). Restore an earlier version from the history panel.", deleted: true, markerVerId: cur.id } },
@@ -188,7 +194,7 @@ export const editRoutes = new Hono()
         // A marker may be current while the file EXISTS (externally re-created
         // after our delete): that is an ordinary edit — save writes a new
         // version on top of the marker, exactly like a PUT after a DeleteMarker.
-        const cur = await currentVersionOf(row.id, key);
+        const cur = await currentVersionOf(row.id, pathKey(key));
         if (entry.bytes != null && entry.bytes > cap) {
           // THE single cap that removes the whole large-file class from scope
           // (RESEARCH §10): offer the honest alternatives, never a truncated lie.
@@ -197,7 +203,7 @@ export const editRoutes = new Hono()
               error: {
                 code: "EDITOR_TOO_LARGE",
                 message: `File is larger than FILES_TEXT_MAX_BYTES (${cap} bytes); the editor refuses it.`,
-                download: `/api/v1/files/r/${row.id}/download?path=${encodeURIComponent(key)}`,
+                download: `/api/v1/files/r/${row.slug}/download?path=${encodeURIComponent(key)}`,
                 command: "Ask the transfer command generator for an rsync/scp fetch command.",
                 bytes: entry.bytes,
               },
@@ -244,7 +250,14 @@ export const editRoutes = new Hono()
         if (content.byteLength > cap) {
           return c.json({ error: { code: "EDITOR_TOO_LARGE", message: `Content exceeds FILES_TEXT_MAX_BYTES (${cap})` } }, 413);
         }
-        const cur = await currentVersionOf(row.id, key);
+        // The editor is a TEXT plane. The service itself happily versions
+        // binary bytes (a backup job may legitimately snapshot them), but a
+        // save that CAME FROM the editor carrying NULs is a bug or an attack —
+        // refuse it with the same 415 the GET side gives.
+        if (isBinarySnippet(content)) {
+          return c.json({ error: { code: "BINARY_CONTENT", message: "Editor content contains NUL bytes; this file is not text." } }, 415);
+        }
+        const cur = await currentVersionOf(row.id, pathKey(key));
         const existsReal = cur != null && cur.op !== "delete-marker";
         const ifMatch = c.req.header("if-match");
         if (existsReal && content.byteLength > 0 && !ifMatch && body.baseVersionId == null) {
@@ -302,7 +315,7 @@ export const editRoutes = new Hono()
         if (err instanceof VfsNotFoundError && rowId > 0 && key) {
           // S3-flavoured idempotent delete: the remote bytes are already gone;
           // if OUR marker is already current, that is success, not a 404.
-          const cur = await currentVersionOf(rowId, key).catch(() => null);
+          const cur = await currentVersionOf(rowId, pathKey(key)).catch(() => null);
           if (cur?.op === "delete-marker") return c.json({ status: "already", versionId: cur.id, seq: cur.seq, deleteMarker: true });
         }
         if (err instanceof FileVersionConflictError) return conflictJson(c, err);
