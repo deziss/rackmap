@@ -818,6 +818,137 @@ loosen any other outbound policy.
 admin, and one approval authorises exactly one action. Self-approval is refused both
 when the approval is granted and when it is consumed.
 
+### Fleet onboarding — subnet discovery and cloud sync (T3)
+
+Two ways to get a large fleet into inventory without typing it in. They share one
+principle: both produce **metadata only**. A scan proves an open port and a cloud
+provider proves an instance exists; neither proves a login works, so neither ever
+creates a server with a credential attached.
+
+#### Active subnet discovery
+
+```ini
+# Master switch. false (the default) means the API refuses every scan with 503
+# DISABLED. Off by default on purpose: this feature sends TCP SYNs to other
+# people's machines, and an install should decide that, not inherit it.
+DISCOVERY_ENABLED=false
+
+# Which ranges may be scanned AT ALL. Empty means "private space only"
+# (RFC1918 + IPv6 ULA) and every public address is refused. NON-EMPTY flips the
+# posture: then ONLY the listed ranges are scannable, including public ones you
+# name. Comma-separated CIDRs; host bits are normalised (10.0.5.7/24 -> 10.0.5.0/24).
+#   DISCOVERY_ALLOWED_CIDRS="10.20.0.0/16,fd00:5::/64"
+DISCOVERY_ALLOWED_CIDRS=
+
+# Biggest range per scan, in ADDRESSES (a /22 is 1024). Probes = addresses x
+# ports, so a /22 with 4 ports is 4096 probes. Refused with 413 SCAN_TOO_LARGE and
+# an error naming the largest range that WOULD fit — raise this deliberately.
+DISCOVERY_MAX_SCAN_ADDRESSES=1024
+
+# Connect timeout per probe. Low-numbered ports on a live host answer in
+# milliseconds; a filtered port burns the whole timeout, so raising this is what
+# makes a big scan slow, not the address count.
+DISCOVERY_PROBE_TIMEOUT_MS=2000
+
+# Concurrent sockets in this process. The token bucket below, not this, is the
+# real throttle on the network — this only bounds local fd use.
+DISCOVERY_MAX_CONCURRENCY=64
+
+# Hard rate ceiling, probes per second. 100/s is "a slow, polite scan" that a
+# firewall's SYN-flood heuristic will not file as an attack. Going to 1000/s will.
+DISCOVERY_MAX_PROBES_PER_SECOND=100
+
+# Wall-clock ceiling for one scan; a scan that hits it is recorded `timeout` with
+# whatever it found, not thrown away.
+DISCOVERY_SCAN_TIMEOUT_MS=900000
+
+# Cap on the SSH banner that gets read and STORED (first bytes, only if they start
+# with "SSH-"). Banners are a soft information leak; this is why the stored value
+# is a version string rather than whatever the port emitted.
+DISCOVERY_BANNER_MAX_BYTES=4096
+
+# Reverse-resolve each reachable address. Costs a DNS query per hit and sends your
+# internal addresses to whatever resolver is configured — off by default.
+DISCOVERY_REVERSE_DNS=false
+```
+
+**What cannot be configured.** Cloud metadata and link-local addresses
+(`169.254.169.254`, `fd00:ec2::254`, `::ffff:169.254.169.254`, `0.0.0.0/8`,
+`fe80::/10`, multicast, 240/4) are refused **even when explicitly allowlisted**, and
+a range whose block merely *overlaps* refused space is refused whole. There is no
+env var for any of that: the reason a self-hosted tool scans subnets is not to end
+up holding an IAM credential it never asked for.
+
+Every *reachable* answer is also re-checked per address at probe time, not just once
+when the scan was accepted, so a DNS or route change mid-scan can't widen the range.
+
+A scan is **active and observable**: a firewall, IDS or cloud security group on the
+path sees it and may alarm. Start one during a change window, tell whoever owns the
+firewall the range and the rate, and start with a range smaller than you think you
+need. Scans are rate-limited per user (6 starts/minute) and one live scan per range.
+
+Permission model: `discovery.read` / `.scan` / `.promote` / `.ignore`, **admin only**,
+not licence-gated. Promotion writes inventory rows, and scanning is an outbound
+action, so neither is delegated by role — an "editor can scan but not promote" split
+ends with someone generating firewall alerts and half-owned inventory.
+
+The ignore set is per `(address, port)` and is applied when a result row is
+**written**, so an ignored host stays out of every later scan's triage rather than
+being a filter you have to re-apply.
+
+#### Cloud inventory sync
+
+```ini
+# Per-request timeout for a provider API call, and the response cap. The cap is
+# large because a big account's aggregated list legitimately is large; if it ever
+# truncates, the run FAILS as "response was not JSON" rather than importing a
+# partial fleet and reporting the rest as absent.
+CLOUD_SYNC_TIMEOUT_MS=10000
+CLOUD_SYNC_MAX_RESPONSE_BYTES=8388608
+
+# Hosts RackMap may call, in addition to the built-in vendor list
+# (api.hetzner.cloud, api.digitalocean.com, eu/ca/us.api.ovh.com,
+# ec2.<region>.amazonaws.com, compute.googleapis.com, oauth2.googleapis.com).
+# For an operator-run endpoint (a private UCK, an S3-compatible mirror):
+#   CLOUD_SYNC_ALLOWLIST="cloud.internal.example"
+# https only, with no env opt-out, and a bare IP is refused unless named exactly.
+CLOUD_SYNC_ALLOWLIST=
+```
+
+**Providers and what "beta" means.** `hetzner`, `digitalocean` and `ovh` are labelled
+`full`: their paging, token auth and error mapping are exercised end-to-end in CI
+against a local HTTPS stand-in that speaks their wire format. `aws` and `gcp` are
+labelled `beta` — SigV4 and the RS256 JWT-bearer assertion are implemented and
+verified against published canonical-request vectors and an independent key
+derivation, but no live-account round-trip runs in CI. If an AWS config answers
+`AUTH_FAILED`, check the IAM policy and region first; the label exists so that is the
+first hypothesis rather than "the tool is broken".
+
+**What a sync writes and refuses to write.** Identity is the **provider's own
+instance id** (`cloudProviderKey`), never the IP or hostname — a stopped instance
+comes back with a new address, and operators rename hosts. A row created by sync is
+`cloudSyncManaged: true`; the first human edit through the normal server route clears
+that flag and from then on the instance is reported `skipped_manually_edited` on
+every run. A vanished instance increments `absent` and **nothing is deleted**,
+because an outage, a revoked read scope, a wrong region list and a terminated
+instance are indistinguishable from here.
+
+Credentials are sealed with `APP_ENCRYPTION_KEY` like webhook and alert-channel
+secrets, are returned by no endpoint (`hasCredential` only), and appear in no audit
+row — audits record `keyCount` plus only key names that don't look secret. Changing
+`APP_ENCRYPTION_KEY` makes existing cloud credentials unreadable; re-enter them.
+
+Permissions `cloudSync.read` / `.manage` / `.run`, **admin only**, and deliberately
+split: `manage` is the half that holds a live provider token; `run` is "sync now", so
+a duty role can refresh inventory without the power to retarget a token. Manual syncs
+are limited to 8/minute/user — a config-level lock already prevents overlap, and this
+limit exists so a fleet of configs doesn't trip the *provider's* rate limit and make a
+healthy account look broken.
+
+Periodic sync is not wired into the scheduler in this build: run it from the UI, or
+`POST /api/v1/cloud-sync/configs/:id/sync` from cron with an API token. The `trigger:
+"scheduled"` path exists in the service for whoever wires it.
+
 ### Browser SSH terminal (admin-only)
 
 `SSH_ENABLED` gates **only** the interactive terminal; other features still run

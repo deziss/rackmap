@@ -139,6 +139,36 @@ GET    /api/v1/reports/runs[?definitionId=]  Run history: status, rows, delivery
 POST   /api/v1/reports/:id/run             Generate now (never reconfigures recipients)
 POST   /api/v1/reports/run                 Ad hoc run from a kind (cannot carry recipients)
 GET    /api/v1/reports/runs/:runId/artifacts/:artifactId   Download (audited per fetch)
+# Fleet onboarding (T3), admin-only. discovery:read / :scan / :promote / :ignore
+# No route in either family is delegated by role: a scan sends packets, promotion
+# writes inventory, a sync config holds a live provider token.
+GET    /api/v1/discovery/limits          This install's ceilings + allow posture (the UI validates against this)
+POST   /api/v1/discovery/scans           Start a scan {cidr, ports, sshBannerPorts?} -> 202 (6/min/user)
+                                          400 INVALID_CIDR | 403 OUTBOUND_BLOCKED | 413 SCAN_TOO_LARGE | 503 DISABLED
+GET    /api/v1/discovery/scans[/:id]     History + live progress (probesDone / totalProbes / reachableCount)
+POST   /api/v1/discovery/scans/:id/cancel  Durable DB flag + local signal, both
+GET    /api/v1/discovery/scans/:id/results  ?reachableOnly=&promotionState=new|promoted|ignored
+                                          Rows carry knownServerId/Hostname for side-by-side triage
+POST   /api/v1/discovery/results/promote {resultIds, hostname?, username?, locationId?, purpose?} — NO credential field
+                                          201 if anything was created, else 200 with per-result reasons
+POST   /api/v1/discovery/results/ignore  {resultIds, reason?} — durable per (address, port)
+GET    /api/v1/discovery/ignored         The suppression set
+DELETE /api/v1/discovery/ignored/:address/:port
+
+# Cloud inventory sync (cloudSync:read / :manage / :run). A credential travels once
+# and returns never: no endpoint here reads one back.
+GET    /api/v1/cloud-sync/providers      Implemented dialects + requiredCredentialKeys + maturity ("full" | "beta")
+GET    /api/v1/cloud-sync/configs        List; `hasCredential` only
+POST   /api/v1/cloud-sync/configs        Create {name, provider, cloudProviderName?, regions?, credential?, endpointOverride?}
+GET    /api/v1/cloud-sync/configs/:id
+PUT    /api/v1/cloud-sync/configs/:id     Omitted credential = unchanged; null = cleared; provider change refused
+DELETE /api/v1/cloud-sync/configs/:id     Servers it created STAY (they are inventory)
+POST   /api/v1/cloud-sync/configs/:id/test  One authenticated list call; names the exact URL, never the headers
+POST   /api/v1/cloud-sync/configs/:id/sync  Sync now -> 201 with {runId, status, summary}
+                                          A FAILED sync is still a 201: "it ran and the provider said no" is data
+GET    /api/v1/cloud-sync/runs[?configId=]   Run history totals (created/updated/unchanged/skipped/absent)
+GET    /api/v1/cloud-sync/runs/:id[?/]results  Per-instance outcome + reason, ?outcome= filterable
+
 # Out-of-band management / BMC (bmc:read to read, bmc:manage to wire, bmc:control to power)
 GET    /api/v1/servers/:id/bmc             Stored wiring only: no network, no decryption; per-action approval types
 PATCH  /api/v1/servers/:id/bmc             Attach/detach address + credential (admin; audits old -> new)
