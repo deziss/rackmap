@@ -98,7 +98,7 @@ describe("readBlob", () => {
     const final = path.join(dir, "private", "rackmap-files-versions", "blobs", hash.slice(0, 2), hash.slice(2, 4), hash);
     await fs.chmod(final, 0o600); // the operator's escape hatch IS the filesystem
     const raw = await fs.readFile(final);
-    raw[3] = raw[3] ^ 0xff;
+    raw[3] = (raw[3] ?? 0) ^ 0xff;
     await fs.writeFile(final, raw, { mode: 0o600 });
     await expect(readBlob(hash)).rejects.toBeInstanceOf(BlobIntegrityError);
   });
