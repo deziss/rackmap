@@ -80,21 +80,40 @@ export interface ServerMountsResult {
   devices: ServerDeviceEntry[];
 }
 
-/** Never storage an operator browses; mirrors fm-core's registration refusal prefixes. */
+/**
+ * Never storage an operator browses; mirrors fm-core's registration refusal
+ * prefixes. `df -P` has no type column, so classification works from the
+ * SOURCE token as well as from lsblk's fstype when we have one — it errs by
+ * HIDING a row (the row can still be registered as a root by path), which is
+ * the safe direction for a "browse this" affordance.
+ */
 const PSEUDO_FSTYPES = new Set([
   "proc", "sysfs", "devfs", "devtmpfs", "tmpfs", "devpts", "autofs", "cgroup", "cgroup2", "pstore",
   "securityfs", "debugfs", "tracefs", "configfs", "fusectl", "mqueue", "hugetlbfs", "bpf", "ramfs",
-  "binfmt_misc", "sunrpc", "rpc_pipefs", "nsfs", "overlay", "squashfs", "fuse.gvfsd-fuse", "fuse.portal",
+  "binfmt_misc", "sunrpc", "rpc_pipefs", "nsfs", "overlay", "squashfs", "none", "udev", "shm",
 ]);
-export const PSEUDO_DEVICE_PREFIXES = ["/proc", "/sys", "/dev", "/run", "/boot"];
+/** df SOURCE tokens that are kernel interfaces rather than storage. */
+const PSEUDO_SOURCES = PSEUDO_FSTYPES;
+/** Mountpoint prefixes RackMap refuses to register a root under (fm-core rule). */
+export const PSEUDO_DEVICE_PREFIXES = ["/proc", "/sys", "/dev", "/run", "/boot", "/snap"];
+/** Container-managed trees: the files underneath belong to an image, not the host. */
+const PSEUDO_MOUNT_CONTAINERS = ["/var/lib/docker/", "/var/lib/kubelet/", "/var/lib/containers/"];
+
+const under = (prefixes: string[], p: string): boolean =>
+  prefixes.some((pre) => p === pre || p.startsWith(`${pre}/`) || (pre.endsWith("/") && p.startsWith(pre)));
 
 export function isPseudoFilesystem(fstype: string, device: string, mountpoint: string | null): boolean {
   const low = (fstype || "").toLowerCase();
   if (PSEUDO_FSTYPES.has(low)) return true;
   if (low.startsWith("cgroup")) return true;
-  const dev = device || "";
+  const dev = (device || "").trim();
+  const devLow = dev.toLowerCase();
+  if (PSEUDO_SOURCES.has(devLow) || devLow.startsWith("fuse.")) return true;
+  // A df source with no "/" and no ":" is not a device, not `host:/share` and
+  // not a zfs dataset (`pool/ds`) — i.e. it is not storage RackMap can browse.
+  if (dev && !dev.includes("/") && !dev.includes(":")) return true;
   const mp = mountpoint || "";
-  return PSEUDO_DEVICE_PREFIXES.some((p) => dev === p || dev.startsWith(`${p}/`) || mp === p || mp.startsWith(`${p}/`));
+  return under(PSEUDO_DEVICE_PREFIXES, mp) || under(PSEUDO_MOUNT_CONTAINERS, mp);
 }
 
 /* ── parsers (pure; unit-tested against canned fixtures) ────────────────── */
@@ -192,28 +211,36 @@ export function parseLsblkOutput(stdout: string): { entries: ServerDeviceEntry[]
   return { entries: out, ok: sawData };
 }
 
-/** Join df + lsblk: df rows win for filesystems; lsblk enriches fstype/size and contributes device-only rows. */
+/**
+ * Join df + lsblk by MOUNTPOINT, not by device name: `df` reports the
+ * partition (`/dev/sda1`) while `lsblk -d` reports the whole disk
+ * (`sda`/`/dev/sda`) unless the filesystem sits on the raw device, so a
+ * device-name join would match almost nothing. A mountpoint match is what the
+ * operator actually sees: `lsblk` then supplies the missing FSTYPE (df -P has
+ * no type column) and a whole-device size fallback. lsblk rows that no df row
+ * claimed stay in `devices` as metadata, always `browsable: false`.
+ */
 export function mergeMounts(
   df: { entries: ServerMountEntry[]; ok: boolean },
   lsblk: { entries: ServerDeviceEntry[]; ok: boolean },
 ): { entries: ServerMountEntry[]; devices: ServerDeviceEntry[] } {
-  const byDevice = new Map<string, ServerDeviceEntry>();
-  for (const d of lsblk.entries) byDevice.set(d.device, d);
-  const consumed = new Set<string>();
+  const byMountpoint = new Map<string, ServerDeviceEntry>();
+  for (const d of lsblk.entries) if (d.mountpoint) byMountpoint.set(d.mountpoint, d);
+  const claimed = new Set<ServerDeviceEntry>();
   const entries: ServerMountEntry[] = [];
   for (const e of df.entries) {
-    const dev = byDevice.get(e.device);
+    const dev = e.mountpoint ? byMountpoint.get(e.mountpoint) : undefined;
     const row: ServerMountEntry = {
       ...e,
-      fstype: dev?.fstype ?? e.fstype,
+      fstype: e.fstype || dev?.fstype || "",
       sizeBytes: e.sizeBytes ?? dev?.sizeBytes ?? null,
     };
     if (isPseudoFilesystem(row.fstype, row.device, row.mountpoint)) continue;
-    if (dev) consumed.add(dev.device);
+    if (dev) claimed.add(dev);
     entries.push(row);
   }
   const devices = lsblk.entries
-    .filter((d) => !consumed.has(d.device) || !d.mountpoint)
+    .filter((d) => !claimed.has(d))
     .map((d) => ({ ...d }))
     .sort((a, b) => a.device.localeCompare(b.device));
   entries.sort((a, b) => (a.mountpoint ?? "~").localeCompare(b.mountpoint ?? "~"));

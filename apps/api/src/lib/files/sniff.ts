@@ -32,11 +32,17 @@ interface Signature {
 
 const ascii = (s: string) => [...s].map((ch) => ch.codePointAt(0) as number);
 
-const ISO_BRANDS = ["avif", "mif1", "msf1", "qt  ", "M4A ", "M4V ", "f4v "];
+/**
+ * Brands of the ISO BMFF family that really are MP4. Deliberately narrow:
+ * `avif`, `M4A ` and `qt  ` are separate entries further down and MUST NOT be
+ * claimed here, or a photo would be announced as `video/mp4` and a browser
+ * would refuse to render it (see the header of this file: an announced type is
+ * a promise, not a guess).
+ */
 const brandAllowed = (head: Uint8Array) => {
   const brand = String.fromCharCode(...head.slice(8, 12));
-  if (brand === "isom" || brand === "iso2" || brand.startsWith("mp4") || brand.startsWith("M4V")) return true;
-  return ISO_BRANDS.includes(brand);
+  if (brand === "isom" || brand === "iso2" || brand === "dash") return true;
+  return brand.startsWith("mp4") || brand.startsWith("M4V") || brand === "msf1" || brand === "f4v ";
 };
 
 const SIGNATURES: Signature[] = [
@@ -46,7 +52,8 @@ const SIGNATURES: Signature[] = [
     mime: "image/gif",
     magic: [0x47, 0x49, 0x46, 0x38],
     mask: [0xff, 0xff, 0xff, 0xff],
-    check: (h) => h.length > 9 && h[4] === 0x39 && h[5] === 0x37 && h[6] === 0x61, // 87a / 89a
+    // "GIF87a" / "GIF89a": magic covers "GIF8", so byte 4 is 7|9 and byte 5 is 'a'.
+    check: (h) => h.length >= 6 && (h[4] === 0x37 || h[4] === 0x39) && h[5] === 0x61,
   },
   { mime: "video/webm", magic: [0x1a, 0x45, 0xdf, 0xa3] },
   { mime: "audio/ogg", magic: ascii("OggS") },
@@ -79,6 +86,7 @@ const SIGNATURES: Signature[] = [
   { mime: "image/tiff", magic: [0x49, 0x49, 0x2a, 0x00], check: (h) => h.length > 3 },
   { mime: "image/tiff", magic: [0x4d, 0x4d, 0x00, 0x2a], check: (h) => h.length > 3 },
   { mime: "image/x-icon", magic: [0x00, 0x00, 0x01, 0x00] },
+  { mime: "image/avif", magic: ascii("ftyp"), at: 4, check: (h) => ["avif", "avis"].includes(String.fromCharCode(...h.slice(8, 12))) },
   { mime: "image/heif", magic: ascii("ftyp"), at: 4, check: (h) => ["heic", "heix", "mif1"].includes(String.fromCharCode(...h.slice(8, 12))) },
   {
     mime: "video/mp4",

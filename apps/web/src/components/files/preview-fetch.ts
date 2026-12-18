@@ -8,7 +8,6 @@
  * neither the server, a caching proxy, nor a browser plugin can hand a media
  * element a content type RackMap never allows inline.
  */
-import { browsePreviewUrl } from "@/lib/files-api";
 import { isTextMime } from "./media-kinds";
 
 /** Longest text preview we mount (the API caps first — this is only a backstop). */
@@ -29,6 +28,11 @@ export interface PreviewBlobFail {
   maxBytes?: number;
 }
 export type PreviewBlobResult = PreviewBlobOk | PreviewBlobFail;
+
+/** Kept local so this module has no dependency on lib/api (test-env friendliness). */
+export function browsePreviewUrl(ident: string, path: string): string {
+  return `/api/v1/files/r/${encodeURIComponent(ident)}/preview?path=${encodeURIComponent(path)}`;
+}
 
 const downloadFor = (ident: string, p: string) =>
   `/api/v1/files/r/${encodeURIComponent(ident)}/download?path=${encodeURIComponent(p)}`;

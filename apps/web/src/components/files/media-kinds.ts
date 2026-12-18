@@ -48,10 +48,28 @@ export const CATEGORY_LABEL_KEY: Record<string, string> = {
  * RESPONSE (post-scan, post-allowlist; pass null before fetching) — not
  * entry.mimeType — because the bytes won the sniffing argument server-side.
  */
+/**
+ * Client-side mirror of the API's `NEVER_INLINE_EXTS` / refused mime family.
+ * The API already answers 415 for these, so this branch is reached only if a
+ * cached or proxied response carries one anyway: the lightbox then shows the
+ * download card instead of trusting the content type. Source text for these
+ * files belongs in fm-edit's editor (escaped by construction); a preview slot
+ * must never become the place where "did I escape this?" is load-bearing.
+ */
+const NEVER_INLINE_EXT = new Set(["html", "htm", "xhtml", "xml"]);
+const NEVER_INLINE_MIME = new Set(["text/html", "application/xhtml+xml", "text/xml", "application/xml"]);
+
+export function isNeverInline(name: string, mime: string | null): boolean {
+  const ext = (name.split(".").pop() ?? "").toLowerCase();
+  if (name.includes(".") && NEVER_INLINE_EXT.has(ext)) return true;
+  return NEVER_INLINE_MIME.has((mime ?? "").split(";")[0].trim().toLowerCase());
+}
+
 export function lightboxKindOf(mime: string | null, name: string): LightboxKind {
   const m = (mime ?? "").split(";")[0].trim().toLowerCase();
   // only ever true for our own scanned, CSP-sandboxed response
   if (m === "image/svg+xml" && mime !== null) return "svg";
+  if (isNeverInline(name, mime)) return "fallback";
   const k = kindOf(name, mime).kind;
   if (k === "image") return "image";
   if (k === "video") return "video";

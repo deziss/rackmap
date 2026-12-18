@@ -36,7 +36,7 @@ import type { Translate } from "@/i18n/t";
 import { browseDownloadUrl, type FileRootDto, type VfsEntry } from "@/lib/files-api";
 import { CATEGORY_LABEL_KEY, entryKind, isDirectSrcMime, lightboxKindOf, rootAdvertisesRanges, LIGHTBOX_TEXT_MAX_LINES } from "./media-kinds";
 import { fetchPreview, fetchPreviewText } from "./preview-fetch";
-import { fmtSize } from "./gallery";
+import { fmtSize } from "./gallery-core";
 
 export interface LightboxProps {
   root: Pick<FileRootDto, "slug" | "id" | "kind" | "readOnly"> | null;
@@ -123,7 +123,7 @@ export function Lightbox({ root, entries, openPath, onOpenPath }: LightboxProps)
             {entry.utf8Name || entry.name}
           </DialogTitle>
           <DialogDescription className="whitespace-nowrap text-xs text-muted-foreground" aria-live="polite">
-            {t("files.gallery_of", { index: index + 1, total: files.length })} · {t(CATEGORY_LABEL_KEY[kind] ?? "files.kind.other")} · {fmtSize(entry.bytes, t)}
+            {t("files.gallery_of", { index: index + 1, total: files.length })} · {t(CATEGORY_LABEL_KEY[kind] ?? "files.kind.other")} · {fmtSize(entry.bytes)}
           </DialogDescription>
           <Button size="sm" variant="ghost" aria-label={t("files.gallery_close_preview")} onClick={() => onOpenPath(null)}>
             <X className="h-4 w-4" />
@@ -173,7 +173,7 @@ export function Lightbox({ root, entries, openPath, onOpenPath }: LightboxProps)
         <div className="flex flex-wrap items-center gap-2 border-t border-white/10 px-4 py-2 text-xs">
           <span className="text-muted-foreground">
             {entry.mtime ? new Date(entry.mtime).toLocaleString() : "—"}
-            {entry.bytes != null ? ` · ${fmtSize(entry.bytes, t)}` : ""}
+            {entry.bytes != null ? ` · ${fmtSize(entry.bytes)}` : ""}
           </span>
           <span className="flex-1" />
           <code className="max-w-64 truncate text-muted-foreground" title={entry.path} dir="ltr">
@@ -260,7 +260,7 @@ function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) 
           if (isAudioMime(r.contentType)) onAudio({ path: entry.path, url: r.blobUrl, name: entry.name });
           return;
         }
-        if (r.status === 413) return setState({ phase: "error", reason: t("files.lightbox_too_large", { size: fmtSize(r.maxBytes ?? null, t) }), tooLarge: { download: r.download } });
+        if (r.status === 413) return setState({ phase: "error", reason: t("files.lightbox_too_large", { size: fmtSize(r.maxBytes ?? null) }), tooLarge: { download: r.download } });
         if (r.status === 415) return setState({ phase: "error", reason: t("files.lightbox_refused") });
         setState({ phase: "error", reason: t("files.lightbox_media_error", { reason: r.message }) });
       } catch (err) {
@@ -334,7 +334,7 @@ function MediaView({ ident, entry, zoom, canSeek, onZoom, onAudio }: ViewProps) 
           {entry.name}
         </p>
         <p className="text-xs text-muted-foreground">
-          {t("files.kind.audio")} · {fmtSize(entry.bytes, t)}
+          {t("files.kind.audio")} · {fmtSize(entry.bytes)}
         </p>
         <p className="max-w-sm text-xs text-muted-foreground">{t("files.lightbox_audio_unsupported", { type: state.contentType })}</p>
       </div>
@@ -367,7 +367,7 @@ function FallbackCard({ entry, ident, reason, onRetry }: { entry: VfsEntry; iden
         {entry.name}
       </p>
       <p className="mt-1 text-muted-foreground">
-        {t(CATEGORY_LABEL_KEY[kind] ?? "files.kind.other")} · {fmtSize(entry.bytes, t)} · {entry.mtime ? new Date(entry.mtime).toLocaleString() : "—"}
+        {t(CATEGORY_LABEL_KEY[kind] ?? "files.kind.other")} · {fmtSize(entry.bytes)} · {entry.mtime ? new Date(entry.mtime).toLocaleString() : "—"}
       </p>
       <p className="mt-2 text-xs text-muted-foreground">{reason}</p>
       {kind === "archive" && <p className="mt-1 text-xs text-muted-foreground">{t("files.lightbox_extract_hint")}</p>}

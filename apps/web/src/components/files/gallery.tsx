@@ -39,8 +39,7 @@ import { fetchPreview } from "./preview-fetch";
 import { rangeInSelection, selectAllIn, toggleInSelection, type FileSelection } from "./selection";
 import { cn } from "@/lib/utils";
 
-/** Hard ceiling on simultaneous preview fetches per mounted page (§2). */
-export const GALLERY_MAX_INFLIGHT = 24;
+export { GALLERY_MAX_INFLIGHT, budgetTry, budgetRelease, budgetReset } from "./gallery-core";
 
 const KIND_ICON = {
   image: ImageIcon,
@@ -163,16 +162,14 @@ interface CardProps {
   t: Translate;
 }
 
-/** Only images preview here: fetching mp4 bodies for thumbnails is the exact
- * failure mode §2 forbids. Everything else stays kind-icon + badge. */
-const THUMBNAIL_KINDS: ReadonlySet<string> = new Set(["image"]);
+import { wantsThumbnail, budgetTry, budgetRelease, fmtSize } from "./gallery-core";
 
 const GalleryCard = memo(function GalleryCard({ ident, entry, kind, pageKey, selected, onToggle, onOpen, t }: CardProps) {
   const holder = useRef<HTMLDivElement | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const Icon = KIND_ICON[kind] ?? FileQuestion;
-  const wantThumb = entry.type === "file" && THUMBNAIL_KINDS.has(kind) && !entry.virtualDir && !entry.symlink && !!ident;
+  const wantThumb = wantsThumbnail(entry, kind) && !!ident;
 
   const load = useCallback(
     async (signal: AbortSignal) => {
@@ -234,7 +231,7 @@ const GalleryCard = memo(function GalleryCard({ ident, entry, kind, pageKey, sel
   // Revoke the object URL the moment this card forgets it (unmount or page swap).
   useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
 
-  const sizeStr = fmtSize(entry.bytes, t);
+  const sizeStr = fmtSize(entry.bytes);
   const dateStr = entry.mtime ? new Date(entry.mtime).toLocaleDateString() : "";
   const isDir = entry.type === "dir";
 
@@ -319,31 +316,4 @@ function Badge({ children }: { children: React.ReactNode }) {
   return <span className="rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-white">{children}</span>;
 }
 
-/** IEC sizes for gallery/lightbox captions (browser.tsx uses fmtBytes; both stay honest). */
-export function fmtSize(n: number | null, _t?: Translate): string {
-  if (n == null) return "—";
-  if (n < 1024) return `${n} B`;
-  const u = ["KiB", "MiB", "GiB", "TiB"];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v.toFixed(v >= 100 ? 0 : 1)} ${u[i]}`;
-}
 
-/* ── module-wide in-flight budget: ≤24 concurrent previews across ALL cards ─ */
-let inFlight = 0;
-export function budgetTry(): boolean {
-  if (inFlight >= GALLERY_MAX_INFLIGHT) return false;
-  inFlight++;
-  return true;
-}
-export function budgetRelease(): void {
-  inFlight = Math.max(0, inFlight - 1);
-}
-/** test seam */
-export function budgetReset(): void {
-  inFlight = 0;
-}
