@@ -102,6 +102,14 @@ const downloadLimit = rateLimit({
   message: "Too many backup downloads. Wait a minute.",
 });
 
+/** Listing is a live round trip, but a panel polls it; it needs its own budget. */
+const listLimit = rateLimit({
+  windowMs: 60_000,
+  max: 30,
+  key: (c) => `objstore-list|${c.get("user")?.id ?? "anon"}`,
+  message: "Too many bucket listings. Wait a minute.",
+});
+
 const pruneLimit = rateLimit({
   windowMs: 60_000,
   max: 6,
@@ -195,7 +203,7 @@ export const objectStoreRoutes = new Hono()
 
   // GET /backups — the bucket listing. Audited like a probe: it is a live round
   // trip to an external system, not a table read.
-  .get("/backups", requirePermission({ objectStore: ["read"] }), testLimit, async (c) => {
+  .get("/backups", requirePermission({ objectStore: ["read"] }), listLimit, async (c) => {
     try {
       return c.json(await listRemoteBackups());
     } catch (err) {

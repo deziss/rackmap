@@ -12,7 +12,8 @@ import { runShippingPass } from "./object-store/shipping.service.js";
  * when no S3 destination is enabled.
  */
 async function shipScheduledBackups(): Promise<Awaited<ReturnType<typeof runShippingPass>>> {
-  return runShippingPass();
+  // holdLease: the scheduled pass runs on every replica at the same minute.
+  return runShippingPass(undefined, { holdLease: true });
 }
 
 const LOCK_NAME = "backup:nightly";

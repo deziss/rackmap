@@ -94,6 +94,12 @@ export interface FakeS3 {
   ignorePrefixFilter(on: boolean): void;
   /** Omit `<LastModified>` from listings (an object with no age must never be pruned). */
   omitLastModified(on: boolean): void;
+  /** Store the body but answer HEAD with 404: the PUT "succeeded", the object is not there. */
+  missingOnHead(on: boolean): void;
+  /** Answer HEAD with a DIFFERENT content-length than what was stored (silent truncation). */
+  headReportsBytes(bytes: number | null): void;
+  /** Accept listings and reads, refuse every write: the shape of a read-only key. */
+  denyWrites(on: boolean): void;
   reset(): void;
 }
 
@@ -123,6 +129,9 @@ export async function startFakeS3(opts: FakeS3Options = {}): Promise<FakeS3> {
   let failComplete = false;
   let ignorePrefixFilter = false;
   let omitLastModified = false;
+  let missingOnHead = false;
+  let headBytes: number | null = null;
+  let denyWrites = false;
   let redirectAnswers = 0;
 
   const server = http.createServer((req, res) => {
@@ -183,6 +192,15 @@ export async function startFakeS3(opts: FakeS3Options = {}): Promise<FakeS3> {
     omitLastModified(on) {
       omitLastModified = on;
     },
+    missingOnHead(on) {
+      missingOnHead = on;
+    },
+    headReportsBytes(bytes) {
+      headBytes = bytes;
+    },
+    denyWrites(on) {
+      denyWrites = on;
+    },
     reset() {
       objects.clear();
       uploads.clear();
@@ -198,6 +216,9 @@ export async function startFakeS3(opts: FakeS3Options = {}): Promise<FakeS3> {
       failComplete = false;
       ignorePrefixFilter = false;
       omitLastModified = false;
+      missingOnHead = false;
+      headBytes = null;
+      denyWrites = false;
       redirectAnswers = 0;
     },
   };
@@ -299,6 +320,9 @@ export async function startFakeS3(opts: FakeS3Options = {}): Promise<FakeS3> {
       res.end(`<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult><Bucket>${bucket}</Bucket><Key>${xmlEscape(key)}</Key><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`);
       return;
     }
+    if (denyWrites && (req.method === "PUT" || req.method === "POST" || req.method === "DELETE")) {
+      return deny(res, 403, "AccessDenied", "The access key id is read-only (injected).");
+    }
     const uploadId = query.get("uploadId");
     if (uploadId !== undefined) {
       const up = uploads.get(uploadId);
@@ -367,9 +391,13 @@ export async function startFakeS3(opts: FakeS3Options = {}): Promise<FakeS3> {
     if (req.method === "GET" || req.method === "HEAD") {
       const o = objects.get(key);
       if (!o) return deny(res, 404, "NoSuchKey", "The specified key does not exist.");
+      if (req.method === "HEAD" && missingOnHead) {
+        return deny(res, 404, "NoSuchKey", "The specified key does not exist. (injected: HEAD disagrees with PUT)");
+      }
+      const announcedHeadBytes = req.method === "HEAD" && headBytes !== null ? headBytes : o.body.length;
       res.writeHead(200, {
         "content-type": "application/octet-stream",
-        "content-length": String(o.body.length),
+        "content-length": String(announcedHeadBytes),
         etag: `"${o.etag}"`,
         "last-modified": o.lastModified.toUTCString(),
       });

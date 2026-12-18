@@ -15,6 +15,7 @@ import {
 import { withJobLock } from "../job-lock.service.js";
 import {
   OBJECT_STORE_CONFIG_ID,
+  ObjectStoreNotConfiguredError,
   buildObjectStore,
   codeFor,
   effectiveRetentionDays,
@@ -207,7 +208,11 @@ export async function shipLocalBackups(
         `HEAD confirmed ${head.bytes} bytes${etagComparable ? ` and matching etag ${head.etag}` : putRes.etag?.includes("-") ? " (etag is a multipart composite, so size is the check)" : ""}`;
 
       await upsertCopyRow(cfg, store, fileName, {
-        key: head.key,
+        // `head.key` is the CALLER-relative key (the seam is prefix-bound), while
+        // this column stores the FULL storage key — the schema's comment says a
+        // restore must be able to read it back after a prefix rename. Taking
+        // head.key here would record a key that does not exist in the bucket.
+        key: head.key === fileName ? storageKeyFor(store, fileName) : head.key,
         bytes,
         etag: head.etag,
         status: "verified",
@@ -375,10 +380,13 @@ export async function listRemoteBackups(opts: { limit?: number } = {}): Promise<
 export async function downloadRemoteBackup(fileName: string): Promise<{ buffer: Buffer; bytes: number; key: string }> {
   const cfg = await loadObjectStoreConfig();
   if (!cfg || !cfg.enabled) {
-    throw new Error("Object storage is not enabled, so there are no remote backups to download.");
+    throw new ObjectStoreNotConfiguredError(
+      "Object storage is not enabled, so there are no remote backups to download.",
+      "NOT_CONFIGURED",
+    );
   }
   if (!isDumpName(fileName)) {
-    throw new Error("Only a RackMap database dump can be downloaded through this endpoint.");
+    throw new ObjectStorePrefixError("Only a RackMap database dump (rackmap-<timestamp>.dump) can be downloaded here.");
   }
   const store = await buildObjectStore(cfg);
   const buffer = await store.get(fileName);
@@ -563,10 +571,27 @@ async function refuse(
  * deleting remote objects is a separate decision an operator schedules or triggers
  * explicitly, and a bug in retention must not get to run on a timer the first week.
  */
-export async function runShippingPass(ctx: AuditCtx = SYSTEM_CTX): Promise<ShipOutcome> {
-  const res = await withJobLock(SHIP_LOCK, SHIP_LOCK_TTL_MS, () => shipLocalBackups({ ctx }), { holdUntilExpiry: true });
+export async function runShippingPass(
+  ctx: AuditCtx = SYSTEM_CTX,
+  opts: { holdLease?: boolean } = {},
+): Promise<ShipOutcome> {
+  // `holdLease` is for the SCHEDULED pass: every replica's nightly backup finishes
+  // within the same minute, and a lease released the instant the first one finished
+  // would be picked up by the next, shipping the same dump twice. A user pressing
+  // "ship now" must NOT hold the lease for 30 minutes — a second click after a
+  // failure would then be answered with "another instance is shipping", which is a
+  // lie about the operator's own browser. That caller releases on return.
+  const res = await withJobLock(SHIP_LOCK, SHIP_LOCK_TTL_MS, () => shipLocalBackups({ ctx }), {
+    holdUntilExpiry: opts.holdLease === true,
+  });
   if (!res.acquired) {
-    return { attempted: 0, verified: 0, failed: 0, skipped: "another instance is shipping right now", details: [] };
+    return {
+      attempted: 0,
+      verified: 0,
+      failed: 0,
+      skipped: "another shipping pass is running (this one did not start; nothing was read or sent)",
+      details: [],
+    };
   }
   return res.result;
 }
