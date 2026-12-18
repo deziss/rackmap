@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useT } from "@/i18n/LangProvider";
 import { cn } from "@/lib/utils";
-import { emptyRule, type FilterDraft, type RuleDraft } from "./filter-core";
+import { emptyRule, PRESET_CHOICES, type FilterDraft, type RuleDraft } from "./filter-core";
 
 export {
   PRESET_CHOICES,

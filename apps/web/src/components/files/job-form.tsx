@@ -17,7 +17,6 @@ import { toast } from "sonner";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -113,7 +112,7 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
           enabled: true,
         },
   );
-  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setF((p) => ({ ...f, [k]: v }));
+  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setF((prev) => ({ ...prev, [k]: v }));
 
   const [draft, setDraft] = useState<FilterDraft>(() => (job ? specToDraft(job.filters).draft : emptyDraft()));
   const [lossy, setLossy] = useState(() => (job ? specToDraft(job.filters).lossy : false));

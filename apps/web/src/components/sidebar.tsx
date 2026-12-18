@@ -60,6 +60,7 @@ type NavPath =
   | "/discovery"
   | "/cloud-sync"
   | "/files"
+  | "/files/jobs"
   | "/authentication"
   | "/tenants";
 

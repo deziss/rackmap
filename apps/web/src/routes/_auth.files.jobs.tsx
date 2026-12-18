@@ -12,7 +12,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { ShieldAlert } from "lucide-react";
 import { fetchMe, systemKeys } from "@/lib/queries";
-import { filesKeys, fetchBackupJobs, fetchFileRoots, type BackupJobDto } from "@/lib/files-api";
+import { filesKeys, fetchBackupJobs, fetchFileRoots, jobsKeys, type BackupJobDto } from "@/lib/files-api";
 import { useT } from "@/i18n/LangProvider";
 import { JobsTable } from "@/components/files/jobs-table";
 import { JobFormDialog } from "@/components/files/job-form";
@@ -31,7 +31,7 @@ function JobsPanel() {
   const canManage = !!me?.can?.["file.backup"];
 
   const jobs = useQuery({
-    queryKey: filesKeys.all.concat("jobs", "list"),
+    queryKey: jobsKeys.list(),
     queryFn: fetchBackupJobs,
     enabled: backupEnabled,
     refetchInterval: 30_000, // lastRun/nextRun age on their own; a light poll beats a websocket here
