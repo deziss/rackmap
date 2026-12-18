@@ -93,15 +93,23 @@ export function protectedVersionIds(input: ProtectionPlanInput): Set<number> {
     protect.add(r.id);
     kept++;
   }
-  // age rule
-  const cutoff = input.keepDays > 0 ? input.nowMs - input.keepDays * 86_400_000 : -Infinity;
-  const unexpired = (r: VersionRowLite) => r.createdAt.getTime() >= cutoff;
+  // age rule — keepDays <= 0 DISABLES the rule entirely (= "no age limit").
+  // An enabled window still protects every row inside it regardless of count,
+  // matching S3's NoncurrentDays semantics.
+  if (input.keepDays > 0) {
+    const cutoff = input.nowMs - input.keepDays * 86_400_000;
+    for (const r of rowsDesc) {
+      if (r.createdAt.getTime() >= cutoff) protect.add(r.id);
+    }
+  }
   for (const r of rowsDesc) {
-    if (r.keepForever || unexpired(r)) protect.add(r.id);
+    if (r.keepForever) protect.add(r.id);
   }
   // causeVerId rule: a restore that is itself PROTECTED or un-expired keeps its
   // cause version alive; a restore already beyond the window no longer does —
-  // that is what "inside the window" means in the brief.
+  // that is what "inside the window" means in the brief. (keepDays <= 0 means
+  // nothing expires, so every restore keeps vouching for its cause.)
+  const unexpired = (r: VersionRowLite) => input.keepDays <= 0 || r.createdAt.getTime() >= input.nowMs - input.keepDays * 86_400_000;
   for (const r of rowsDesc) {
     if (r.causeVerId != null && (protect.has(r.id) || unexpired(r))) {
       if (byId.has(r.causeVerId)) protect.add(r.causeVerId);
