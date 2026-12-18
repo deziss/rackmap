@@ -1846,6 +1846,77 @@ Nothing here replaces `FILES_ENABLED`/`FILES_EDIT_ENABLED`: off is off, and a
 root's `readOnly` flag rejects every mutation with 409 before any of these caps
 are consulted.
 
+#### Scheduled backups (T5 wave 5)
+
+The Jobs subsystem (`files.md` §15, `api.md` Files → jobs block) reads exactly
+the eleven variables below. Nothing here grants anything — writes are the
+`file.backup` verb, reads `file.read` — and every cap below is a CEILING a
+per-job option may only lower. All defaults shown are what ships.
+
+```ini
+# Master switch for backup jobs, UNDER FILES_ENABLED (it means nothing without
+# it). Off — the default — and /api/v1/files/jobs* answers 404, the nav entry
+# is gone and /me carries features.backupEnabled=false.
+FILES_BACKUP_ENABLED=false
+
+# Shortest interval a schedule may fire at, measured between the next 5
+# scheduled instants; a tighter expression is a 400 at save time, never an
+# incident at 03:00. 1..1440 minutes
+FILES_BACKUP_MIN_INTERVAL_MIN=5
+
+# Files one run may copy before it stops as partial + stopReason "maxFiles".
+# A job's options.maxFiles may only LOWER this. 1..5000000
+FILES_BACKUP_MAX_FILES=200000
+
+# The same ceiling in bytes (64 GiB). partial + stopReason "maxBytes"; a run
+# that stops early SAYS so — a backup whose completeness is a guess is worth
+# nothing at restore time. 1048576..68719476736
+FILES_BACKUP_MAX_BYTES=68719476736
+
+# Wall-clock budget per run; over it the run aborts as deadline/partial and
+# the job lease frees. Unbounded lets one stalled ssh root hold its schedule
+# forever. 1..1440 minutes
+FILES_BACKUP_TIMEOUT_MIN=120
+
+# Where compressed runs stage the archive before placing it on the destination
+# (hash + size off-destination, so a crash never leaves a file that looks like
+# a good backup). The dir is <this>/<name> under the sensitive-parent rule the
+# version store uses: "" — the default — means the OS temp dir; a configured
+# path inside the checkout is refused the same way (a scratch volume that can
+# be committed is a secret leak). If even the fallback throws, the run streams
+# straight to the destination instead, and the verification rules do not
+# change — staging is an optimization, not the safety mechanism.
+FILES_BACKUP_TEMP_DIR=
+
+# N consecutive failed runs before the job pages the alert channels once
+# (dedup key rackmap:files:backup:<id>; a later non-failed run resolves it).
+# One transient failure pages nobody; a silently-dead nightly pages. 1..100
+FILES_BACKUP_ALERT_AFTER_FAILURES=2
+
+# How many run ROWS each job's history keeps (the newest survive; files are
+# untouched — per-job keep is rotation, this is bookkeeping). 5..10000
+FILES_BACKUP_RUN_KEEP=200
+
+# How often every replica re-reads the enabled jobs and re-arms croners
+# (schedule edits and deletes propagate through this loop). 5000..3600000 ms
+FILES_BACKUP_RECONCILE_INTERVAL_MS=60000
+
+# Per-item detail rows a run records (a longer list stores the head and marks
+# detailTruncated — the UI says when the list is not the whole truth). 1..10000
+FILES_BACKUP_DETAIL_MAX_ITEMS=200
+
+# Entries ONE POST /jobs/preview may examine before it reports truncated +
+# stopReason "scan-budget" with the partial honest numbers. 100..2000000
+FILES_BACKUP_PREVIEW_SCAN_MAX=100000
+```
+
+Note what is NOT here: the archive caps (`FILES_MAX_ARCHIVE_BYTES`,
+`FILES_MAX_ENTRIES`, …) apply to job-produced archives through the same
+`archiveCaps()` as browser compresses — breach is a failed run, not a new knob —
+and there is deliberately **no retry/backfill switch**: a missed fire is never
+made up, which is the same policy report schedules took and for the same
+reason.
+
 ### Bulk / fleet actions (T2-3)
 
 ```ini

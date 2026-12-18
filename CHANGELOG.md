@@ -416,6 +416,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     [docs/files.md §13](docs/files.md), [api.md](docs/api.md),
     [file-transfer-commands.md §9](docs/file-transfer-commands.md).
 
+- **T5-FILES (5 of 6): scheduled backups — a job is the preview, and the
+  preview is the engine.** `FileBackupJob` + `FileBackupRun` (migration
+  `20261225000000_t5_file_backup_jobs`) run on **croner** with the repo's own
+  scheduler idioms (`protect+catch`, no back-fill on missed fires, a per-job
+  lease so a slow backup never overlaps itself) and copy a file or directory
+  **through the same `compileFilter()` engine the transfer UI previewed** (wave
+  5's `lib/file-filters.ts`), straight into another `FileRoot` — compressed via
+  wave 3's `compressArchive()` or as a direct per-file copy. OFF by default
+  (`FILES_BACKUP_ENABLED=false`), which off-gates its whole route subtree to
+  404 and removes the nav entry — a deployment without it is absent, not
+  broken. (Wave order note: ops shipped as 4 of 6 and the transfer UI landed
+  alongside; this slice is labelled 5 of 6 — the orchestrator finalises the
+  numbering.)
+  - **Preview = run = engine truth, by construction.** `previewMatch()` and
+    `runBackup()` are two consumers of ONE `enumerateMatches()` generator over
+    the compiled filter — there is no second matcher anywhere, so the file list
+    a form showed at creation and the bytes a 03:00 fire copy cannot disagree.
+    The `POST /jobs/preview` route (a **read**: it writes nothing) runs through
+    the same call with a hard scan budget (`FILES_BACKUP_PREVIEW_SCAN_MAX`) and
+    reports `truncated` + `stopReason` rather than an optimistic count.
+  - **A run is verified or it is not `ok`.** Archives stage through
+    `archiveCaps()` — every `FILES_MAX_ARCHIVE_*` cap binds job archives
+    exactly as it binds browser compresses — and the final size must agree
+    three ways (staged bytes = streamed counter = packer total; copy mode
+    re-stats every write) before the output keeps its name; a mismatch removes
+    the artifact and the run says `failed`/`partial` with the numbers. Run rows
+    store **bytes as BigInt decimal strings** and keep the filter spec
+    **snapshot taken at row creation** — editing a job never rewrites history.
+  - **Rotation can only touch its own mess.** Outputs are named
+    `<stem>-<yyyymmdd-HHMMSS>.<ext>` (stem unique per tenant), keep-N deletes
+    only stem-prefixed entries under the job's `destPath`, never the directory
+    itself, and refuses a `destPath` that is the root base (rotate-into-`/` is
+    a foot-gun); deleting a JOB deliberately leaves its backups on disk.
+  - **A silently-dead backup is the real failure mode**: the N-th consecutive
+    failure (`FILES_BACKUP_ALERT_AFTER_FAILURES`, default 2) raises one
+    alerting incident on a stable dedup key and a later success resolves it —
+    through the existing alert channels, not a new seam.
+  - `file.backup` (reserved in wave 1's permission family) gates every write;
+    reads ride `file.read`, so an on-call viewer sees "nightly-etc, last run
+    failed" and can start nothing. `file.backup_job_*` + `file.backup_run`
+    audit rows; run `afterJson` carries trigger/sha256/rotation counts.
+  - Two real bugs the tests caught: `compressArchive().done.bytes`
+    over-reported tar.gz/zst (member padding counted outside the final-stage
+    rule — the backup self-check then refused its own archives), and copy-mode
+    rotation asked the local adapter for a recursive wipe where the VFS
+    contract is rmdir-empty-only (now a jail-descent `removeTreeBelow`).
+    Web: a Jobs panel with a create form whose live "matches N files · X"
+    preview hits that engine (debounced + explicit recompute), cronstrue
+    schedule echo plus the server's next-5-fires and interval-floor verdict
+    (`FILES_BACKUP_MIN_INTERVAL_MIN`, default 5), and a keyset-paged runs
+    drawer showing each run's own filter snapshot. **No new dependencies.**
+    [docs/files.md §15](docs/files.md), [api.md](docs/api.md),
+    [CONFIGURATION.md](CONFIGURATION.md). 29 engine + 38 API + 16 web tests.
+
+
 ## [1.4.0] — 2026-12-18
 
 ### Added
