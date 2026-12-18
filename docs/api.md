@@ -423,6 +423,22 @@ GET|POST /api/v1/api-keys  ·  DELETE /api/v1/api-keys/:id
 GET|POST /api/v1/views  ·  PATCH|DELETE /api/v1/views/:id
 GET    /api/v1/me  ·  GET|PATCH /api/v1/me/preferences
 
+# Files (T5, file:read / :download / :write / :manage). Storage-agnostic roots; every
+# route 404s unless FILES_ENABLED. A local root may only be registered — and re-opened on
+# every request — under FILES_ROOT_ALLOW_DIRS (`""` registers nothing). `:ident` is id or
+# slug; cross-tenant is 404, kind is immutable. Symlinks are listed, never followed.
+GET|POST        /api/v1/files/roots       Picker list / register a root (manage; kind-conditional body)
+GET             /api/v1/files/roots/defaults  Allow-dirs, s3 configs, managed servers for the form (manage)
+GET|PATCH|DELETE /api/v1/files/roots/:ident
+POST            /api/v1/files/roots/:ident/probe   One-page live listing; stores ok|error + scrubbed msg
+GET             /api/v1/files/r/:ident/list?dir=&token=&limit=&hidden=   One level + continuation token
+GET             /api/v1/files/r/:ident/stat?path=  One entry; path= (empty) is the root itself
+GET             /api/v1/files/r/:ident/tree?path=&depth=&entries=        Bounded DFS, `truncated` flag
+GET             /api/v1/files/r/:ident/download?path=   Range (single), 413 over FILES_MAX_DOWNLOAD_MB
+# This wave is read/browse/download only — no route here writes yet. There is deliberately
+# no path that renders a file inline as HTML/SVG: downloads are
+# attachment-only, and html/xhtml/svg/xml are served as application/octet-stream.
+
 # License & checkout
 GET    /api/v1/license
 POST   /api/v1/license/{activate,deactivate}     (admin)

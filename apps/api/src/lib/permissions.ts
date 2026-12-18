@@ -118,6 +118,13 @@ export function buildPermissionMap(role: string): Record<string, boolean> {
     ["objectStore.test", "objectStore", "test"],
     ["objectStore.manage", "objectStore", "manage"],
     ["objectStore.prune", "objectStore", "prune"],
+  // T5 files (mirrors the `file` statement block in @inv/shared).
+  ["file.read", "file", "read"],
+  ["file.download", "file", "download"],
+  ["file.write", "file", "write"],
+  ["file.manage", "file", "manage"],
+  ["file.backup", "file", "backup"],
+  ["file.command", "file", "command"],
 
     ["discovery.read", "discovery", "read"],
     ["discovery.scan", "discovery", "scan"],

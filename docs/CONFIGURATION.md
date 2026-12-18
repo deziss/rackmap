@@ -1649,6 +1649,60 @@ creating user's role — the layer adds no new authority. Every call is audited
 (`mcp.tool_call`) with tool name and argument NAMES only; argument values
 (queries, params) never reach the audit log.
 
+### Files (T5)
+
+Off by default. When `FILES_ENABLED=false` every `/api/v1/files*` route answers
+a bare 404 and the sidebar entry is hidden — the feature does not exist. The
+full design (three backends, the capability table, the jail, the honest limits)
+is [files.md](files.md); this is just the variable list.
+
+```ini
+FILES_ENABLED=false
+
+# Absolute parent directories a LOCAL file root may live under, comma-separated.
+# The control that decides blast radius: a root is registered AND RE-OPENED
+# through it, every time (rotating this list bites without a restart; roots that
+# fall out answer errors instead of deleting themselves). Empty = no local roots
+# at all. `/proc` `/sys` `/dev` `/run` `/boot` are refused even inside an
+# allow-listed parent; a base that is itself a symlink is refused; a base OUTSIDE
+# every listed parent is refused — all at registration AND at every open.
+FILES_ROOT_ALLOW_DIRS=
+
+# Where version blobs (fm-edit) and archive scratch space (fm-ops) live. Falls
+# back to the OS temp dir if it would land inside the checkout; created 0700.
+# Core (wave 1) never writes here — the variable exists so enabling later waves
+# is an env edit, not a schema change.
+FILES_PRIVATE_DIR=
+
+# Listing page size / s3 max-keys / readdir cap per call. Bounded so one browse
+# cannot pin a core on a 200k-entry directory. 1..20000
+FILES_MAX_LIST=2000
+
+# Hard download cap. Files LARGER than this are refused with 413 BEFORE any byte
+# streams — the head/stat is checked first, exactly so a 40 GB file cannot make
+# the API hold a response open. 1..8192 MB
+FILES_MAX_DOWNLOAD_MB=512
+
+# The buffered-read ceiling: `Vfs.readBytes(path, max)` and the preview path are
+# capped at this; bigger files must go through the streaming download. This is
+# what protects a 14 GB box from a curious browser tab. 1..1024 MB
+FILES_MAX_PREVIEW_MB=32
+
+# SSH file roots: how long a connection may take to establish. The SAME
+# credentials/host-key policy the Terminal uses connectToServer() with — Files
+# adds no second SSH stack. 1000..120000 ms
+FILES_SSH_TIMEOUT_MS=20000
+
+# Files roots: per-operation cap on a live sftp/local read dir/list. Keeps a
+# hung sshd from parking request workers indefinitely.
+FILES_READ_DIR_TIMEOUT_MS=15000
+```
+
+No variable here grants anything. Who browses (`file.read`), who fetches
+(`file.download`), who writes (`file.write`), and who may create roots at all
+(`file.manage`) is in [rbac.md](rbac.md) — and a root's own `readOnly` switch
+subtracts write verbs per root regardless of role.
+
 ### Bulk / fleet actions (T2-3)
 
 ```ini

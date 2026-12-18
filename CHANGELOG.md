@@ -5,6 +5,78 @@ All notable changes to RackMap are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **T5-FILES (1 of 6): the Files feature's storage core — one browser for local
+  directories, S3 prefixes and files on managed servers.** `/files` and
+  `/api/v1/files/*` list, stat, tree and download inside **FileRoots** an admin
+  registers; three backends behind one interface (`local`, `s3`, `ssh`),
+  **zero new dependencies** — the remote half rides the `ssh2` SFTP subsystem
+  already in the tree, the object-store half rides the T3-B seam. Nothing in
+  this slice writes anything yet: mutations, the editor, media previews and
+  backups follow in waves 2–4. OFF by default (`FILES_ENABLED=false`), and with
+  it the nav item disappears and `/api/v1/files*` returns 404, so an install that
+  does not want it is byte-identical to yesterday.
+  - **`FileRoot`** (migration `20261222000000_t5_file_roots`): `kind` +
+    kind-conditional target (an allow-listed absolute base path / the existing
+    `ObjectStoreConfig` + a pinned prefix / a server RackMap **already** manages
+    + an absolute path), a stable ASCII `slug`, `readOnly`, `enabled`, and coarse
+    credential-free `lastProbe*` fields copied from `ObjectStoreConfig.lastVerify*`
+    because those strings are stored **and** rendered. `@@unique([tenantId, name])`
+    is the T4-MSP form (two tenants may both register "Backups"); `serverId`
+    cascades (a root pointing at a removed host would only rot) while `s3ConfigId`
+    restricts (deleting a destination must not silently re-point a browser).
+    **A `local` base may not be a symlink even when its target is allow-listed** —
+    "the admin pointed at this link" is not "the admin pointed at this directory",
+    and a link target can be swapped later.
+  - **The jail is four layers, not one check** (`lib/files/paths.ts`). A relative
+    path is *rejected* (never normalised: stripping `../` turns `../../etc/passwd`
+    into `etc/passwd` inside the jail, which silently changes the file and hides
+    the attack) for `..`, absolutes, NULs, control and invisible characters, over
+    length/depth/segment limits; then **`lstat` every component root→target and
+    refuse any symlink** (`O_NOFOLLOW` on the final open), because `isSameOrInside()`
+    is *lexical* and cannot see `jail/sub -> /etc` — the string stays inside while
+    the kernel opens `/etc`; then `realpath` re-check against the **real** root.
+    Symlinks are still *listed* as metadata with `symlinkTarget`, because "this log
+    points outside the jail" is exactly the fact an operator needs; they are never
+    followed, and there is no dereference-any-links escape hatch to enable. The
+    residual TOCTOU is documented in the file (Node has no `openat2(RESOLVE_BENEATH)`),
+    so the review sees the limit rather than discovering it.
+  - **S3 truth**: a "directory" is a `CommonPrefixes` synthesis, so it is typed
+    `virtualDir` with `bytes/mtime/etag` **null** rather than a fabricated 0-byte
+    entry, and the contract says it may not be renamed, emptied, deleted or
+    restored onto. A multipart ETag is opaque — `capabilities` carries `cas` so a
+    compare-and-set on a backend that cannot honour it throws instead of silently
+    ignoring the caller's `If-Match` (and the local adapter's `sha256:` etag is the
+    token the version store in wave 2 keys on).
+  - **`ssh` roots install nothing, ever** — agentless is the brand, so remote
+    browsing uses SFTP; a server without the subsystem gets
+    `VfsNotSupportedError` and there is **no `exec` fallback anywhere**. That
+    sentence is a test, not a comment (`files-vfs-ssh.test.ts`).
+  - **Download cannot execute in RackMap's origin**: `Content-Disposition:
+    attachment` always, `X-Content-Type-Options: nosniff`,
+    `Content-Security-Policy: sandbox`, and `guessMimeType` **downgrades**
+    html/xhtml/svg/xml to `application/octet-stream` — a browsed file must never
+    become a script in the app's origin, and "the browser downloaded it" is the
+    acceptable outcome. Single-range `Range` support for media seeking, size cap
+    enforced *before* streaming (14 GB box), sanitized `filename` + RFC 5987
+    `filename*`.
+  - `file.read/download/write/manage/backup/command` in one family (viewer
+    read+download; editor +write; `manage`/`backup` admin-only because choosing
+    what the whole tenant may browse is repointing the app at filesystems), audit
+    actions, `features.filesEnabled` in `/me`, 44 UI strings × all four locales,
+    and a read-only `df`/`lsblk` mounts view deferred to wave 2 by design (raw
+    block devices are metadata, never browsable, never writable).
+  - New env: `FILES_ENABLED` (false), `FILES_ROOT_ALLOW_DIRS` (**empty = no local
+    roots at all**, so exposing a host directory is always a deliberate act),
+    `FILES_PRIVATE_DIR`, `FILES_MAX_LIST` (2000), `FILES_MAX_DOWNLOAD_MB` (512),
+    `FILES_MAX_PREVIEW_MB` (32), `FILES_SSH_TIMEOUT_MS`, `FILES_READ_DIR_TIMEOUT_MS`.
+  - 6 test files / 135 tests (hostile-path corpus incl. the symlink component,
+    adapters against real temp dirs + the signature-verifying fake bucket, root
+    and browse RBAC incl. cross-tenant → 404). Suite: **3785 tests / 161 files**.
+    Contract, jail model and honest limits: [docs/files.md](docs/files.md).
+
 ## [1.4.0] — 2026-12-18
 
 ### Added

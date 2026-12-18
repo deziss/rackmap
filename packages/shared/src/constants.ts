@@ -305,6 +305,16 @@ export const AUDIT_ACTIONS = [
   "object_store.backup_copy",
   /** A remote object was downloaded through RackMap — i.e. someone fetched a database dump. */
   "object_store.backup_download",
+  "file.root_create",
+  "file.root_update",
+  "file.root_delete",
+  "file.root_probe",
+  "file.download",
+  "file.upload",
+  "file.delete",
+  "file.mkdir",
+  "file.rename",
+  "file.read_denied",
   /** Remote retention run. Emitted once per run (dry-run included) with prefix, age and outcomes. */
   "object_store.retention_prune",
   /** Retention refused to run (missing/unsafe prefix, disabled destination). A near-miss worth keeping. */

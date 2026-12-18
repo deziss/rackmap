@@ -12,44 +12,7 @@ import { useT } from "@/i18n/LangProvider";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { RackMapLogo } from "@/components/rackmap-logo";
-import {
-  Server,
-  LogOut,
-  Users,
-  List,
-  Clock,
-  Shield,
-  LayoutDashboard,
-  Terminal,
-  ChevronLeft,
-  ChevronRight,
-  KeyRound,
-  Settings,
-  Globe,
-  Lock,
-  BarChart3,
-  Sparkles,
-  HeartPulse,
-  PlayCircle,
-  PackageCheck,
-  Cpu,
-  GitCompareArrows,
-  Scale,
-  TimerReset,
-  Wrench,
-  PhoneCall,
-  MonitorDot,
-  Webhook,
-  SendToBack,
-  ShieldCheck,
-  FileClock,
-  ServerCog,
-  TrendingUp,
-  FileBarChart2,
-  Radar,
-  CloudSync,
-  Building2,
-} from "lucide-react";
+import { BarChart3, Building2, ChevronLeft, ChevronRight, Clock, CloudSync, Cpu, FileBarChart2, FileClock, FolderTree, GitCompareArrows, Globe, HeartPulse, KeyRound, LayoutDashboard, List, Lock, LogOut, MonitorDot, PackageCheck, PhoneCall, PlayCircle, Radar, Scale, SendToBack, Server, ServerCog, Settings, Shield, ShieldCheck, Sparkles, Terminal, TimerReset, TrendingUp, Users, Webhook, Wrench } from "lucide-react";
 
 interface User {
   id: string;
@@ -96,6 +59,7 @@ type NavPath =
   | "/scheduled-reports"
   | "/discovery"
   | "/cloud-sync"
+  | "/files"
   | "/authentication"
   | "/tenants";
 
@@ -157,6 +121,11 @@ const navSections: NavSection[] = [
       // role label, is the honest test here.
       { to: "/discovery", labelKey: "nav.item_discovery", icon: Radar, permission: "discovery.read" },
       { to: "/cloud-sync", labelKey: "nav.item_cloud_sync", icon: CloudSync, permission: "cloudSync.read" },
+      // Files (T5): the flag, not a permission, decides visibility — a viewer
+      // with file.read should SEE the entry, and an install without the
+      // feature must not show a dead link. filesEnabled is always present in
+      // /me (false when off), so a plain falsy check is the honest test.
+      { to: "/files", labelKey: "nav.item_files", icon: FolderTree, permission: "file.read" },
     ],
   },
   {
@@ -270,6 +239,7 @@ export function Sidebar({ user }: SidebarProps) {
               // permission map, so the nav entry needs the feature flag too:
               // mspEnabled is absent whenever MSP is off -> entry hidden.
               if (item.to === "/tenants" && me && !me.features.mspEnabled) return false;
+              if (item.to === "/files" && me && !me.features.filesEnabled) return false;
               if (item.permission && me && !me.can?.[item.permission]) return false;
               return true;
             });

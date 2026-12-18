@@ -70,6 +70,7 @@ import { serverBmcRoutes, bmcCredentialRoutes } from "./modules/bmc/bmc.routes.j
 import { netboxRoutes } from "./modules/netbox/netbox.routes.js";
 import { iaacRoutes } from "./modules/iaac/iaac.routes.js";
 import { objectStoreRoutes, objectStoreBackupRoutes } from "./modules/object-store/object-store.routes.js";
+import { filesRoutes } from "./modules/files/files.routes.js";
 
 import { otelRoutes } from "./modules/otel/otel.routes.js";
 // T4-MCP: the MCP endpoint, its admin book, and the public llms.txt pair.
@@ -315,6 +316,7 @@ export function createApp() {
   // bucket is a DESTINATION chosen by an admin, so config and deletion are
   // admin-only; the download route is separate because it returns bytes and is
   // audited per file (modules/object-store/object-store.routes.ts).
+  app.route("/api/v1/files", filesRoutes);
   app.route("/api/v1/object-store", objectStoreRoutes);
   app.route("/api/v1/object-store/backups", objectStoreBackupRoutes);
 

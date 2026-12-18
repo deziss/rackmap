@@ -959,6 +959,48 @@ export const EnvSchema = z.object({
     .string()
     .default("true")
     .transform((v) => v === "true"),
+
+  // ── T5-FILES: the Files feature (FileRoots + VFS browse/download) ──────────
+  /**
+   * Master switch, OFF by default. Files reaches into directories and buckets
+   * that exist for other reasons, so shipping it on-by-default would change what
+   * an upgrade exposes. When false, EVERY route under /api/v1/files* answers 404
+   * (not 403 — a disabled feature must not disclose that it exists and is merely
+   * closed) and the nav item is hidden via `/me.features.filesEnabled`.
+   */
+  FILES_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  /**
+   * Comma-separated ABSOLUTE directories a `local` FileRoot may live INSIDE.
+   * Default EMPTY = "no local roots at all", the safe answer for an install that
+   * has nothing to expose — the resolver then refuses every candidate, with a
+   * message naming this variable. Relative paths, `~`, and a base that is a symlink out
+   * of the allow-list are refused regardless of what is listed (see
+   * `resolveAllowedBasePath()` in lib/files/paths.ts).
+   *
+   * Deliberately NOT "/" and deliberately not "whatever exists": the operator
+   * chooses the jail, and a browse bug can then only ever reach those trees.
+   */
+  FILES_ROOT_ALLOW_DIRS: z.string().default(""),
+  /**
+   * Where version blobs and archive scratch space go. Resolved through
+   * `resolveSensitiveDir()` (falls back to the OS temp dir if it would land
+   * inside the checkout) and created 0700. Owned by fm-edit/fm-ops; created and
+   * validated here so the directory exists the moment the feature is enabled.
+   */
+  FILES_PRIVATE_DIR: z.string().default(""),
+  /** Page size for listings and the s3 `max-keys`/readdir cap. Bounded so one browse cannot pin a core. */
+  FILES_MAX_LIST: z.coerce.number().int().min(1).max(20_000).default(2_000),
+  /** Hard ceiling for a proxied download (or any buffered read) — over it is 413, never truncation. */
+  FILES_MAX_DOWNLOAD_MB: z.coerce.number().int().min(1).max(8_192).default(512),
+  /** Smaller ceiling for inline media preview, which is rendered in the app origin. */
+  FILES_MAX_PREVIEW_MB: z.coerce.number().int().min(1).max(1_024).default(32),
+  /** SSH connection (ready) timeout for an ssh root. */
+  FILES_SSH_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(20_000),
+  /** Per-operation (list/stat/read) timeout against an ssh root. */
+  FILES_READ_DIR_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
 }).refine(
   (data) => {
     const raw = (data.APP_ENCRYPTION_PASSPHRASE || data.APP_ENCRYPTION_KEY || "").trim();

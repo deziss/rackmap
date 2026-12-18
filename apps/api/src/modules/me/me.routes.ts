@@ -40,7 +40,10 @@ export const meRoutes = new Hono()
       role: user.role,
       locale: row?.locale ?? null,
       can: buildPermissionMap(user.role),
-      features: { sshEnabled: env.SSH_ENABLED, ...(msp ? { mspEnabled: true } : {}) },
+      // filesEnabled is always present (false when off) so the web nav can read
+      // it unconditionally; mspEnabled stays present-when-true for the
+      // byte-identical flag-off /me body.
+      features: { sshEnabled: env.SSH_ENABLED, filesEnabled: env.FILES_ENABLED, ...(msp ? { mspEnabled: true } : {}) },
       mfaDeadlineAt: mfa?.mfaDeadlineAt?.toISOString() ?? null,
     });
   })

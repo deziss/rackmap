@@ -1,0 +1,22 @@
+/**
+ * T5 `files` — mount table.
+ *
+ *   app.route("/api/v1/files", filesRoutes)   (see app.ts)
+ *
+ *     /roots      → roots.routes.ts   control plane (file:manage for writes)
+ *     /r/:ident   → browse.routes.ts  read plane  (file:read / file:download)
+ *
+ * The feature flag is checked INSIDE every handler (and in /me's
+ * features.filesEnabled): with FILES_ENABLED=false every route answers 404
+ * exactly like an unmounted path, so a deployment that ships without the
+ * feature exposes nothing about it existing.
+ *
+ * Wave 2 (fm-edit, fm-ops) mounts additional sub-routers HERE, not in app.ts:
+ * that keeps the single "files" API surface, its rate limits and its docs in
+ * one file. See docs/files.md for the route reference.
+ */
+import { Hono } from "hono";
+import { rootsRoutes } from "./roots.routes.js";
+import { browseRoutes } from "./browse.routes.js";
+
+export const filesRoutes = new Hono().route("/roots", rootsRoutes).route("/", browseRoutes);
