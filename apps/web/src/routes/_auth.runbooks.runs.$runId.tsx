@@ -119,6 +119,15 @@ function RunDetailPage() {
             {r.approvedBy && ` · approved by ${r.approvedBy.name}`}
             {r.rejectedBy && ` · rejected by ${r.rejectedBy.name}`}
             {r.cancelledBy && ` · cancelled by ${r.cancelledBy.name}`}
+            {/* T3-OTEL: the trace id for this run, for paste-into-Tempo. Null unless tracing is on. */}
+            {r.traceParent && (
+              <>
+                {" · "}
+                <span className="font-mono" title={r.traceParent}>
+                  trace {r.traceParent.slice(3, 19)}…
+                </span>
+              </>
+            )}
           </p>
         </div>
         <div className="ml-auto flex flex-wrap gap-2">

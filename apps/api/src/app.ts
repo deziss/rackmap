@@ -65,6 +65,7 @@ import { bulkRoutes } from "./modules/bulk/bulk.routes.js";
 import { complianceRoutes } from "./modules/compliance/compliance.routes.js";
 import { serverComplianceRoutes } from "./modules/compliance/server-compliance.routes.js";
 import { serverBmcRoutes, bmcCredentialRoutes } from "./modules/bmc/bmc.routes.js";
+import { otelRoutes } from "./modules/otel/otel.routes.js";
 
 export function createApp() {
   const app = new Hono();
@@ -246,6 +247,8 @@ export function createApp() {
   app.route("/api/v1/bulk", bulkRoutes);
   // T2-4 compliance policies: desired state, fleet score, evidence pack.
   app.route("/api/v1/compliance", complianceRoutes);
+  // T3-OTEL: exporter stats + (opt-in) dev-only span tail. Session + runbook:read.
+  app.route("/api/v1/otel", otelRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);
