@@ -256,15 +256,19 @@ export const IacPlanResponse = z.object({
 });
 export type IacPlanResponse = z.infer<typeof IacPlanResponse>;
 
-/** POST /iaac/plan and POST /iaac/apply request bodies. */
+/** POST /iaac/plan request body: a v1 document as JSON, or YAML text. */
 export const IacPlanInput = z.object({
-  document: z.unknown(),
+  document: z.unknown().optional(),
+  text: z.string().optional(),
+  prune: z.boolean().optional(),
 });
 export type IacPlanInput = z.infer<typeof IacPlanInput>;
 
 export const IacApplyInput = z.object({
   planId: z.string().min(1).max(64).optional(),
   document: z.unknown().optional(),
+  /** Or the file's YAML text — same intake rules as /plan. */
+  text: z.string().optional(),
   /** The explicit opt-in. Missing = never delete. Also needs IAC_ALLOW_PRUNE. */
   prune: z.boolean().optional(),
   confirm: z.boolean().optional(),

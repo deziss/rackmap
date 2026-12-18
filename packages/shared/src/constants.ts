@@ -333,6 +333,17 @@ export const AUDIT_ACTIONS = [
   "cloud_sync.test",
   /** A completed sync run; the per-instance detail is queryable, this is the anchor. */
   "cloud_sync.run",
+
+  // ── T4-IaC declarative inventory (rackmap.yaml) ────────────────────────────
+  /** A dry-run plan was computed from a document. `after` carries the counts,
+   * never the document bytes — the file itself may name assets. */
+  "iaac.plan",
+  /** An apply run finished; per-object results are queryable in iac_run_item.
+   * The anchor row names the planId, the prune flag and the outcome counts. */
+  "iaac.apply",
+  /** An inventory export was downloaded — a read, but of EVERYTHING, so it is
+   * audited like the other bulk reads. */
+  "iaac.export",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 

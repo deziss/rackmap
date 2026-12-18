@@ -267,7 +267,10 @@ export async function buildPlan(doc: RackmapDocument, opts: { prune?: boolean } 
     warnings.push("prune was requested but IAC_ALLOW_PRUNE=false on this install: nothing can be deleted, however the file reads");
   }
   const world = await collectState(doc);
-  const planCtx: Ctx = { doc, world, pruneEnabled, warnings, serverBudget: world.serverHeadroom };
+  const planCtx: Ctx = {
+    doc, world, pruneEnabled, warnings, serverBudget: world.serverHeadroom,
+    virtualTagn: new Set(), virtualLocation: new Set(), virtualRack: new Set(), virtualServer: new Set(), virtualService: new Set(),
+  };
 
   const ops: PlanOp[] = [];
   ops.push(...planTags(planCtx));
@@ -287,7 +290,22 @@ interface Ctx {
   warnings: string[];
   /** Remaining licence headroom for server creates in THIS plan. */
   serverBudget: number;
+  /**
+   * Objects THIS plan creates, by key. Kinds are planned in dependency order,
+   * so by the time a rack is checked, its location — if the file creates it —
+   * is already registered here. Without this, a valid first-time file would
+   * skip everything that references anything it also creates ("create the
+   * location first" when the file itself creates it two lines up).
+   */
+  virtualTagn: Set<string>;
+  virtualLocation: Set<string>;
+  virtualRack: Set<string>; // rack@location
+  virtualServer: Set<string>; // lowercased hostname
+  virtualService: Set<string>;
 }
+
+const hasOrWill = (world: Map<string, unknown>, virtual: Set<string>, key: string): boolean =>
+  world.has(key) || virtual.has(key);
 
 function norm(v: unknown): unknown {
   if (v === undefined || v === "") return null;
@@ -342,6 +360,7 @@ function planTags(ctx: Ctx): PlanOp[] {
     seen.add(key);
     const existing = ctx.world.tagNames.get(t.name);
     if (!existing) {
+      ctx.virtualTagn.add(key);
       ops.push({ kind: "tag", key, plan: "create", wanted: { color: t.color ?? null } });
     } else if (t.color !== undefined && t.color !== null && t.color !== existing.color) {
       ops.push({ kind: "tag", key, plan: "update", rowId: existing.id, diff: { color: { from: existing.color, to: t.color } }, wanted: { color: t.color } });
@@ -364,7 +383,12 @@ function planLocations(ctx: Ctx): PlanOp[] {
     const key = iacKeys.location(l.name);
     seen.add(key);
     const existing = ctx.world.locations.get(l.name);
-    ops.push(existing ? { kind: "location", key, plan: "no-op", rowId: existing } : { kind: "location", key, plan: "create" });
+    if (!existing) {
+      ctx.virtualLocation.add(key);
+      ops.push({ kind: "location", key, plan: "create" });
+    } else {
+      ops.push({ kind: "location", key, plan: "no-op", rowId: existing });
+    }
   }
   ops.push(...leftovers("location", ctx.world.managed.location, seen, ctx.pruneEnabled));
   return ops;
@@ -379,15 +403,18 @@ function planRacks(ctx: Ctx): PlanOp[] {
     const key = iacKeys.rack(r.name, r.location);
     seen.add(key);
     const locationId = ctx.world.locations.get(r.location);
-    if (locationId === undefined) {
+    if (locationId === undefined && !ctx.virtualLocation.has(r.location)) {
       ops.push({ kind: "rack", key, plan: "skip", reason: missingReason("location", r.location) });
       continue;
     }
     const existing = ctx.world.racks.get(key);
     if (!existing) {
+      ctx.virtualRack.add(key);
+      // locationId may name a location THIS plan creates; apply resolves names
+      // at execution time, so a null here is fine and correct.
       ops.push({
         kind: "rack", key, plan: "create",
-        wanted: { name: r.name, locationId, code: r.code ?? null, heightU: r.heightU, depthMm: r.depthMm ?? null, notes: r.notes ?? null },
+        wanted: { name: r.name, location: r.location, locationId: locationId ?? null, code: r.code ?? null, heightU: r.heightU, depthMm: r.depthMm ?? null, notes: r.notes ?? null },
       });
       continue;
     }
@@ -411,8 +438,9 @@ function planRacks(ctx: Ctx): PlanOp[] {
 function serverDiff(
   want: RackmapDocument["servers"][number],
   have: WorldState["servers"] extends Map<string, infer S> ? S : never,
-  world: WorldState,
+  ctx: Ctx,
 ): { diff: Record<string, DiffField>; unresolved: string[]; tagSet: string[] } {
+  const world = ctx.world;
   const diff: Record<string, DiffField> = {};
   const unresolved: string[] = [];
 
@@ -440,7 +468,12 @@ function serverDiff(
     if (haveId !== id) diff[field ?? kindName] = { from: haveId, to: id };
   };
 
-  resolve(world.locations, "location", want.location ?? null, have.locationId);
+  if (want.location !== undefined && want.location !== null && !world.locations.has(want.location)) {
+    if (!ctx.virtualLocation.has(want.location)) unresolved.push(missingReason("location", want.location));
+    // virtual location: an id diff is meaningless; apply resolves it by name
+  } else {
+    resolve(world.locations, "location", want.location ?? null, have.locationId);
+  }
   resolve(world.allocatedTo, "allocatedTo", want.allocatedTo ?? null, have.allocatedToId);
   resolve(world.serverTypes, "serverType", want.serverType ?? null, have.serverTypeId);
   resolve(world.networkTypes, "networkType", want.networkType ?? null, have.networkTypeId);
@@ -470,6 +503,9 @@ function serverDiff(
   changed(diff, "rackFace", have.rackFace, want.rackFace ?? "front");
 
   const tagSet = [...(want.tags ?? [])].sort();
+  for (const t of tagSet) {
+    if (!hasOrWill(world.tagNames, ctx.virtualTagn, t)) unresolved.push(missingReason("tag", t));
+  }
   if (JSON.stringify(have.tags) !== JSON.stringify(tagSet)) {
     diff.tags = { from: have.tags, to: tagSet };
   }
@@ -497,6 +533,7 @@ function planServers(ctx: Ctx): PlanOp[] {
         continue;
       }
       ctx.serverBudget--;
+      ctx.virtualServer.add(key);
       ops.push({ kind: "server", key, plan: "create" });
       continue;
     }
@@ -514,7 +551,7 @@ function planServers(ctx: Ctx): PlanOp[] {
       continue;
     }
 
-    const { diff, unresolved } = serverDiff(s, existing, ctx.world);
+    const { diff, unresolved } = serverDiff(s, existing, ctx);
     if (unresolved.length > 0) {
       ops.push({ kind: "server", key, plan: "skip", rowId: existing.id, reason: unresolved.join("; ") });
       continue;
@@ -530,25 +567,34 @@ function planServers(ctx: Ctx): PlanOp[] {
   return ops;
 }
 
-/** Everything a create/update references by name that does not resolve. */
+/**
+ * Everything a create/restore references by name that does not resolve —
+ * considering both existing rows AND objects this very plan creates (the
+ * virtual registries; plan order guarantees they are filled by now).
+ * Lookups the file cannot create (serverType etc.) exist or they do not.
+ */
 function referenceProblems(s: RackmapDocument["servers"][number], ctx: Ctx): string[] {
   const problems: string[] = [];
   const world = ctx.world;
-  const need = (map: Map<string, number>, kindName: string, name: string | null | undefined) => {
+  const needLookup = (map: Map<string, number>, kindName: string, name: string | null | undefined) => {
     if (name !== undefined && name !== null && !map.has(name)) problems.push(missingReason(kindName, name));
   };
-  need(world.locations, "location", s.location);
-  need(world.allocatedTo, "allocatedTo", s.allocatedTo);
-  need(world.serverTypes, "serverType", s.serverType);
-  need(world.networkTypes, "networkType", s.networkType);
-  need(world.cloudProviders, "cloudProvider", s.cloudProvider);
-  need(world.gpuTypes, "gpuType", s.gpuType);
+  if (s.location !== undefined && s.location !== null && !world.locations.has(s.location) && !ctx.virtualLocation.has(s.location)) {
+    problems.push(missingReason("location", s.location));
+  }
+  needLookup(world.allocatedTo, "allocatedTo", s.allocatedTo);
+  needLookup(world.serverTypes, "serverType", s.serverType);
+  needLookup(world.networkTypes, "networkType", s.networkType);
+  needLookup(world.cloudProviders, "cloudProvider", s.cloudProvider);
+  needLookup(world.gpuTypes, "gpuType", s.gpuType);
   for (const t of s.tags ?? []) {
-    if (!world.tagNames.has(t)) problems.push(missingReason("tag", t));
+    if (!hasOrWill(world.tagNames, ctx.virtualTagn, t)) problems.push(missingReason("tag", t));
   }
   if (s.rack) {
     if (!s.location) problems.push(missingReason("location", "(a rack needs the server's location)"));
-    else if (!world.racks.has(iacKeys.rack(s.rack, s.location))) problems.push(missingReason("rack", iacKeys.rack(s.rack, s.location)));
+    else if (!hasOrWill(world.racks, ctx.virtualRack, iacKeys.rack(s.rack, s.location))) {
+      problems.push(missingReason("rack", iacKeys.rack(s.rack, s.location)));
+    }
   }
   return [...new Set(problems)];
 }
@@ -565,11 +611,14 @@ function planServices(ctx: Ctx): PlanOp[] {
 
     const unresolved: string[] = [];
     if (s.server) {
-      const host = ctx.world.servers.get(iacKeys.server(s.server));
-      if (!host || host.deletedAt) unresolved.push(missingReason("server", s.server));
+      const hostKey = iacKeys.server(s.server);
+      const host = ctx.world.servers.get(hostKey);
+      // virtual servers are created THIS plan and are alive by definition
+      const virtual = ctx.virtualServer.has(hostKey);
+      if (!virtual && (!host || host.deletedAt)) unresolved.push(missingReason("server", s.server));
     }
     for (const t of s.tags ?? []) {
-      if (!ctx.world.tagNames.has(t)) unresolved.push(missingReason("tag", t));
+      if (!hasOrWill(ctx.world.tagNames, ctx.virtualTagn, t)) unresolved.push(missingReason("tag", t));
     }
 
     if (!existing) {
@@ -577,6 +626,7 @@ function planServices(ctx: Ctx): PlanOp[] {
         ops.push({ kind: "service", key, plan: "skip", reason: [...new Set(unresolved)].join("; ") });
         continue;
       }
+      ctx.virtualService.add(key);
       ops.push({ kind: "service", key, plan: "create" });
       continue;
     }
@@ -682,14 +732,18 @@ function windowProblems(w: RackmapDocument["maintenanceWindows"][number], ctx: C
   if (w.scope !== "all") {
     for (const t of targets) {
       if (w.scope === "server") {
-        const row = ctx.world.servers.get(iacKeys.server(t));
-        if (!row || row.deletedAt) problems.push(missingReason("server", t));
+        if (!ctx.virtualServer.has(iacKeys.server(t))) {
+          const row = ctx.world.servers.get(iacKeys.server(t));
+          if (!row || row.deletedAt) problems.push(missingReason("server", t));
+        }
       }
       if (w.scope === "service") {
-        const row = ctx.world.services.get(iacKeys.service(t));
-        if (!row || row.deletedAt) problems.push(missingReason("service", t));
+        if (!ctx.virtualService.has(iacKeys.service(t))) {
+          const row = ctx.world.services.get(iacKeys.service(t));
+          if (!row || row.deletedAt) problems.push(missingReason("service", t));
+        }
       }
-      if (w.scope === "tag" && !ctx.world.tagNames.has(t)) problems.push(missingReason("tag", t));
+      if (w.scope === "tag" && !hasOrWill(ctx.world.tagNames, ctx.virtualTagn, t)) problems.push(missingReason("tag", t));
     }
   }
   if (w.kind === "one_off" && !w.endsAt) problems.push("a one_off window needs an endsAt");

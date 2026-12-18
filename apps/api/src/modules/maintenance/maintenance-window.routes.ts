@@ -284,6 +284,9 @@ export const maintenanceWindowRoutes = new Hono()
             skipDuplicates: true,
           });
         }
+        // Human edit ends rackmap.yaml ownership (T4-IaC): a hand-touched
+        // window is merged with by the file but never pruned by it.
+        await tx.iacManaged.deleteMany({ where: { kind: "maintenanceWindow", rowId: id } });
         return updated;
       });
 
