@@ -216,6 +216,13 @@ export const AUDIT_ACTIONS = [
   "webhook_source.ingest_denied",
   /** An admin let inbound webhooks dispatch this runbook (or took the mark away). */
   "runbook.webhook_dispatch",
+  // ── T2-3 bulk / fleet actions ──
+  // One summary row per bulk request: which operation, which hosts, what the
+  // per-host outcomes were. The individual mutations keep auditing themselves
+  // (`server.update`, `heartbeat.pause`, `maintenance_window.create`,
+  // `server.patch_scan`…), so this row is the "who ran this over the fleet"
+  // anchor the per-host rows are found next to.
+  "bulk.execute",
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
