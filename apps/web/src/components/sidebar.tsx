@@ -44,6 +44,8 @@ import {
   ServerCog,
   TrendingUp,
   FileBarChart2,
+  Radar,
+  CloudSync,
 } from "lucide-react";
 
 interface User {
@@ -87,7 +89,9 @@ type NavPath =
   | "/ssh-ca"
   | "/ssh-sessions"
   | "/forecasts"
-  | "/scheduled-reports";
+  | "/scheduled-reports"
+  | "/discovery"
+  | "/cloud-sync";
 
 interface NavItem {
   to: NavPath;
@@ -140,6 +144,12 @@ const navSections: NavSection[] = [
       // forecast:read check can never disagree (see NavItem.permission).
       { to: "/forecasts", label: "Forecasts", icon: TrendingUp, permission: "forecast.read" },
       { to: "/access-grants", label: "Access Grants", icon: TimerReset, roles: ["admin", "editor"] },
+      // T3-C onboarding pair. Both are permission-gated (not role-gated) so the
+      // entry and each page's own gate cannot disagree — and both families are
+      // admin-only by policy, which is exactly why the permission key, not the
+      // role label, is the honest test here.
+      { to: "/discovery", label: "Discovery", icon: Radar, permission: "discovery.read" },
+      { to: "/cloud-sync", label: "Cloud Sync", icon: CloudSync, permission: "cloudSync.read" },
     ],
   },
   {

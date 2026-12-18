@@ -37,6 +37,15 @@ export type CloudSyncProvider = (typeof CLOUD_SYNC_PROVIDERS)[number];
 export const CLOUD_SYNC_MATURITIES = ["full", "beta"] as const;
 export type CloudSyncMaturity = (typeof CLOUD_SYNC_MATURITIES)[number];
 
+/**
+ * Label text for the maturity badge. Lives next to the enum so a new maturity
+ * level cannot ship with a badge that renders `undefined`.
+ */
+export const CLOUD_SYNC_MATURITY_LABELS: Record<CloudSyncMaturity, string> = {
+  full: "full support (tested end-to-end in CI against the vendor wire format)",
+  beta: "beta (request signing verified against published vectors; no live-account round-trip in CI)",
+};
+
 export const CLOUD_SYNC_MATURITY: Record<CloudSyncProvider, CloudSyncMaturity> = {
   hetzner: "full",
   digitalocean: "full",
