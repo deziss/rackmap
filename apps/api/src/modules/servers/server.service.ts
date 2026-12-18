@@ -255,6 +255,8 @@ export async function createServer(input: ServerCreateInput, ctx: AuditCtx = {},
         actorEmail: ctx.actorEmail ?? null,
         afterJson: JSON.stringify(redact({ ...data, hasPassword: !!password })),
         ip: ctx.ip ?? null,
+        // T4-MSP: stamp the resolved tenant when one is active; null flag-off.
+        tenantId,
       },
     });
     return s;
