@@ -745,6 +745,17 @@ function buildPlan(items: RawPlanItem[], counter: CapCounter): ExtractPlan {
     }
     const entry = item.entry!;
     const prior = byName.get(entry.name);
+    if (prior !== undefined && entries[prior]!.kind !== entry.kind) {
+      // Whichever order the writes happened in would decide the outcome, which
+      // makes the archive's meaning ambiguous. Refuse; do not pick a winner.
+      // (Checked BEFORE the dedupe branch below: dedupe deletes the earlier
+      // kind from `files`/`dirs`, which would hide this conflict.)
+      throw new AppError(
+        "ARCHIVE_UNSUPPORTED",
+        `archive uses '${entry.name}' as both a file and a directory`,
+        422,
+      );
+    }
     if (prior !== undefined) {
       // Same name twice: last one wins — but say so, because "why did my file
       // change" is otherwise unsolvable from the response alone.
@@ -759,9 +770,10 @@ function buildPlan(items: RawPlanItem[], counter: CapCounter): ExtractPlan {
         if (old.kind === "file") totalBytes -= old.size;
       }
     }
+    // (Cross-kind conflict already refused above, before dedupe removed the
+    //  earlier entry from files/dirs; implicit-parent collisions are the only
+    //  remaining shape here: "a/b" as a file AND "a/b/c" as a file.)
     if ((entry.kind === "file" && dirs.has(entry.name)) || (entry.kind === "dir" && files.has(entry.name))) {
-      // Whichever order the writes happened in would decide the outcome, which
-      // makes the archive's meaning ambiguous. Refuse; do not pick a winner.
       throw new AppError(
         "ARCHIVE_UNSUPPORTED",
         `archive uses '${entry.name}' as both a file and a directory`,
