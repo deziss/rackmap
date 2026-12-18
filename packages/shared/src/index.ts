@@ -35,3 +35,4 @@ export * from "./schemas/prometheus.js";
 export * from "./schemas/maintenance.js";
 export * from "./schemas/escalation.js";
 export * from "./schemas/status-page.js";
+export * from "./schemas/forecast.js";
