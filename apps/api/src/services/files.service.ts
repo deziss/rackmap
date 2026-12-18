@@ -58,14 +58,14 @@ const LocalFieldsZ = z.object({
     .max(1024)
     .regex(/^\//, "absolute path required")
     .refine((p) => !p.includes("..") && !p.includes("//"), "must not contain .. or //"),
-  s3ConfigId: z.undefined(),
-  s3Prefix: z.undefined(),
-  serverId: z.undefined(),
-  sshBasePath: z.undefined(),
+  s3ConfigId: z.undefined().optional(),
+  s3Prefix: z.undefined().optional(),
+  serverId: z.undefined().optional(),
+  sshBasePath: z.undefined().optional(),
 });
 const S3FieldsZ = z.object({
   kind: z.literal("s3"),
-  localBasePath: z.undefined(),
+  localBasePath: z.undefined().optional(),
   s3ConfigId: z.number().int().positive(),
   // Empty / "." means "the whole configured prefix of that store". normalizePrefix
   // rejects absolute paths and `..` segments, so the pin is safe by construction.
@@ -75,14 +75,14 @@ const S3FieldsZ = z.object({
     .max(512)
     .optional()
     .transform((v) => (!v || v === "." ? "" : normalizePrefix(v))),
-  serverId: z.undefined(),
-  sshBasePath: z.undefined(),
+  serverId: z.undefined().optional(),
+  sshBasePath: z.undefined().optional(),
 });
 const SshFieldsZ = z.object({
   kind: z.literal("ssh"),
-  localBasePath: z.undefined(),
-  s3ConfigId: z.undefined(),
-  s3Prefix: z.undefined(),
+  localBasePath: z.undefined().optional(),
+  s3ConfigId: z.undefined().optional(),
+  s3Prefix: z.undefined().optional(),
   serverId: z.number().int().positive(),
   sshBasePath: z
     .string()
@@ -127,12 +127,11 @@ export const fileRootPatchSchema = z
       .refine((p) => !p.includes("..") && !p.includes("//"))
       .optional(),
     s3ConfigId: z.number().int().positive().optional(),
-    s3Prefix: z
-      .string()
-      .trim()
-      .max(512)
-      .optional()
-      .transform((v) => (!v || v === "." ? "" : normalizePrefix(v))),
+    // Deliberately NO .transform() here: an optional-with-transform field is
+    // synthesised ("" for a missing key!) by Zod, which would make EVERY patch
+    // look like it touched s3Prefix. Normalisation happens in updateFileRoot,
+    // gated on the key actually being present.
+    s3Prefix: z.string().trim().max(512).optional(),
     serverId: z.number().int().positive().optional(),
     sshBasePath: z
       .string()
@@ -426,7 +425,7 @@ export async function updateFileRoot(
       ...(patch.note !== undefined ? { note: patch.note ?? null } : {}),
       ...(patch.localBasePath !== undefined ? { localBasePath: patch.localBasePath } : {}),
       ...(patch.s3ConfigId !== undefined ? { s3ConfigId: patch.s3ConfigId } : {}),
-      ...(patch.s3Prefix !== undefined ? { s3Prefix: patch.s3Prefix } : {}),
+      ...(patch.s3Prefix !== undefined ? { s3Prefix: !patch.s3Prefix || patch.s3Prefix === "." ? "" : normalizePrefix(patch.s3Prefix) } : {}),
       ...(patch.serverId !== undefined ? { serverId: patch.serverId } : {}),
       ...(patch.sshBasePath !== undefined ? { sshBasePath: patch.sshBasePath } : {}),
     },
