@@ -286,6 +286,7 @@ export const statement = {
    */
   mcp: ["read", "manage"],
 
+  /**
    * T4-IaC rackmap.yaml (declarative inventory: plan, then apply). One family,
    * three actions, split by what each one costs:
    *
