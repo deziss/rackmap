@@ -151,6 +151,11 @@ export const transferRoutes = new Hono()
 
         const tenantId = await scopedTenantId(c);
         const row = await resolveRoot(c.req.valid("param").ident, tenantId);
+        // Same rule as openVfs(): a disabled root answers 403, not 404 — an
+        // operator turning a root off must also turn off its command surface.
+        if (!row.enabled) {
+          return c.json({ error: { code: "FORBIDDEN", message: "This file root is disabled" } }, 403);
+        }
         if (body.direction === "upload" && row.readOnly) {
           return c.json({ error: { code: "VALIDATION_ERROR", message: "This root is read-only; uploads are not offered for it" } }, 400);
         }

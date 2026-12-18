@@ -91,8 +91,21 @@ const TRANSFER_KEY_PREFIX = "files-transfer";
  * statement testable instead of aspirational. One exported function, used by the
  * route for BOTH the response DTO and the audit payload.
  */
+/** RackMap's own placeholder vocabulary (file-transfer-cmd PH table). These are
+ * NAMES, and the command-language only ever contains names — so they are
+ * removed BEFORE the secret probe, never masked by it. Without this, the
+ * generator's own `${RACKMAP_TOKEN}` text would redact itself and the operator
+ * would copy `[redacted…]` into their shell. */
+const PLACEHOLDER_OK = /\$\{(?:RACKMAP_[A-Z_]+|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY)\}/g;
+/** curl's header SYNTAX with the placeholder as its value: `Authorization:` is
+ * grammar here (looksLikeSecret's credential-assignment shape), and the VALUE
+ * is the placeholder above. Anything else after `Bearer ` still trips the
+ * bearer-token pattern — `Authorization: Bearer sk_live_…` gets redacted. */
+const SAFE_AUTH_HEADER = /\bAuthorization\s*:\s*Bearer\s+\$\{RACKMAP_TOKEN\}/gi;
+
 export function auditSafeText(text: string): string {
-  return looksLikeSecret(text) ? "[redacted:secret-shaped-text]" : text;
+  const probe = text.replace(SAFE_AUTH_HEADER, "auth-header").replace(PLACEHOLDER_OK, "");
+  return looksLikeSecret(probe) ? "[redacted:secret-shaped-text]" : text;
 }
 
 /** Same guard applied to a whole DTO: deep, cheap, and it never rewrites a path. */
