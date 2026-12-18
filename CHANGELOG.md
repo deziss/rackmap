@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **DCIM-lite: rack U-positions and elevation view (T2-12).** Answers "where is it mounted" and nothing more —
+  power, weight, cabling and IPAM stay out on purpose (roadmap §7: no NetBox competition).
+  - **`Rack` model** under `Location`: name (unique per location), optional short code, height in U (default 42,
+    4–60), optional depth and notes. Migration `20261218000000_dcim_lite_racks`.
+  - **Server placement**: nullable `rackId`, `rackUnitStart` (1-based bottom U), `rackSize` (U, default 1) and
+    `rackFace` (`front` | `back` | `both`, default `front`). A server without a placement is the unchanged normal
+    case. The API rejects placements that do not fit the rack, cross locations, or overlap another device on the
+    same face (front and back never collide; `both` collides with either) — with clear messages naming the offender.
+  - **`GET /api/v1/racks/:id/elevation`** — read-only U map top-down, per face, with free units and the longest
+    contiguous free run.
+  - **Web UI**: rack list page with capacity bars ("24/42U used, longest contiguous free run 6U"), a front/back
+    elevation view (device blocks sized by U, status-coloured, click through to the server), and placement fields in
+    the existing server form with a location-filtered rack picker.
+  - **Import/export** now carry `RACK`, `RACK_UNIT_START`, `RACK_SIZE_U`, `RACK_FACE`; dry-run reports collisions
+    and unknown rack names per row. Unknown racks are an error, never an auto-create.
+  - **New permission family `rack`** (`read`/`create`/`update`/`delete`), mirroring `server`: viewer reads, editor
+    creates and updates, admin deletes. Placement edits ride on `server.update`. Every mutation audits, and
+    placement changes get a dedicated `server.placement_update` audit row with old → new.
+  - **Not license-gated**, deliberately: §6 gating scales volume and governance, not inventory depth — and racks
+    are the thing the product is named after.
+
 ## [1.3.0] — 2026-12-17
 
 ### Added

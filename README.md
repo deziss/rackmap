@@ -351,6 +351,7 @@ Every setting is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 - **AI model & inference topology** — first-class tracking for vLLM, Ollama, and llama.cpp deployments with designated ports, host bindings, and AES-256-GCM encrypted API bearer tokens
 - **Backup policy tracking** — backup script paths, destination storage (NVMe, central NFS), cron schedules, retention windows, and data categories
 - **Lookup tables** — Cloud Provider, GPU Type, Allocated To, Location, Server Type, and Network Type dropdowns, all admin-managed
+- **DCIM-lite racks** — mount servers into a rack at a U position, size and face (front/back/both) with overlap and fit validation; a rack list with capacity bars and a read-only front/back elevation view answering "where is it" — deliberately not a NetBox replacement
 - **Hardware auto-discovery** — detect and persist CPU, RAM, storage, and OS over SSH in one click
 - **Import / export** — Excel import with column mapping and dry run; Excel and JSON export that respects the active search filter; PDF and JSON reports
 
@@ -820,6 +821,9 @@ by the API; the UI hides what you cannot do.
 | Tags: delete | ✓ | — | — |
 | Lookups: create / edit | ✓ | ✓ | — |
 | Lookups: delete | ✓ | — | — |
+| Racks and elevations: view | ✓ | ✓ | ✓ |
+| Racks: create, edit (mounting a server rides on `server.update`) | ✓ | ✓ | — |
+| Racks: delete | ✓ | — | — |
 | Vault: unlock for your session | ✓ | ✓ | — |
 | Vault: initialise, global unlock, change passphrase | ✓ | — | — |
 | Settings → Maintenance (status history) | ✓ | — | — |
@@ -1139,6 +1143,14 @@ DELETE /api/v1/lookups/:type/:id          (admin)
 
 # Tags
 GET    /api/v1/tags  ·  POST /api/v1/tags (editor+)  ·  DELETE /api/v1/tags/:id (admin)
+
+# Racks (DCIM-lite)
+GET|POST       /api/v1/racks                List + capacity (all roles) / create (rack.create, editor+)
+GET|PATCH|DELETE /api/v1/racks/:id          Detail (all roles), update (editor+), delete (admin); audited
+GET    /api/v1/racks/:id/elevation          Read-only U map, per face, top-down
+# Server placement fields (server.update): rackId, rackUnitStart, rackSize, rackFace — validated
+# for fit, location match and face-aware overlap; import/export carry RACK / RACK_UNIT_START /
+# RACK_SIZE_U / RACK_FACE.
 
 # Users (admin) — listing and creation go through Better Auth's admin API
 PATCH  /api/v1/users/:id
