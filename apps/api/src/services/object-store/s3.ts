@@ -349,6 +349,29 @@ export class S3ObjectStore implements ObjectStore {
     return res.body;
   }
 
+  /**
+   * Byte-range read (`end` inclusive; null = to EOF). Signs the `range` header
+   * like every other header (the signer includes all of them), so a proxied
+   * Range request from the Files VFS cannot be re-written on the wire. 416 is
+   * translated to `ObjectNotFoundError` — the VFS layer has already done the
+   * authoritative size check; a window past EOF means the object shrank under
+   * us, which is the "gone" answer the caller needs.
+   */
+  async getRange(key: string, start: number, end: number | null): Promise<Buffer> {
+    const scoped = scopedKey(this.prefix, key);
+    const maxBytes = this.o.maxDownloadBytes ?? env.OBJECTSTORE_MAX_DOWNLOAD_MB * 1024 * 1024;
+    const last = end === null || end === undefined ? "" : String(Math.max(start, end));
+    const res = await this.request("GET", scoped, "", null, { range: `bytes=${start}-${last}` }, maxBytes, key);
+    if (res.overflow) {
+      throw new ObjectStoreUnavailableError(
+        `"${key}" is larger than the OBJECTSTORE_MAX_DOWNLOAD_MB ceiling, so RackMap refused to buffer it in memory.`,
+      );
+    }
+    if (res.status === 404 || res.status === 416) throw new ObjectNotFoundError(key);
+    if (res.status !== 200 && res.status !== 206) this.fail(key, res);
+    return res.body;
+  }
+
   async head(key: string): Promise<ObjectInfo | null> {
     const scoped = scopedKey(this.prefix, key);
     // HEAD returns no body; the cap only bounds a misbehaving peer that sends one.
@@ -421,6 +444,61 @@ export class S3ObjectStore implements ObjectStore {
       if (!truncated || !token) break;
     }
     return out;
+  }
+
+  /**
+   * One-level listing (`delimiter=/`): objects directly under `prefix` plus the
+   * common prefixes beneath it. `list()` cannot express this — a recursive
+   * listing of a bucket with 40k objects under `logs/` answers 40k rows to a
+   * caller that wanted to see one "folder" — so Files browses through here.
+   * Keys and prefixes come back PREFIX-RELATIVE (via `unscopeKey`), and the
+   * continuation token is the backend's own, passed through verbatim.
+   */
+  async listDelimited(
+    prefix: string,
+    opts?: { limit?: number; token?: string | null },
+  ): Promise<{ objects: ObjectInfo[]; commonPrefixes: string[]; nextToken: string | null }> {
+    const listPrefix = scopedListPrefix(this.prefix, prefix);
+    const pairs: Array<[string, string | null]> = [["list-type", "2"], ["prefix", listPrefix], ["delimiter", "/"]];
+    if (opts?.limit) pairs.push(["max-keys", String(Math.min(Math.max(opts.limit, 1), 1000))]);
+    if (opts?.token) pairs.push(["continuation-token", opts.token]);
+    const res = await this.request("GET", "", encodeQueryPairs(pairs), null, {}, LISTING_MAX_RESPONSE_BYTES, prefix ?? "");
+    if (res.overflow) {
+      throw new ObjectStoreUnavailableError(
+        "A single bucket-listing page came back larger than RackMap can safely parse. Lower the page size or use a dedicated prefix.",
+      );
+    }
+    if (res.status !== 200) this.fail(prefix ?? "", res);
+    const xml = res.body.toString("utf8");
+    if (!xml.includes("<ListBucketResult")) {
+      throw new ObjectStoreUnavailableError("Object storage answered a bucket listing in a format RackMap could not parse");
+    }
+    const objects: ObjectInfo[] = [];
+    for (const contents of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+      const block = contents[1]!;
+      const rawKey = decodeXml(extractXmlTag(block, "Key") ?? "");
+      // Server-side prefix filtering is ADVISORY (see list()): re-check scope so
+      // a peer that answers with more than was asked for cannot widen a delete.
+      if (listPrefix !== "" && !rawKey.startsWith(listPrefix)) continue;
+      const key = unscopeKey(this.prefix, rawKey);
+      if (key === null || key === "") continue;
+      const size = Number(extractXmlTag(block, "Size") ?? "0");
+      const lmRaw = extractXmlTag(block, "LastModified");
+      const lmMs = lmRaw ? Date.parse(lmRaw) : NaN;
+      objects.push({ key, bytes: Number.isFinite(size) ? size : 0, etag: normaliseEtag(extractXmlTag(block, "ETag")), lastModified: Number.isNaN(lmMs) ? null : new Date(lmMs).toISOString() });
+    }
+    const commonPrefixes: string[] = [];
+    for (const cp of xml.matchAll(/<CommonPrefixes>([\s\S]*?)<\/CommonPrefixes>/g)) {
+      const rawPrefix = decodeXml(extractXmlTag(cp[1]!, "Prefix") ?? "");
+      if (!rawPrefix.endsWith("/")) continue;
+      if (listPrefix !== "" && !rawPrefix.startsWith(listPrefix)) continue;
+      const rel = unscopeKey(this.prefix, rawPrefix.slice(0, -1));
+      if (rel === null || rel === "") continue;
+      commonPrefixes.push(`${rel}/`);
+    }
+    const truncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/.test(xml);
+    const nextToken = truncated ? extractXmlTag(xml, "NextContinuationToken") : null;
+    return { objects, commonPrefixes, nextToken: nextToken ?? null };
   }
 
   async remove(key: string): Promise<void> {

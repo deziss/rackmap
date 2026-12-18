@@ -67,9 +67,27 @@ export interface ObjectStore {
   readonly prefix: string;
   put(key: string, data: Buffer, opts?: PutOptions): Promise<{ bytes: number; etag: string | null }>;
   get(key: string): Promise<Buffer>;
+  /**
+   * Optional byte-range read (`end` inclusive; null = to EOF). The Files VFS
+   * uses it so a video Range request or a photo seek never buffers a whole
+   * object. Implementations without it (the fs store streams from disk
+   * instead) leave it undefined, and callers fall back to `get()`.
+   */
+  getRange?(key: string, start: number, end: number | null): Promise<Buffer>;
   /** null when the object does not exist; throws only for real failures. */
   head(key: string): Promise<ObjectInfo | null>;
   list(prefix?: string, opts?: ListOptions): Promise<ObjectInfo[]>;
+  /**
+   * One-level listing: objects directly under `prefix` plus the "directories"
+   * (common prefixes) beneath it, with the backend's continuation token passed
+   * through verbatim. S3 answers this natively (`delimiter=/`); stores without
+   * it leave the method undefined and callers group a `list()` result locally.
+   * Used by the Files VFS (S3 has no real directories).
+   */
+  listDelimited?(
+    prefix: string,
+    opts?: { limit?: number; token?: string | null },
+  ): Promise<{ objects: ObjectInfo[]; commonPrefixes: string[]; nextToken: string | null }>;
   /** Missing object is NOT an error (idempotent delete). */
   remove(key: string): Promise<void>;
 }
