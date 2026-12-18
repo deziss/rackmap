@@ -631,7 +631,11 @@ async function runFirst(
   return { failure: last ?? { errorCode: "IPMI_COMMAND_FAILED", reason: "The IPMI command failed." }, argv: lastArgv };
 }
 
-export const ipmiProvider: BmcProviderAdapter = {
+// `satisfies`, not a type annotation: this adapter deliberately accepts more than
+// `BmcCallOpts` (binPath / timeoutMs / spawn, for the shim-driven tests), and an
+// annotation would erase those from the exported type, forcing every test into a
+// cast. `satisfies` still proves the shared contract is implemented.
+export const ipmiProvider = {
   provider: "ipmi",
 
   async status(target, opts?: BmcCallOpts & IpmiDeps): Promise<BmcStatusResult> {
@@ -751,4 +755,4 @@ export const ipmiProvider: BmcProviderAdapter = {
     const entries = all.slice().reverse().slice(0, limit);
     return { ok: true, reason: null, entries, truncated: all.length > entries.length, errorCode: null };
   },
-};
+} satisfies BmcProviderAdapter;

@@ -93,6 +93,17 @@ export interface BmcProviderAdapter {
   sel(target: BmcTarget, limit: number, opts?: BmcCallOpts): Promise<BmcSelResult>;
 }
 
+/**
+ * A provider may accept MORE than `BmcCallOpts` on its own seam (IPMI has a
+ * `binPath` and a spawn override). Implementations should declare an interface
+ * that extends this one with those extras and annotate themselves with THAT, so
+ * the extra options stay typed for its own tests while `PROVIDERS` in
+ * bmc.service.ts still sees only the shared contract — production cannot pass an
+ * IPMI-specific option to Redfish by accident, and a test does not need a cast.
+ * `ipmitool.ts` does exactly this: it is annotated with `satisfies`, which checks
+ * the contract without erasing the wider options from its exported type.
+ */
+
 /** Shared failure helper so both providers phrase refusals the same way. */
 export function unreachable(
   provider: BmcProvider,

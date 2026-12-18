@@ -275,7 +275,10 @@ describe("destructive chassis power needs a second human", () => {
     // The row still reads `approved` — what changed is that its lifetime ended.
     const after = await prisma.accessRequest.findUnique({ where: { id: granted.id } });
     expect(after?.status).toBe("approved");
-    expect(after!.expiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+    // Guarded rather than asserted away: an approval that came back with NO expiry
+    // would be one that can never be spent, which is its own bug worth naming here.
+    expect(after?.expiresAt, "consuming an approval sets an expiry, it does not remove it").not.toBeNull();
+    expect(after!.expiresAt!.getTime()).toBeLessThanOrEqual(Date.now());
   });
 
   it("does not refund a consumed approval when the BMC refuses the action", async () => {

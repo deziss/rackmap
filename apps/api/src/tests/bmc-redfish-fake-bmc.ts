@@ -203,7 +203,12 @@ export async function startFakeRedfishBmc(routes: RedfishRoutes, opts: { tls?: b
   const useTls = opts.tls !== false;
   const log: FakeRequest[] = [];
 
-  const server = useTls ? https.createServer(requireFakeCert(), handler) : http.createServer(handler);
+  // Explicit rather than a non-null assertion: if openssl is missing this fails
+  // here with a legible message, instead of inside createServer with a type error
+  // at build time or a confusing handshake failure at run time.
+  const cert = useTls ? requireFakeCert() : null;
+  if (useTls && !cert) throw new Error("openssl is unavailable, so no fake BMC certificate could be minted");
+  const server = useTls ? https.createServer(cert!, handler) : http.createServer(handler);
 
   function handler(req: http.IncomingMessage, res: http.ServerResponse): void {
     const chunks: Buffer[] = [];
