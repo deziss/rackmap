@@ -8,6 +8,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **T4-MCP: MCP server for AI agents.** `/api/v1/mcp` speaks Model Context
+  Protocol (JSON-RPC 2.0 over streamable HTTP: `initialize`, `ping`,
+  `tools/list`, `tools/call`, notifications → 202) — hand-rolled, zero new
+  dependencies, no SDK, no transport library. It adds **no new authority**:
+  every tool call runs as the token's owner through the unchanged RBAC,
+  approval and audit machinery; a tool the owner's role may not use is absent
+  from that token's `tools/list` entirely (`Unknown tool` is the only answer,
+  so probing discloses nothing).
+  - **`McpToken`** (migration `20261221000000_t4_mcp_tokens`). Opaque
+    `mcp_`+64-hex bearer tokens stored ONLY as SHA-256 hashes; plaintext is
+    returned by exactly one create response and by nothing ever again.
+    Per-token scope (`mcp:read` / `mcp:operate` / `mcp:runbook`) layered on
+    top of the owner's role, an optional role cap, optional expiry, and
+    revocation that bites on the token's very next request.
+  - **18 tools**: 13 read (inventory, stored metrics + forecasts, search,
+    alerts, incidents, runbooks and run history incl. `pending_approval`,
+    racks, compliance score **with coverage**, services, heartbeats), 4
+    operate (real SSH metrics probe, SSH-key-only server creation — no
+    password parameter exists, ≤24 h maintenance window, incident ack), and
+    `dispatch_runbook`, which does not exist unless
+    `MCP_RUNBOOK_DISPATCH_ENABLED=true` and even then only *requests* a run:
+    approval, concurrency and audit apply unchanged, a gated run is parked,
+    never executed. Runbook parameter VALUES never reach the audit log, nor
+    does any tool argument value — audit records tool name and argument
+    names only.
+  - **Hardened entry point**: `MCP_ENABLED` kill switch (false → 404, the
+    endpoint does not exist), `MCP_MAX_JSON_BYTES` body cap (413, counted in
+    bytes, CJK-safe), per-token `MCP_MAX_CALLS_PER_MINUTE` budget spent ONLY
+    by `tools/call` (429 + JSON-RPC `-32003` + `Retry-After`, one audited
+    `mcp.rate_limited` per window), protocol-version negotiation, spec-correct
+    `-32700`/`-32600`/`-32601`/`-32602, and 405 for the SSE/DELETE halves it
+    deliberately does not implement.
+  - **New `mcp` permission family** (`mcp.read` / `mcp.manage`, admin-only):
+    Settings → MCP tab (env status card, token book, reveal-once create
+    dialog, revoke) and the `/api/v1/mcp-admin` REST trio ride on it; the
+    machine endpoint never touches it.
+  - **`/llms.txt` + `/llms-full.txt`** at the site root (public, rendered
+    live from the tool registry, `MCP_LLMS_TXT_ENABLED=false` removes them).
+  - Deliberate omissions, stated not hidden: no SSE streaming or server-held
+    sessions (stateless request/response only), no MCP resources/prompts, no
+    per-call output schema, `list_alerts` keeps the REST outbox's admin gate,
+    and the rate limiter is per API process (each worker budget its own).
+    100 tests cover protocol, auth, tool gating, dispatch semantics,
+    admin book and limits. See [mcp.md](mcp.md).
 - **T3-A: Publish to NetBox.** RackMap becomes the collection layer for a NetBox
   CMDB: it PUSHES what it already knows (locations, racks, servers, their IPs,
   tags and services) into NetBox and never reads edits back. Push-only is a

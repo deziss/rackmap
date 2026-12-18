@@ -1497,6 +1497,49 @@ backend: there is no span UI in RackMap, no metrics or logs exporter, and no
 gRPC/protobuf — OTLP/HTTP-JSON traces only, hand-rolled on purpose
 (zero new dependencies).
 
+### MCP server and llms.txt (T4-MCP)
+
+RackMap embeds a [Model Context Protocol](https://modelcontextprotocol.io) server
+at `/api/v1/mcp` (JSON-RPC 2.0 over streamable HTTP) so AI agents — Claude, IDE
+assistants, your own scripts — can query and operate the fleet through the same
+RBAC, approval and audit rules a human is subject to. Hand-rolled on purpose:
+zero new dependencies. The full guide, including token scopes and the tool
+catalogue, is [MCP for AI agents](mcp.md).
+
+```ini
+# Master switch for /api/v1/mcp. Default true, deliberately: with zero MCP
+# tokens minted the endpoint answers 401 to everything, so "on" only means
+# "an admin MAY create tokens". Set false and the endpoint answers 404 —
+# it does not exist. Revocation of existing tokens is immediate (per request).
+MCP_ENABLED=true
+# Per-token tool-call budget per minute. The threat model is a runaway agent
+# loop; a careful one burns 1–2 calls a minute. Only tools/call spends the
+# budget — initialize / ping / tools/list are free, so a liveness probe cannot
+# starve the token. Exhaustion: HTTP 429 + JSON-RPC -32003 + Retry-After.
+MCP_MAX_CALLS_PER_MINUTE=60
+# Whether the `dispatch_runbook` tool exists at all. OFF by default: an AI
+# agent executing fleet-wide commands is the single scariest thing this
+# feature can do, so it is opt-in even for a properly scoped token. When on,
+# dispatch still goes through the normal runbook service — approval rules,
+# concurrency and audit apply unchanged (a run that needs approval is parked
+# as pending_approval, never run).
+MCP_RUNBOOK_DISPATCH_ENABLED=false
+# Hard cap on one JSON-RPC request body. The MCP spec sets no limit; 64 KB is
+# generous for a tool call and cheap to enforce. Oversize → 413.
+MCP_MAX_JSON_BYTES=65536
+# Serve the public /llms.txt and /llms-full.txt (plain-text descriptions of
+# what RackMap is and which MCP tools exist — the same facts README.md states).
+# No personal data, no endpoints, no tokens. Operators who do not want LLM
+# crawlers pointed at the deployment set this false (both answer 404).
+MCP_LLMS_TXT_ENABLED=true
+```
+
+Tokens themselves are minted in Settings → MCP (or `POST /api/v1/mcp-admin/tokens`)
+and carry a scope (`mcp:read` / `mcp:operate` / `mcp:runbook`) **on top of** the
+creating user's role — the layer adds no new authority. Every call is audited
+(`mcp.tool_call`) with tool name and argument NAMES only; argument values
+(queries, params) never reach the audit log.
+
 ### Bulk / fleet actions (T2-3)
 
 ```ini

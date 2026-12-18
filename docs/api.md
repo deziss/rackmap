@@ -291,6 +291,21 @@ GET    /api/v1/prometheus/sd                          http_sd_configs targets
 GET    /api/v1/otel/stats                             Exporter counters + config verdict (runbook read)
 GET    /api/v1/otel/tail                              Last ≤200 spans (ADMIN; dev ring, 404 unless OTEL_TAIL_RING_ENABLED)
 
+# MCP server (T4-MCP) — machine endpoint, authenticated with a `mcp_…` token, NOT a session/API key.
+# JSON-RPC 2.0 (initialize / ping / tools/list / tools/call). See mcp.md for the tool catalogue.
+POST   /api/v1/mcp                                    JSON-RPC (404 unless MCP_ENABLED; 413 over MCP_MAX_JSON_BYTES; 429 on budget)
+GET|DELETE /api/v1/mcp                                405 — no SSE streams, no server sessions (documented limitation)
+
+# MCP admin (T4-MCP; session only; mcp.read to view / mcp.manage to mint-revoke; admin)
+GET    /api/v1/mcp-admin                              Env flags + per-scope tool counts (read-only)
+GET    /api/v1/mcp-admin/tokens                       Token book — prefix + hashes only, plaintext never returns
+POST   /api/v1/mcp-admin/tokens                       Mint (scopes, optional role cap, optional expiry); plaintext shown ONCE
+DELETE /api/v1/mcp-admin/tokens/:id                   Revoke (takes effect on the token's very next request)
+
+# LLM-facing documentation (anonymous, public; 404 unless MCP_LLMS_TXT_ENABLED)
+GET    /llms.txt                                      What RackMap is + the MCP tool list
+GET    /llms-full.txt                                 The above plus scope/protocol detail
+
 # Logs & ATOP forensics (editor+; ATOP history is Pro)
 POST   /api/v1/servers/:id/logs                  Query journalctl/syslog by priority and unit
 GET    /api/v1/servers/:id/atop/dates            List historical ATOP activity dates

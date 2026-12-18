@@ -60,6 +60,8 @@ by the API; the UI hides what you cannot do.
 | Runbooks: approve a run (not your own) | ✓ | — | — |
 | Tracing: exporter stats (`/api/v1/otel/stats`, `runbook.read`) | ✓ | ✓ | — |
 | Tracing: dev span tail (`/api/v1/otel/tail`; admin, and only with `OTEL_TAIL_RING_ENABLED`) | ✓ | — | — |
+| MCP: view settings & token book, `/api/v1/mcp-admin` reads (`mcp.read`) | ✓ | — | — |
+| MCP: mint / revoke MCP tokens (`mcp.manage`) — a token can only ever do what its owner may do | ✓ | — | — |
 | Alert channels: view | ✓ | ✓ | — |
 | Alert channels: manage, test, delivery log; server test alert | ✓ | — | — |
 | Tags: create | ✓ | ✓ | — |
