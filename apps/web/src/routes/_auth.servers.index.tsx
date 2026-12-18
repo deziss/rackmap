@@ -29,6 +29,7 @@ import { useDebounce } from "@/hooks/use-debounce";
 import { ServerFormDialog } from "@/components/server-form-dialog";
 import { SavedViews } from "@/components/saved-views";
 import { ImportWizard } from "@/components/import-wizard";
+import { BulkActionBar } from "@/components/bulk/bulk-action-bar";
 import { authClient } from "@/lib/auth-client";
 
 export const Route = createFileRoute("/_auth/servers/")({
@@ -98,6 +99,16 @@ function ServersPage() {
   const [includeDeleted, setIncludeDeleted] = useState(false);
   const [detailServerId, setDetailServerId] = useState<number | null>(null);
   const [revealedPasswords, setRevealedPasswords] = useState<Record<number, string | null>>({});
+  // Bulk selection (T2-3): id → hostname, kept as a map so the action bar can
+  // name hosts after the page/filters change underneath.
+  const [selected, setSelected] = useState<Map<number, string>>(new Map());
+  const toggleSelected = (id: number, hostname: string) =>
+    setSelected((prev) => {
+      const next = new Map(prev);
+      if (next.has(id)) next.delete(id);
+      else next.set(id, hostname);
+      return next;
+    });
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
 
@@ -315,14 +326,47 @@ function ServersPage() {
         )}
       </div>
 
+      {/* Bulk action bar (T2-3) — only while hosts are checked */}
+      {selected.size > 0 && (
+        <BulkActionBar
+          serverIds={[...selected.keys()]}
+          hostnames={[...selected.values()]}
+          onClear={() => setSelected(new Map())}
+        />
+      )}
+
       {/* Table */}
       <div className="rounded-xl border border-border bg-card shadow-xl overflow-x-auto">
         <table className="w-full text-sm border-collapse">
           <thead>
             <tr className="border-b border-border/80 bg-muted/30">
+              {/* Select-all checkbox (bulk actions, T2-3) */}
+              {canEdit && (
+                <th className="sticky left-0 z-20 bg-card w-12 min-w-[48px] max-w-[48px] px-3 py-2.5 text-center">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all hosts on this page"
+                    className="accent-primary cursor-pointer"
+                    checked={!isLoading && !!data?.items.some((s) => !s.deletedAt) && data.items.every((s) => selected.has(s.id))}
+                    onChange={(e) => {
+                      const pageIds = (data?.items ?? []).filter((s) => !s.deletedAt).map((s) => s.id);
+                      setSelected((prev) => {
+                        const next = new Map(prev);
+                        if (e.target.checked) {
+                          for (const s of data?.items ?? []) if (!s.deletedAt) next.set(s.id, s.hostname);
+                        } else {
+                          for (const id of pageIds) next.delete(id);
+                        }
+                        return next;
+                      });
+                    }}
+                  />
+                </th>
+              )}
+
               {/* Sticky # column */}
               <th
-                className="sticky left-0 z-20 bg-card w-12 min-w-[48px] max-w-[48px] px-3 py-2.5 text-center text-xs font-semibold text-muted-foreground uppercase tracking-wider cursor-pointer hover:bg-muted transition-colors select-none"
+                className={`sticky ${canEdit ? "left-12" : "left-0"} z-20 bg-card w-12 min-w-[48px] max-w-[48px] px-3 py-2.5 text-center text-xs font-semibold text-muted-foreground uppercase tracking-wider cursor-pointer hover:bg-muted transition-colors select-none`}
                 onClick={() => {
                   if (sortBy === "id") {
                     setSortDir(sortDir === "asc" ? "desc" : "asc");
@@ -343,7 +387,7 @@ function ServersPage() {
 
               {/* Sticky Hostname (Name) column */}
               <th
-                className="sticky left-12 z-20 bg-card min-w-[200px] px-3 py-2.5 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wider cursor-pointer hover:bg-muted transition-colors border-r border-border/60 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.3)] select-none"
+                className={`sticky ${canEdit ? "left-24" : "left-12"} z-20 bg-card min-w-[200px] px-3 py-2.5 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wider cursor-pointer hover:bg-muted transition-colors border-r border-border/60 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.3)] select-none`}
                 onClick={() => {
                   if (sortBy === "hostname") {
                     setSortDir(sortDir === "asc" ? "desc" : "asc");
@@ -409,10 +453,15 @@ function ServersPage() {
             {isLoading && (
               Array.from({ length: 5 }).map((_, i) => (
                 <tr key={i} className="border-b border-border/40">
-                  <td className="sticky left-0 z-10 bg-card w-12 min-w-[48px] px-3 py-3">
+                  {canEdit && (
+                    <td className="sticky left-0 z-10 bg-card w-12 min-w-[48px] px-3 py-3">
+                      <Skeleton className="h-4 w-4 mx-auto" />
+                    </td>
+                  )}
+                  <td className={`sticky ${canEdit ? "left-12" : "left-0"} z-10 bg-card w-12 min-w-[48px] px-3 py-3`}>
                     <Skeleton className="h-4 w-full" />
                   </td>
-                  <td className="sticky left-12 z-10 bg-card min-w-[200px] px-3 py-3 border-r border-border/60">
+                  <td className={`sticky ${canEdit ? "left-24" : "left-12"} z-10 bg-card min-w-[200px] px-3 py-3 border-r border-border/60`}>
                     <Skeleton className="h-4 w-full" />
                   </td>
                   {Array.from({ length: 12 }).map((__, j) => (
@@ -428,7 +477,7 @@ function ServersPage() {
             )}
             {!isLoading && data?.items.length === 0 && (
               <tr>
-                <td colSpan={15} className="px-3 py-12 text-center text-muted-foreground text-sm">
+                <td colSpan={canEdit ? 16 : 15} className="px-3 py-12 text-center text-muted-foreground text-sm">
                   No servers found
                 </td>
               </tr>
@@ -442,13 +491,27 @@ function ServersPage() {
                   className={`group row-animate border-b border-border/40 last:border-0 transition-colors hover:bg-muted/30 ${isDeleted ? "opacity-50" : ""}`}
                   style={{ animationDelay: `${idx * 30}ms` }}
                 >
+                  {/* Bulk select (T2-3) */}
+                  {canEdit && (
+                    <td className="sticky left-0 z-10 bg-card group-hover:bg-muted transition-colors w-12 min-w-[48px] max-w-[48px] px-3 py-2.5 text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${server.hostname}`}
+                        className="accent-primary cursor-pointer"
+                        disabled={isDeleted}
+                        checked={selected.has(server.id)}
+                        onChange={() => toggleSelected(server.id, server.hostname)}
+                      />
+                    </td>
+                  )}
+
                   {/* Sticky # column */}
-                  <td className="sticky left-0 z-10 bg-card group-hover:bg-muted transition-colors w-12 min-w-[48px] max-w-[48px] px-3 py-2.5 text-muted-foreground text-xs text-center font-mono">
+                  <td className={`sticky ${canEdit ? "left-12" : "left-0"} z-10 bg-card group-hover:bg-muted transition-colors w-12 min-w-[48px] max-w-[48px] px-3 py-2.5 text-muted-foreground text-xs text-center font-mono`}>
                     {server.id}
                   </td>
 
                   {/* Sticky Hostname (Name) column */}
-                  <td className="sticky left-12 z-10 bg-card group-hover:bg-muted transition-colors min-w-[200px] px-3 py-2.5 font-mono font-medium border-r border-border/60 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.3)]">
+                  <td className={`sticky ${canEdit ? "left-24" : "left-12"} z-10 bg-card group-hover:bg-muted transition-colors min-w-[200px] px-3 py-2.5 font-mono font-medium border-r border-border/60 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.3)]`}>
                     {!isDeleted ? (
                       <Link
                         to="/servers/$serverId"
