@@ -1698,6 +1698,63 @@ FILES_SSH_TIMEOUT_MS=20000
 FILES_READ_DIR_TIMEOUT_MS=15000
 ```
 
+#### Editor & version store (T5 wave 2)
+
+Nine more variables shape the editor and the local version store
+([files.md §10](files.md)). Everything here is OFF-or-conservative by design:
+with `FILES_EDIT_ENABLED=false` the whole surface 404s even though browsing is
+on — "expose bytes" and "expose saves" are different decisions.
+
+```ini
+# Tri-state sub-switch: unset/"auto" follows FILES_ENABLED; "true"/"false" pin
+# it. When false every /roots/:id/text|versions route 404s and the editor pane
+# is hidden — browse-only deployments stay browse-only.
+FILES_EDIT_ENABLED=auto
+
+# THE editor cap: GET .../text refuses anything larger with 413 (body carries
+# the download URL + an rsync/scp hint). A CodeMirror document is comfortable
+# to ~2 MB, and an unbounded buffered read on a 14 GB box is a self-inflicted
+# outage (CWE-400). 1024..67108864 bytes
+FILES_TEXT_MAX_BYTES=2097152
+
+# Ceiling for ONE version blob — a version of a 256 MB file is already
+# pathological, and this is what a hostile/broken writer cannot push past.
+# 1024..8589934592 bytes
+FILES_VERSION_MAX_BYTES=268435456
+
+# S3 lifecycle `NoncurrentDays` analogue: age-prune noncurrent versions older
+# than this (current, pins, newest-real-under-a-marker and restore-causality
+# are always protected). 0 disables the age rule. 0..3650 days
+FILES_VERSION_KEEP_DAYS=30
+
+# S3 `NewerNoncurrentVersions` analogue: keep the newest N noncurrent versions
+# per path regardless of age. AWS caps at 100, so we do too — past 100 nobody
+# diffs the 137th revision, they restore a backup. 0..100
+FILES_VERSION_KEEP_COUNT=20
+
+# Budget for ALL version blobs on this instance. Over it, each sweep revokes
+# protection from oldest-protected-exempt versions until the store fits
+# (current pointers and pins are NEVER revoked) and raises an alert event.
+# 1 MiB..1 TiB
+FILES_STORE_MAX_BYTES=5368709120
+
+# Blob-deletion grace (S3 deletes "asynchronously"): a blob is only unlinked
+# when it is unreferenced AND its mtime is older than this — which is what
+# makes rows-before-blobs crash-safe and a concurrent diff never lose bytes
+# mid-read. 1..10080 minutes
+FILES_GC_GRACE_MINUTES=60
+
+# Nightly prune+GC schedule (croner, server local time). GC runs inside this
+# sweep; there is no second scheduler. Change "15 4 * * *" to whatever quiet
+# hour fits the instance.
+FILES_PRUNE_CRON="15 4 * * *"
+
+# Debounce for MACHINE writes (authorKind backup-job): a write inside this
+# window is dropped before hashing. 0 = off, the default; a manual editor save
+# is never debounced. 0..86400 seconds
+FILES_VERSION_MIN_INTERVAL_SEC=0
+```
+
 No variable here grants anything. Who browses (`file.read`), who fetches
 (`file.download`), who writes (`file.write`), and who may create roots at all
 (`file.manage`) is in [rbac.md](rbac.md) — and a root's own `readOnly` switch

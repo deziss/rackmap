@@ -1,10 +1,13 @@
 # Files (T5) — storage-agnostic file roots and the file browser
 
-**Status: core (wave 1).** What ships: the `FileRoot` model, one VFS seam over
-three backends, the read/browse/download API, the `/files` page. What is
-planned on top of it (versions & editing, rsync-style transfer, search) is
-listed under [What this is not](#what-this-is-not) — those waves are the reason
-the seams below look slightly over-specified for a "file listing page".
+**Status: core (wave 1) + edit & version store (wave 2).** What ships: the
+`FileRoot` model, one VFS seam over three backends, the read/browse/download
+API, the `/files` page — plus a text editor with a **local, content-addressed
+version store** ("history"), server-side diff, delete markers, restore, pinned
+versions, and an age/count retention sweeper ([Version store](#10-version-store-wave-2)).
+What is still planned on top of it (rsync-style transfer, search) is listed
+under [What this is not](#what-this-is-not) — those waves are the reason the
+seams below look slightly over-specified for a "file listing page".
 
 Files turns directories an operator has explicitly blessed into browsable,
 downloadable, RBAC-gated roots. It is **not** a general-purpose file manager,
@@ -138,6 +141,16 @@ See [rbac.md](rbac.md) for the matrix rows.
 | `GET /api/v1/files/r/:ident/stat?path=` | file.read | `path=` (empty) returns the root itself |
 | `GET /api/v1/files/r/:ident/tree?path=&depth≤4&entries≤500` | file.read | bounded DFS for the file map; `truncated` flag |
 | `GET /api/v1/files/r/:ident/download?path=` | file.download | Range (single range; multi ignored), `FILES_MAX_DOWNLOAD_MB` → 413 before streaming |
+| `GET /api/v1/files/r/:ident/text?path=&versionId=` | file.read | UTF-8 text for the editor; `versionId` = `current` (default) or a version row. 415 binary, 413 over `FILES_TEXT_MAX_BYTES` (body carries a `download` escape hatch) |
+| `PUT /api/v1/files/r/:ident/text?path=` | file.write | Save with `If-Match: "sha256:…"` CAS. No `If-Match` → **428** (fresh token in the error body); mismatch → **409** with yours/theirs ids |
+| `DELETE /api/v1/files/r/:ident/text?path=` | file.write | Writes a S3-style **delete marker** (the version history stays) and removes the backing file on local/ssh. `If-Match` optional ( mismatch → 409); deleting twice is `already`, not 404. `readOnly` root → 409 |
+| `GET /api/v1/files/r/:ident/versions?path=&before=&limit=` | file.read | History page, newest first; marker rows carry `op: "delete-marker"` |
+| `GET /api/v1/files/r/:ident/versions/diff?path=&a=&b=` | file.read | Server-side unified diff (`structuredPatch` + stats), 409 if either side is a marker, 415 if binary, 413 over the text cap. `Cache-Control: private, immutable` |
+| `GET /api/v1/files/r/:ident/versions/:verId` | file.read | One version's metadata (content via `/text?versionId=`) |
+| `GET /api/v1/files/r/:ident/versions/:verId/raw` | file.read | Immutable raw bytes of one version; `Cache-Control: private, immutable, max-age=31536000`, attachment-only headers like `/download` |
+| `POST /api/v1/files/r/:ident/versions/:verId/restore` | file.write | Replays those bytes as a **new** version (`op: "restore"`, `causeVerId` set). Refused on `s3` roots. CAS against current like a save |
+| `POST /api/v1/files/r/:ident/versions/pin` | file.write | `{path, versionId, keepForever}` — exempt a version from pruning and GC |
+| `POST /api/v1/files/r/:ident/versions/prune` | file.manage | Runs the retention + GC sweep now (all roots; the root in the path only gates authorization and the audit row). Counters: `versions`, `blobsDeleted`, `bytesReclaimed`, `blobsDeferred` |
 
 Download responses always carry: `Content-Type` = `guessMimeType` (html/xhtml/
 svg/xml are **downgraded to `application/octet-stream`** — the browser must
@@ -166,8 +179,10 @@ importing anything else. Rules wave 2 may not break:
 
 ## 8. What this is not
 
-- **Not** an editor — no file gets modified through `/files` yet (wave:
-  `fm-edit`: versions, preview/edit view, CAS uploads).
+- **Not** a general-purpose editor — the text editor (wave 2) covers
+  UTF-8 text up to `FILES_TEXT_MAX_BYTES` per file with per-file history;
+  anything binary, larger, or needing multi-file transactions is out of scope
+  (download, edit on the host, re-upload).
 - **Not** a transfer/sync tool — no rsync/tar/zip streams in core (wave:
   `fm-ops`; capabilities and copy/rename separation exist precisely so it can
   be honest per backend).
@@ -195,3 +210,93 @@ importing anything else. Rules wave 2 may not break:
 - Range requests on `s3` require `ObjectStore.getRange` (the standard S3
   adapter has it; the `FsObjectStore` fallback does not, and the capability
   flag reflects reality per built store).
+
+## 10. Version store (wave 2)
+
+Editing a file through `/files` never overwrites history. Every accepted write
+becomes an immutable **version row** (`FileVersion`) plus a **content-addressed
+blob** under `FILES_PRIVATE_DIR/versions/blobs/ab/cd/<sha256>` (sha256 of the
+content is the address; two files with identical bytes share one blob,
+`O_EXCL` makes
+racing writers collide, and `readBlob` re-verifies the hash on every read —
+one flipped byte is a `BlobIntegrityError`, not a silently-altered "version").
+
+**Why local blobs when the root may be S3 or SSH?** The requirement was
+"version store in local storage, not on the server": RackMap's history is
+RackMap's own data, one code path for all three backends, and it survives a
+bucket/prefix that gets repointed or a host that gets decommissioned (as long
+as the rows exist — see limits). The backing store still holds exactly one
+current copy per file; we never dirty it with version traffic.
+
+**The S3 mapping is deliberate** — if you know bucket versioning you already
+know this store:
+
+| S3 | here |
+|---|---|
+| object version | `FileVersion` row (`op: put`), immutable after insert |
+| delete marker | `op: "delete-marker"` row: `blobRef` null, `bytes` 0; `/text` answers 404, history still lists |
+| current version | `FileEntry.currentVerId` pointer — a row the routes CAS under `SELECT … FOR UPDATE` |
+| `NoncurrentDays` | `FILES_VERSION_KEEP_DAYS` (age rule; 0 disables it) |
+| `NewerNoncurrentVersions` | `FILES_VERSION_KEEP_COUNT` (count rule; 0 disables it) |
+| lifecycle async deletion | the separate nightly **GC sweep** — retention decides *today*, GC deletes only blobs that have been un-referenced longer than `FILES_GC_GRACE_MINUTES` |
+| `ObjectLock` retain | `keepForever` per version (pin route): never pruned, never GC'd |
+| `If-Match` / S3-If-Match | `expectedHash` CAS: `If-Match: "sha256:…"` on `PUT`/restore |
+
+`hash == address` also buys dedup: saving identical bytes returns
+`status: "unchanged"` and creates **no row**; a backup-job writer that rewrites
+the same `config.json` every five minutes therefore costs one row, ever.
+(`FILES_VERSION_MIN_INTERVAL_SEC`, default off, additionally debounces changed
+machine writes; a manual editor save is never debounced — an operator expects
+their save to count.)
+
+**What `expectedHash` does.** A save must present the token it read
+(`GET /text` returns it as the file's `etag`). Unknown token → **428** with a
+fresh token in the body (this is the "blind overwrite" class of bug, made
+unrepresentable). Stale token → **409** with `{yourHash, currentHash,
+currentVerId}` — the editor shows "yours / theirs / diff" instead of silently
+picking a winner. The final compare is a conditional UPDATE inside the same
+transaction that claims the pointer, so two racing saves produce exactly one
+winner even with no prior read. If the remote write then fails (ssh host gone
+mid-save), the attempt is rolled back and the client gets **503** — the
+pointer, the row and the world agree.
+
+**Restore is replay, not time travel.** `POST …/versions/:id/restore` reads
+those bytes (sha256-verified) and commits them as a *new* current version with
+`op: "restore"` and `causeVerId` pointing at the ancestor — history stays
+append-only, and the restored version is protected from the age/count rules
+along with its ancestor (you cannot prune your way into losing what a restore
+just relied on). Restore onto an `s3` root is refused: the bucket has its own
+versioning, and superimposing two histories on one key helps nobody. The same
+CAS rules apply, so a restore cannot steamroll a concurrent save.
+
+**Retention.** `POST …/versions/prune` (file:manage) runs the same pure plan
+the nightly cron (`FILES_PRUNE_CRON`) runs: protect the current pointer, the
+newest real version under a delete marker, pins, and restore causality; then
+apply the count rule and the age rule to the rest. Rows survive; only
+un-referenced **blobs** are garbage-collected, and only after the grace window
+— so a crash between "decide" and "delete" loses nothing, and `GET
+…/versions/:verId` can honestly report `blobPresent: false` instead of lying
+about bytes that are gone. `FILES_STORE_MAX_BYTES` is the last-resort budget:
+when the store exceeds it, the sweeper drops oldest-protected-exempt versions
+until it fits (current versions and pins are never touched).
+
+**Honest limits.**
+- Versioning is **per file**, not a snapshot: a rename on disk (or through the
+  terminal) moves the path key, and a new path starts a new history at `seq 1`.
+  The rows under the old key survive until retention removes them.
+- Paths are keyed by **NFC** sha256 of the root-relative path. A filesystem
+  that hands you the NFD spelling of `été.txt` is the other filename — its own
+  history. This follows the wave-1 jail rule (the key is never a display name).
+- Versions ride the root: `FileEntry` cascades on root delete, so removing a
+  root in the UI removes its pointers and version rows (blobs go via the GC
+  sweep). A version outlives a *file* deleted on the host — never a root
+  deleted in RackMap.
+- ssh roots: the CAS token is our own last-known `sha256`, not the host's —
+  someone editing the file *outside* RackMap between your GET and PUT is an
+  external race no ETag can see (the same caveat any "compare-and-set over
+  SFTP" story has). Local/ssh: the content is re-read and diffed at commit
+  time, so a same-bytes save is still deduped even after an external edit.
+- The editor edits **text** only, up to `FILES_TEXT_MAX_BYTES` (2 MB default);
+  binary is a 415 with a download suggestion, oversized is a 413 whose body
+  carries the download URL and an `rsync`/`scp` hint. It is an ops config
+  editor, not an IDE.

@@ -435,7 +435,24 @@ GET             /api/v1/files/r/:ident/list?dir=&token=&limit=&hidden=   One lev
 GET             /api/v1/files/r/:ident/stat?path=  One entry; path= (empty) is the root itself
 GET             /api/v1/files/r/:ident/tree?path=&depth=&entries=        Bounded DFS, `truncated` flag
 GET             /api/v1/files/r/:ident/download?path=   Range (single), 413 over FILES_MAX_DOWNLOAD_MB
-# This wave is read/browse/download only — no route here writes yet. There is deliberately
+
+# Edit & versions (T5 wave 2; FILES_EDIT_ENABLED, defaults to FILES_ENABLED; 404 when off).
+# `:ident` = id or slug. The CAS token is the file's `sha256:` content hash — GET /text
+# returns it as `etag`; every write presents it via If-Match. All body/path rules of the
+# browse block (jail, symlinks, tenant 404, octet-stream downgrade) apply unchanged.
+GET|PUT|DELETE  /api/v1/files/r/:ident/text?path=[&versionId=]
+                read / write / write — UTF-8 text for the editor (413 over FILES_TEXT_MAX_BYTES with a
+                download hint, 415 binary); PUT requires If-Match (missing → 428 + fresh token,
+                stale → 409 with yours/theirs); DELETE writes an S3-style delete marker (history
+                kept; twice-deleted is `already`). readOnly root → 409 on any write
+GET             /api/v1/files/r/:ident/versions?path=&before=&limit=    History page (read)
+GET             /api/v1/files/r/:ident/versions/diff?path=&a=&b=        Server unified diff + stats (read; 409 marker, 415 binary; immutable cache)
+GET             /api/v1/files/r/:ident/versions/:verId?path=            One version's metadata + blobPresent (read)
+GET             /api/v1/files/r/:ident/versions/:verId/raw?path=        Immutable bytes of one version (read; attachment-only headers)
+POST            /api/v1/files/r/:ident/versions/:verId/restore?path=    Replay as NEW version (write; CAS like a save; refused on s3 roots)
+POST            /api/v1/files/r/:ident/versions/pin         {path,versionId,keepForever} keepForever exempt from prune+GC (write)
+POST            /api/v1/files/r/:ident/versions/prune       Run retention + blob GC sweep now (manage; audited)
+# There is deliberately
 # no path that renders a file inline as HTML/SVG: downloads are
 # attachment-only, and html/xhtml/svg/xml are served as application/octet-stream.
 
