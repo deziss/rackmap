@@ -60,6 +60,8 @@ model User {
   // ── T2-6 webhooks ──
   webhookEndpointsCreated WebhookEndpoint[]   @relation("WebhookEndpointCreator")
   webhookSourcesCreated  WebhookSource[]      @relation("WebhookSourceCreator")
+  // ── T2-5 scheduled reports ──
+  reportsCreated         ReportDefinition[]   @relation("ReportDefinitionCreator")
 
   @@map("user")
 }
@@ -2265,4 +2267,111 @@ model ServerForecast {
   @@index([kind, outcome, daysRemaining])
   @@index([computedAt])
   @@map("server_forecast")
+}
+
+// ─── T2-5 Scheduled reports ─────────────────────────────────────────────────
+//
+// A report is a saved question ("which hosts still have SSH access?") plus a
+// delivery instruction (email these people, in these formats, on this cron).
+// Everything it prints already exists elsewhere in the database — see
+// services/reports/data.ts for which existing query each kind reuses — so no
+// report introduces a new kind of collected data, and none collects anything
+// from a target host (the agentless guarantee is untouched: a report is a DB
+// read, not an SSH probe).
+
+/// A saved report definition: what to build, who to email, how often.
+model ReportDefinition {
+  id     Int    @id @default(autoincrement())
+  name   String @unique
+  /// "asset_inventory" | "patch_status" | "ssl_expiry" | "access_review"
+  kind   String
+  /// Email addresses the artifact is sent to. These people receive fleet
+  /// inventory, so this column is an egress decision and is audited on change.
+  recipients String[]
+  /// Subset of ["pdf","csv"]. csv is always safe; pdf adds the rendered table.
+  formats  String[] @default(["csv"])
+  /// 5-field crontab expression, evaluated in `timezone` (croner 11, vixie mode).
+  schedule String
+  /// IANA zone name. Report delivery is a human activity ("Monday 07:00 my time").
+  timezone String   @default("UTC")
+  active   Boolean  @default(true)
+  /**
+   * Optional scope filter narrowing every kind the same way the list screens
+   * do: { "tagIds": [3], "environment": "production", "locationId": 2 }.
+   * Keys are validated in @inv/shared's ReportScope; unknown keys are rejected
+   * at the route, so a typo cannot silently widen a report back to the whole fleet.
+   */
+  scope Json @default("{}")
+  /// Set by the scheduler / generate-now; used for display and next-run hints.
+  lastRunAt  DateTime?
+  lastRunStatus String?
+  createdById String?
+  createdBy   User?   @relation("ReportDefinitionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  runs ReportRun[]
+
+  @@index([active, kind])
+  @@map("report_definition")
+}
+
+/// One execution of a definition (scheduled or "generate now"). The row is the
+/// auditable answer to "did the compliance report actually go out last Monday,
+/// and to whom".
+model ReportRun {
+  id Int @id @default(autoincrement())
+  /// Null once the definition is deleted: the history of an emailed report is
+  /// evidence, so it outlives the definition that produced it. Name/kind below
+  /// are snapshots for the same reason.
+  definitionId   Int?
+  definition     ReportDefinition? @relation(fields: [definitionId], references: [id], onDelete: SetNull)
+  definitionName String
+  kind           String
+  /// "schedule" | "manual". Mapped because TRIGGER is a reserved word in
+  /// PostgreSQL: Prisma quotes identifiers, but raw retention SQL in this repo
+  /// is hand-written, and a column that needs quoting everywhere is a trap.
+  trigger  String @map("trigger_kind")
+ /// "success" | "failed"
+  status   String
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+  /// Rows the report body contained (0 is a meaningful answer; null = it never got that far).
+  rowCount Int?
+  /// Why the build failed, verbatim. Never contains credential material — see the report service.
+  error String?
+  /// "sent" | "failed" | "skipped". `skipped` means the definition has no
+  /// recipients (download-only report); `failed` carries deliveryError.
+  deliveryStatus String?
+  deliveryError  String?
+  /// Recipients this run actually addressed — the run may differ from today's
+  /// definition because recipients are snapshotted at run time.
+  recipientsSnapshot String[]
+
+  artifacts ReportArtifact[]
+
+  @@index([definitionId, startedAt])
+  @@index([startedAt])
+  @@map("report_run")
+}
+
+/// A generated file belonging to one run. The bytes live outside the checkout
+/// (lib/safe-storage-dir.ts rules); this row is the pointer plus the retention
+/// bookkeeping, so `deletedAt` marks "file is gone by retention, row kept".
+model ReportArtifact {
+  id       Int  @id @default(autoincrement())
+  runId    Int
+  run      ReportRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  /// "pdf" | "csv"
+  format   String
+  /// Safe stem + extension, always produced by safeFileStem(); never user text.
+  fileName String
+  bytes    Int
+  rowCount Int
+  createdAt DateTime @default(now())
+  deletedAt DateTime?
+
+  @@index([runId])
+  @@index([createdAt])
+  @@map("report_artifact")
 }
