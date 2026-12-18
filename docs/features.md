@@ -81,6 +81,7 @@ demands is the [API overview](./api.md); the honest limitations are in
 - **Saved views** — save and reuse server-list filters
 - **Customer portal** — a public dark-mode product showcase at `/portal` with an interactive mock console and pricing comparison
 - **Single-command deploy** — `make up` for production, with PostgreSQL 18 and nightly `pg_dump` backups included
+- **Off-volume backup copies** — each nightly dump is copied to any S3-compatible bucket (AWS S3, MinIO, R2, Wasabi, B2, Ceph RGW) and counted as a copy only once the store confirms its byte size; verified/failed counters, a live bucket listing, a download path and prefix-guarded retention live in Settings → Object Storage
 
 </details>
 
