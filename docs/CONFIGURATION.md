@@ -1763,6 +1763,70 @@ No variable here grants anything. Who browses (`file.read`), who fetches
 (`file.manage`) is in [rbac.md](rbac.md) — and a root's own `readOnly` switch
 subtracts write verbs per root regardless of role.
 
+#### Mutations & archives (T5 wave 3)
+
+Mutations (`mkdir`/`rename`/`copy`/`move`/`delete`/`batch`/`upload`) need no new
+knob beyond the RBAC of the paragraph above; the ten below govern **size and
+time**, and the archive ones are the reason a hostile `.zip` cannot take the box
+down ([files.md §12](files.md)). Every breach is `413 ARCHIVE_LIMIT` with
+`details.cap` naming the exact variable to raise.
+
+```ini
+# Upload total for ONE multipart request, counted on bytes OBSERVED while the
+# body is pumped (a client-declared length, or an outrageous Content-Length, is
+# refused before the body is read). Kept equal to FILES_MAX_DOWNLOAD_MB so what
+# you can pull is what you can push. 1..8192 MB
+FILES_MAX_UPLOAD_MB=512
+
+# Size of one archive, in BOTH directions: the largest artefact compress may
+# write and the largest file extract may read (checked against the declared size
+# first, then against observed bytes). 1 MiB..8 GiB
+FILES_MAX_ARCHIVE_BYTES=2147483648
+
+# Sum of member bytes for ONE extract/`?as=` stream — the zip-bomb ceiling
+# (CWE-400/409). Cross-checked twice: against the lengths the container declares
+# and again against bytes actually produced, so a lying header stops at the
+# first byte past the limit. 1 MiB..16 GiB
+FILES_MAX_EXTRACTED_BYTES=4294967296
+
+# Max inflated/compressed ratio for a single entry, judged once the entry is
+# big enough to judge (a 30 KB member cannot prove anything). A 200:1 ceiling
+# passes real text/logs and stops the 1000:1 synthetic bombs. 2..100000
+FILES_MAX_ENTRY_RATIO=200
+
+# Member count per archive. 100k files is a lot of legitimate config tree and
+# still bounded CPU/inodes on a shared box. 1..10000000
+FILES_MAX_ENTRIES=100000
+
+# Directory members per archive. Independent of ENTRIES because a directory-only
+# flood is its own attack (inode exhaustion without a single byte of content).
+# 1..1000000
+FILES_MAX_DIRS=10000
+
+# Path depth per member — the same ceiling `tree` uses, plus the practical
+# reason: deep paths fail on PATH_MAX *mid-write*, which is how a partial
+# extraction happens. 1..32
+FILES_MAX_DEPTH=32
+
+# UTF-8 byte length of one member name. 255 is Linux NAME_MAX; a longer name
+# cannot be created locally, so refusing it early is honesty, not a limit.
+# 16..4096
+FILES_MAX_MEMBER_NAME_BYTES=255
+
+# Wall-clock deadline for ONE pack/unpack, checked between members. A tar bomb
+# that stays under every byte cap still has to stop. 5..3600 seconds
+FILES_EXTRACT_DEADLINE_SEC=300
+
+# s3 has no rename, so renaming a "directory" is copy+delete per key. This is
+# how many keys one such rename may touch; above it the request is REFUSED with
+# 409 rather than left half-moved. 1..100000
+FILES_S3_RENAME_MAX_KEYS=5000
+```
+
+Nothing here replaces `FILES_ENABLED`/`FILES_EDIT_ENABLED`: off is off, and a
+root's `readOnly` flag rejects every mutation with 409 before any of these caps
+are consulted.
+
 ### Bulk / fleet actions (T2-3)
 
 ```ini

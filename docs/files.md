@@ -1,10 +1,14 @@
 # Files (T5) — storage-agnostic file roots and the file browser
 
-**Status: core (wave 1) + edit & version store (wave 2).** What ships: the
-`FileRoot` model, one VFS seam over three backends, the read/browse/download
-API, the `/files` page — plus a text editor with a **local, content-addressed
-version store** ("history"), server-side diff, delete markers, restore, pinned
-versions, and an age/count retention sweeper ([Version store](#10-version-store-wave-2)).
+**Status: core (wave 1) + edit & version store (wave 2) + mutations and pure-JS
+archives (wave 3).** What ships: the `FileRoot` model, one VFS seam over three
+backends, the read/browse/download API, the `/files` page — plus a text editor
+with a **local, content-addressed version store** ("history"), server-side diff,
+delete markers, restore, pinned versions, and an age/count retention sweeper
+([Version store](#10-version-store-wave-2)) — plus mkdir/rename/copy/move/delete/
+batch/upload, `compress`/`extract`/`download?as=` with no `tar` or `gzip` in the
+container, and the mutation dialogs in the browser
+([Compress, extract and mutations](#12-compress-extract-and-mutations-wave-3)).
 What is still planned on top of it (rsync-style transfer, search) is listed
 under [What this is not](#what-this-is-not) — those waves are the reason the
 seams below look slightly over-specified for a "file listing page".
@@ -299,9 +303,10 @@ importing anything else. Rules wave 2 may not break:
   UTF-8 text up to `FILES_TEXT_MAX_BYTES` per file with per-file history;
   anything binary, larger, or needing multi-file transactions is out of scope
   (download, edit on the host, re-upload).
-- **Not** a transfer/sync tool — no rsync/tar/zip streams in core (wave:
-  `fm-ops`; capabilities and copy/rename separation exist precisely so it can
-  be honest per backend).
+- **Not** a transfer/sync tool — wave 3 added per-entry copy/move and pure-JS
+  archives (§12), but there is still no rsync, no resumable/queued transfer and
+  no cross-root move; capabilities and copy/rename separation exist precisely so
+  each backend can be honest about what it did.
 - **Not** a block-device browser — `/servers/:id/mounts` answers what exists,
   and `browsable: false` on raw devices is a policy, not a missing feature
   (§8). There is no code path that reads bytes off `/dev/sdX`.
@@ -420,3 +425,170 @@ until it fits (current versions and pins are never touched).
   binary is a 415 with a download suggestion, oversized is a 413 whose body
   carries the download URL and an `rsync`/`scp` hint. It is an ops config
   editor, not an IDE.
+
+## 12. Compress, extract and mutations (wave 3)
+
+This is the part the wave-1 capabilities existed for: `mkdir`, `rename`,
+`copy`, `move`, `delete`, `batch`, `upload`, `compress`, `extract`, and
+`download?as=<archive>` — all `file:write` (destructive included: `file:manage`
+already means "you can delete a whole root", so a per-directory delete needing
+a second role bought nothing), all audited as `file.<op>` with the scrubbed
+path/counts, and all refused with 409 before any work when the root is
+`readOnly`. One request touches exactly **one root**: there is no cross-root
+move, and nopretence of a transaction across two backends.
+
+Every one of them rides the same VFS seam as browse: the route asks the
+adapter (`local` / `s3` / `ssh`) for the capability, and where the backend
+cannot do the honest thing the response says so instead of faking it (§12.4).
+
+### 12.1 Why the archiver is pure JavaScript
+
+**RackMap's container has no `tar` and no `gzip`** — the API image is alpine,
+and shelling out to either binary would mean either installing two more
+programs with their own CVE history into the image or shipping a feature that
+only works on a developer's laptop. Both are wrong. So:
+
+- **inflate/inflateRaw/deflate** and raw **gzip/zstd** streams come from
+  `node:zlib` (`Gzip`, `ZstdCompress`/`ZstdDecompress`, `gunzipSync`,
+  `zstdDecompressSync`) — no dependency, and `maxOutputLength` gives the
+  decompression-bomb ceiling for free.
+- **ZIP** is the one permitted third-party piece: `fflate@0.8.4`. It is
+  0 dependencies, MIT, ESM+CJS, and has no known advisories, unlike
+  `adm-zip` (six published advisories — path traversal, zip-bomb DoS, others)
+  and `decompress-zip`/`node-tar`-style wrappers, which is why the ban on
+  `adm-zip` is written into the slice brief. fflate is used **buffer-first**
+  (`Zip`/`Unzip` in stream mode where the boundary is natural) and every
+  member length is capped independently of what the container claims.
+- **tar** is hand-rolled: a USTAR reader and writer in ~400 lines
+  (`lib/files/tar-ustar.ts`) with the odd parts pinned by tests — the
+  `name`/`prefix` split, the octal field widths, the two terminator blocks,
+  GNU long-name (`L`/`x`) and Pax (`x`/`K`) extension headers are recognised
+  and **skipped with a reason**, not silently mis-packed. Writing a reader
+  for a 512-byte fixed-format header is smaller and more auditable than
+  depending on one.
+
+The result is `apps/api/src/lib/files/archives.ts`, whose export surface is
+what the next wave (compressed backups, `fm-jobs`) should call:
+`archiveCaps`, `CapCounter`, `compressArchive(format, sources, caps?)`,
+`planExtract({bytes, filename, caps?, stripComponents?, refuseLinks?})`
+→ `writeExtraction(vfs, dest, planned)`, `collectStream`, `archiveFileName`,
+`formatFromName`, `detectCompression`, `jailMemberName`. Nothing in it knows
+about HTTP, tenancy, or which root it belongs to.
+
+### 12.2 Formats
+
+| Format | Pack | Extract | Notes |
+| --- | --- | --- | --- |
+| `tar.gz` | ✅ (default) | ✅ | Deterministic member order, mtime from the entry |
+| `tar` | ✅ | ✅ | Also accepted with no extension at all |
+| `tar.zst` | ✅ opt-in | ✅ | Needs `node:zlib` zstd — **Node ≥ 22.15**; below that, packing is a 422 `ARCHIVE_UNSUPPORTED` |
+| `zip` | ✅ | ✅ | Deflate level 6 per member (`ZipDeflate`); members are streamed, never held whole |
+
+The **container** is decided by the destination *filename* (`dest`), the
+**compression** by the archive's own magic bytes on the way in — a `.zip` that
+holds a tar stream is reported as what it is, not as what its name claims. Two
+zstd rules worth stating plainly: `tar.zst` must never be the **only** copy of
+anything (an archive you cannot open on an older runtime is a backup you do
+not have), and extracts of zstd members are capped exactly like gzip ones
+(`maxOutputLength` = the remaining extracted-byte budget).
+
+Stored modes are normalised at **pack** time, not on the way out: directory →
+`0755`, file → `0755` if the executable bit is set else `0644`. Setuid,
+setgid, sticky and group/other permutations therefore never enter an archive
+RackMap made, which is also why extracting a foreign one can *change* the
+mode of what lands — the archive is not a permissions transport.
+
+### 12.3 Extract is the dangerous half: what gets refused
+
+Extracting an archive is the only place in Files where attacker-controlled
+bytes decide **what paths get written**. The rules, in the order they run:
+
+1. **zip-slip / jail escape (CWE-22)** — every member name goes through
+   `jailMemberName()` → the same `sanitizeRelativePath()` jail as browse and
+   download. Absolute paths, drive letters, UNC, control and bidi bytes:
+   refused exactly as in the request plane.
+2. **No rewriting, ever.** A name containing a `.`/`..` **segment** — even a
+   "harmless" `a/../b` — is refused outright instead of being normalised, as
+   is any name that changes when percent-decoded (`%2e%2e%2f` and its
+   double-encoded cousins). An extraction tool that quietly renames what the
+   archive stated is where differential bugs live.
+3. **Symlinks, hardlinks, fifo/device/character members are skipped**, with a
+   `{name, reason}` entry in `skipped[]` — inside the jail too: a symlink
+   cannot escape the root, but RackMap will not create a link it cannot audit
+   and cannot keep from being followed by *someone else's* later operation.
+   `refuseLinks:true` turns every such member into a 422 instead.
+4. **Counters, not claims (CWE-400)** — nothing trusts a header field. Sizes
+   are counted while bytes cross a boundary, so a zip whose central directory
+   lies about its inflated length stops at the first byte past the ceiling.
+
+The caps, all resolved per call from env so one bad root cannot exhaust the
+box (raise them only after reading what each defends against):
+
+| Env | Default | Breach | Defends against |
+| --- | --- | --- | --- |
+| `FILES_MAX_ARCHIVE_BYTES` | 2 GiB | 413 `details.cap: archiveBytes` | Size of the archive itself, in and out (declared size is checked pre-read for extract) |
+| `FILES_MAX_EXTRACTED_BYTES` | 4 GiB | `extractedBytes` | Sum of member bytes, checked against *declared totals* and again against *observed* bytes (zip bomb / 42-terabyte-gif class, CWE-409) |
+| `FILES_MAX_ENTRY_RATIO` | 200 | `entryRatio` | Per-entry compression ratio, once an entry has enough bytes to judge |
+| `FILES_MAX_ENTRIES` | 100 000 | `entries` | Inode/CPU exhaustion from a million-member archive |
+| `FILES_MAX_DIRS` | 10 000 | `dirs` | Deep/wide directory-flood packs |
+| `FILES_MAX_DEPTH` | 32 | `depth` | Path-depth abuse, and `PATH_MAX` failures mid-write; also the ceiling `tree` already uses |
+| `FILES_MAX_MEMBER_NAME_BYTES` | 255 | `memberNameBytes` | Overlong names (Linux `NAME_MAX`), which fail half-way through a write |
+| `FILES_EXTRACT_DEADLINE_SEC` | 300 | `deadline` | Wall-clock cap for one pack/unpack, checked between members |
+| `FILES_MAX_UPLOAD_MB` | 512 | 413 `PAYLOAD_TOO_LARGE` | Per-request upload total, counted on observed bytes |
+| `FILES_S3_RENAME_MAX_KEYS` | 5 000 | 409 | Bounded s3 prefix rename (§12.4) |
+
+A breach is always 413 `ARCHIVE_LIMIT` with `details.cap` naming the knob, and
+a cap hit **mid-pack never leaves a corpse at `dest`**: the pack stream feeds
+the adapter's `write()` directly, so when the counter throws, the write errors
+with it — and `local` in particular writes to a `.partial` sibling and renames
+only on a clean finish, so there is no `dest` at all after an aborted pack
+(over `ssh` a failed write leaves last-sent bytes at the name, exactly as a
+truncated `scp` would; the response still says 413, never 201). The route
+awaits the pack result *after* the write for the same
+reason — a half-written archive can only ever be a failed request.
+
+### 12.4 What "renamed" means per backend (the honest truth table)
+
+| Operation | `local` | `s3` | `ssh` |
+| --- | --- | --- | --- |
+| `mkdir` | real `mkdir` | **no-op success** — no directory objects are invented (§2) | real `mkdir`, single level (the ops layer walks) |
+| `rename` file | `rename(2)`, `atomic: true` | copy + delete, `atomic: false`; a crash in between leaves **both** objects (recoverable), which is why `copy` is a separate capability | `rename` over SFTP, `atomic: true` |
+| `rename` dir | one call, `atomic: true` | bounded prefix copy+delete, `atomic: false`, `partial` if any key failed; **refused at 409** above `FILES_S3_RENAME_MAX_KEYS` rather than half-doing it | per-entry walk under the tree; not atomic as a tree |
+| `copy` | read + write through `.partial`, `bytes` reported | server-side copy when the store supports it, streamed otherwise | streamed read+write |
+| `delete` | unlink/rmdir after a per-entry emptiness check | prefix delete over real leaf keys only; a virtual dir is refused, never "emptied" | unlink/rmdir after listing |
+| `upload` | O_EXCL `.partial` + rename | one PUT per file; no partially visible object | plain overwrite over SFTP |
+| `compress` / `extract` | ✅ | ✅ (objects, not directories) | ✅ |
+
+Two consequences are enforced in code, not prose: `virtualDir` entries are
+**refused** for rename/move/delete (a synthesized namespace cannot be mutated),
+and any response with `atomic: false` or `partial: true` is rendered by the UI
+as a **warning carrying the per-item reasons** — never as a green success.
+That is the entire purpose of 207 MULTI_STATUS here: "8 of 10 moved, these 2
+failed" is a different fact from "moved".
+
+### 12.5 Archived-in-place policy
+
+`compress` writes its artefact inside the same root as its sources and
+`extract` writes its members inside the root holding the archive. RackMap is
+deliberately not an archive manager: it will unpack an archive you point at
+(subject to every refusal in §12.3), but the primary, fully-supported flow is
+**an archive RackMap made** — through `compress` or `download?as=`, whose
+members came out of code that normalises modes, orders members deterministically
+and never emits links. Foreign archives pay the full cost of the cap table and
+often end with `skipped[]` populated; that is the correct outcome, not a bug to
+route around. Removing the source after a successful extract is always a
+**separate explicit** `delete` — the UI never chains the two, so a bad extract
+still has its archive next to it.
+
+### 12.6 Browser surface
+
+The `/files` selection bar carries the mutation toolbar (new folder, rename,
+copy, cut, paste, compress, extract, delete) and a create/upload bar appears
+whenever the directory is writable; rows carrying an archive name offer
+"Extract here" and "Download as .zip/.tar.gz" (`?as=`, one URL, `file:download`).
+Dialogs are confirm-first: delete requires typing the confirmation word when the
+selection is non-empty, extract shows a `dryRun` preview of exactly what would be
+written (entries, dirs, bytes, skipped, duplicates), upload shows a per-file plan
+with the size caps applied **before** a byte moves, and copy/paste reports
+clashes up front. Every result envelope — including 207 partials — is displayed
+verbatim with its reasons. Text is in en/de/fr/hi (`files.ops.*`).
