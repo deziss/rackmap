@@ -83,6 +83,7 @@ beforeEach(async () => {
     FILES_BACKUP_PREVIEW_SCAN_MAX: env.FILES_BACKUP_PREVIEW_SCAN_MAX,
     FILES_BACKUP_TEMP_DIR: env.FILES_BACKUP_TEMP_DIR,
     FILES_BACKUP_RUN_KEEP: env.FILES_BACKUP_RUN_KEEP,
+    FILES_BACKUP_ALERT_AFTER_FAILURES: env.FILES_BACKUP_ALERT_AFTER_FAILURES,
     FILES_VERSION_MAX_BYTES: env.FILES_VERSION_MAX_BYTES,
   };
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "bkapi-scratch-"));
@@ -94,6 +95,7 @@ beforeEach(async () => {
     // an archive under the version ceiling so maybeVersionOutput runs its real
     // path (and is exercised at least once in this suite)
     FILES_VERSION_MAX_BYTES: 2 * 1024 * 1024,
+    FILES_BACKUP_ALERT_AFTER_FAILURES: 2,
   });
   resetBackupTempDirCache();
   await prisma.fileVersion.deleteMany({});
@@ -115,6 +117,7 @@ afterEach(async () => {
   await prisma.fileBackupJob.deleteMany({});
   await prisma.fileRoot.deleteMany({ where: { name: { startsWith: "bkapi " } } });
   await prisma.auditLog.deleteMany({ where: { entity: { in: ["file_backup_job", "file_backup_run"] } } });
+  await prisma.alertEvent.deleteMany({ where: { dedupKey: { startsWith: "rackmap:files:backup:" } } });
   await fs.rm(srcBase, { recursive: true, force: true });
   await fs.rm(dstBase, { recursive: true, force: true });
 });
@@ -629,6 +632,84 @@ describe("run now", () => {
     } finally {
       await prisma.fileRoot.update({ where: { id: dstRoot.id }, data: { readOnly: dstRow?.readOnly ?? false } });
     }
+  });
+});
+
+
+/* ─────────────────────────────────────────────────────────── run alerting ── */
+
+describe("failure alerting (a silently-dead backup is the real failure mode)", () => {
+  it("trips at the consecutive-failure floor and resolves when the job stops failing", async () => {
+    const created = await post(JOBS, await jobBody({ name: "screamer", enabled: false }));
+    const id = (await jsonOf(created)).job.id as number;
+    const dedup = `rackmap:files:backup:${id}`;
+    const actions = async () => (await prisma.alertEvent.findMany({ where: { dedupKey: dedup }, orderBy: { id: "asc" } })).map((e) => e.action);
+    const events = () => prisma.alertEvent.findMany({ where: { dedupKey: dedup }, orderBy: { id: "asc" } });
+
+    const dstRow = await prisma.fileRoot.findUniqueOrThrow({ where: { id: dstRoot.id } });
+    const poison = () => prisma.fileRoot.update({ where: { id: dstRoot.id }, data: { readOnly: true } });
+    const heal = () => prisma.fileRoot.update({ where: { id: dstRoot.id }, data: { readOnly: dstRow.readOnly } });
+    try {
+      // Failure #1 stays below the floor (default 2): one transient hiccup must
+      // not page anyone.
+      await poison();
+      expect((await post(`${JOBS}/${id}/run`)).status).toBe(202);
+      expect(await actions()).toEqual([]);
+
+      // Failure #2 reaches FILES_BACKUP_ALERT_AFTER_FAILURES: exactly one page.
+      expect((await post(`${JOBS}/${id}/run`)).status).toBe(202);
+      let evs = await events();
+      expect(evs.map((e) => e.action)).toEqual(["trigger"]);
+      expect(evs[0]!.type).toBe("system");
+      expect(evs[0]!.severity).toBe("error");
+      expect(evs[0]!.title).toContain("screamer");
+      expect(evs[0]!.title).toMatch(/failed 2 time\(s\)/);
+      expect(evs[0]!.payload).toMatchObject({ jobId: id, consecutiveFailures: 2 } as Record<string, unknown>);
+      // The summary names the job AND the reason the operator can act on.
+      expect(evs[0]!.summary).toMatch(/read-only/i);
+
+      // Failure #3: the floor is a THRESHOLD, not a latch — the row counts each
+      // failure and re-triggers with the SAME dedup key (the channel side is
+      // what dedups/renotify). Pinned here because it is the contract.
+      expect((await post(`${JOBS}/${id}/run`)).status).toBe(202);
+      expect(await actions()).toEqual(["trigger", "trigger"]);
+
+      // A zero-match run is `partial`, NOT failed — yet it does close the
+      // incident: what the page cared about ("it is failing repeatedly") is
+      // over. Proves the ladder counts `failed`, not "not ok".
+      await heal();
+      await patch(`${JOBS}/${id}`, { filters: { include: [{ ext: ["zzz"] }], exclude: [] } });
+      const partialRun = await jsonOf(await post(`${JOBS}/${id}/run`));
+      expect(partialRun.run.status).toBe("partial");
+      expect(await actions()).toEqual(["trigger", "trigger", "resolve"]);
+      expect((await events())[2]!.severity).toBe("info");
+
+      // A single new failure after the ladder reset does NOT re-page on its
+      // own (it is failure #1 again, not #3).
+      await poison();
+      expect((await post(`${JOBS}/${id}/run`)).status).toBe(202);
+      expect((await actions()).filter((a) => a === "trigger")).toHaveLength(2);
+    } finally {
+      await heal();
+    }
+  });
+
+  it("an overlap or a success closes nothing that was never opened", async () => {
+    const created = await post(JOBS, await jobBody({ name: "quiet", enabled: false }));
+    const id = (await jsonOf(created)).job.id as number;
+    const dedup = `rackmap:files:backup:${id}`;
+    expect((await post(`${JOBS}/${id}/run`)).status).toBe(202); // clean ok run
+    const { acquireJobLock, releaseJobLock } = await import("../services/job-lock.service.js");
+    const held = await acquireJobLock(`files:backup:${id}`, 60_000, "some-other-holder");
+    expect(held).toBe(true);
+    try {
+      expect((await post(`${JOBS}/${id}/run`)).status).toBe(409); // overlap
+    } finally {
+      await releaseJobLock(`files:backup:${id}`, "some-other-holder");
+    }
+    // Neither run wrote an event — not a trigger (nothing failed), not a
+    // resolve (nothing was ever paged): "success" pages nobody for free.
+    expect(await prisma.alertEvent.count({ where: { dedupKey: dedup } })).toBe(0);
   });
 });
 
