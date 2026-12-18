@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff, Images, List, HardDrive, PencilLine } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff, Images, List, HardDrive, PencilLine, TerminalSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -16,6 +16,7 @@ import { Lightbox } from "./lightbox";
 import { MountsView } from "./mounts-view";
 import { emptySelection, selectAllIn, toggleInSelection, type FileSelection } from "./selection";
 import { EditorPane, type OpenedFile } from "./editor-pane";
+import { TransferDialog } from "./transfer-dialog";
 
 /**
  * One-pane file browser over a single root.
@@ -40,15 +41,54 @@ import { EditorPane, type OpenedFile } from "./editor-pane";
  * into two components is hook-order discipline, not taste: EditorPane owns
  * its queries, so the list's hooks must retire with the list.
  */
-export function Browser({ root, canWrite = false, onSelectRoot }: { root: FileRootDto; canWrite?: boolean; onSelectRoot?: (slug: string) => void }) {
+export function Browser({
+  root,
+  canWrite = false,
+  canDownload = false,
+  canCommand = false,
+  onSelectRoot,
+}: {
+  root: FileRootDto;
+  canWrite?: boolean;
+  canDownload?: boolean;
+  canCommand?: boolean;
+  onSelectRoot?: (slug: string) => void;
+}) {
   const [openFile, setOpenFile] = useState<OpenedFile | null>(null);
-  if (openFile) {
-    return <EditorPane root={root} file={openFile} canWrite={canWrite} onClose={() => setOpenFile(null)} />;
-  }
-  return <ListPane root={root} canWrite={canWrite} onSelectRoot={onSelectRoot} onOpen={setOpenFile} />;
+  // fm-transfer: ONE dialog host for the whole browser — the selection bar,
+  // the lightbox and the editor's 413 hand-off all open the same instance with
+  // different paths. null = closed; [] never happens (an open dialog always
+  // names at least the root itself).
+  const [transferPaths, setTransferPaths] = useState<string[] | null>(null);
+  const queryClient = useQueryClient();
+  return (
+    <>
+      {openFile ? (
+        <EditorPane
+          root={root}
+          file={openFile}
+          canWrite={canWrite}
+          canCommand={canCommand}
+          onTransfer={canCommand ? () => setTransferPaths([openFile.path]) : undefined}
+          onClose={() => setOpenFile(null)}
+        />
+      ) : (
+        <ListPane root={root} canWrite={canWrite} canCommand={canCommand} onSelectRoot={onSelectRoot} onOpen={setOpenFile} onTransfer={setTransferPaths} />
+      )}
+      <TransferDialog
+        open={transferPaths != null}
+        onOpenChange={(v) => !v && setTransferPaths(null)}
+        root={root}
+        paths={transferPaths ?? []}
+        canDownload={canDownload}
+        canWrite={canWrite}
+        onUploaded={() => void queryClient.invalidateQueries({ queryKey: filesKeys.all })}
+      />
+    </>
+  );
 }
 
-function ListPane({ root, canWrite, onSelectRoot, onOpen }: { root: FileRootDto; canWrite: boolean; onSelectRoot?: (slug: string) => void; onOpen: (f: OpenedFile) => void }) {
+function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer }: { root: FileRootDto; canWrite: boolean; canCommand: boolean; onSelectRoot?: (slug: string) => void; onOpen: (f: OpenedFile) => void; onTransfer: (paths: string[]) => void }) {
   const t = useT();
   const locale = getActiveLocale();
   const [dir, setDir] = useState("");
@@ -164,6 +204,13 @@ function ListPane({ root, canWrite, onSelectRoot, onOpen }: { root: FileRootDto;
         <Button variant="ghost" size="sm" onClick={() => setHidden((v) => !v)} title={t("files.list.toggle_hidden")}>
           <EyeOff className={cn("h-4 w-4", hidden && "text-amber-400")} />
         </Button>
+        {canCommand && (
+          /* Commands for the CURRENT DIRECTORY (selection [] would mean the root
+             itself; "" here is the root only when dir is ""). */
+          <Button variant="ghost" size="sm" onClick={() => onTransfer([dir])} title={t("files.transfer_open")}>
+            <TerminalSquare className="h-4 w-4" />
+          </Button>
+        )}
         <Button variant="ghost" size="sm" onClick={refresh} title={t("common.btn_refresh")}>
           <RefreshCw className={cn("h-4 w-4", first.isFetching && "animate-spin")} />
         </Button>
@@ -251,12 +298,17 @@ function ListPane({ root, canWrite, onSelectRoot, onOpen }: { root: FileRootDto;
         <div className="flex items-center gap-2 border-t border-white/10 bg-card/60 px-4 py-2 text-xs" role="status">
           {/* selection lives here so fm-ops's dialogs get one obvious mount point */}
           <span>{t("files.gallery_selected_n", { vars: { count: selection.count } })}</span>
+          {canCommand && (
+            <Button size="sm" variant="outline" onClick={() => onTransfer(selection.paths)}>
+              <TerminalSquare className="h-3.5 w-3.5" /> {t("files.transfer_open")}
+            </Button>
+          )}
           <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => setSelection(emptySelection())}>
             ✕
           </button>
         </div>
       )}
-      <Lightbox root={root} entries={entries} openPath={openPath} onOpenPath={setOpenPath} />
+      <Lightbox root={root} entries={entries} openPath={openPath} onOpenPath={setOpenPath} canCommand={canCommand} onTransfer={(p) => onTransfer([p])} />
     </div>
   );
 }

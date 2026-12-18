@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { X, Save, Trash2, FileWarning, Download, AlertTriangle, Clock, Check, Undo2 } from "lucide-react";
+import { X, Save, Trash2, FileWarning, Download, AlertTriangle, Clock, Check, Undo2, TerminalSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -51,6 +51,9 @@ interface Props {
   root: FileRootDto;
   file: OpenedFile;
   canWrite: boolean;
+  /** fm-transfer: the 413 hand-off offers "give me the command" only to file.command holders. */
+  canCommand?: boolean;
+  onTransfer?: () => void;
   onClose: () => void;
 }
 
@@ -73,7 +76,7 @@ interface ApiErrorBody {
   };
 }
 
-export function EditorPane({ root, file, canWrite, onClose }: Props) {
+export function EditorPane({ root, file, canWrite, canCommand = false, onTransfer, onClose }: Props) {
   const t = useT();
   const locale = getActiveLocale();
   const qc = useQueryClient();
@@ -263,6 +266,14 @@ export function EditorPane({ root, file, canWrite, onClose }: Props) {
                 </a>
               )}
               {headError.body.error?.command && <div className="font-mono text-[11px] text-muted-foreground">{headError.body.error.command}</div>}
+              {canCommand && onTransfer && (
+                <div>
+                  <Button size="sm" variant="outline" onClick={onTransfer}>
+                    <TerminalSquare className="h-4 w-4" /> {t("files.transfer_get_command")}
+                  </Button>
+                  <p className="mt-1 text-xs text-muted-foreground">{t("files.transfer_too_large_hint")}</p>
+                </div>
+              )}
             </div>
           ) : headError.status === 415 ? (
             <div className="max-w-lg space-y-2 text-sm">

@@ -444,3 +444,23 @@ export function fetchUserOrders() {
 export function fetchOrderById(id: string) {
   return apiFetch<{ order: OrderItem }>(`/api/v1/checkout/orders/${id}`);
 }
+
+// ─── T5-FM-TRANSFER ─────────────────────────────────────────────────────────
+// One new hook by slice contract (see AGENT-BRIEF-T5-FM-TRANSFER Part 2): the
+// transfer PLAN mutation. Everything transfer-specific else lives in
+// lib/files-api.ts (fetchers/types) and components/files/transfer-dialog*.
+import { useMutation } from "@tanstack/react-query";
+import { fetchTransferCommands, type TransferPlan, type TransferRequestBody } from "./files-api";
+
+/**
+ * POST /files/roots/:ident/transfer-commands as a mutation: a plan is a
+ * deliberate operator action (Generate button), not a page-load — caching it
+ * would resurrect stale `requires[]`/path facts after inventory edits. The
+ * returned `TransferPlan.commands[]` is in RUN ORDER (dry-run twins before
+ * their executable twin); consumers must not re-sort.
+ */
+export function useTransferCommands() {
+  return useMutation<TransferPlan, Error, { ident: string; body: TransferRequestBody }>({
+    mutationFn: ({ ident, body }) => fetchTransferCommands(ident, body),
+  });
+}
