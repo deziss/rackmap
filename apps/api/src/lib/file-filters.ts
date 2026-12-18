@@ -358,7 +358,83 @@ export function regexDenialReason(source: unknown, where: string): string | null
   }
   // Shape 2: absurd counted repetition.
   if (/\{\s*\d{4,}\s*(?:,|\})/.test(source)) return `${where}: a repetition count above 999 is not allowed.`;
+  // Shape 3: an ambiguous repetition — a QUANTIFIED group whose alternation branches can match
+  // the same text at different LENGTHS (`(a|aa)+`, `(foo|foobar)*`, `(a|ab|abc){2,}`). Each
+  // iteration may then consume a different number of characters, so a failing input has an
+  // exponential number of ways to partition it: `"aaaaaaaaaaaaaaaaaaaa!"` takes seconds on
+  // `(a|aa)+`. Branches that all consume the same length (`(jpg|png|gif)`, `(\d|\w)`) are fine,
+  // and JS's backtracker is linear for those. The prefix test below is a deliberately coarse
+  // over-approximation of "can match a common prefix": it refuses when one branch is literally
+  // a prefix of another, which catches the whole family people actually write.
+  for (const body of quantifiedGroupBodies(source)) {
+    // Shape 3a: a repetition INSIDE a repetition, e.g. `((a|aa)+)+` or `((x+x)+)`. The two
+    // regex screens above cannot see this, because their patterns cannot cross the inner pair
+    // of parentheses — so it is checked structurally instead.
+    if (quantifiedGroupBodies(body).length > 0) {
+      return `${where}: this regular expression could backtrack catastrophically (a quantified group is nested inside another quantified group). Rewrite it without nesting repetitions, e.g. "((a|aa)+)+" as "(?:aa|a){1,80}".`;
+    }
+    const branches = splitTopLevelAlternatives(body);
+    if (branches.length < 2) continue;
+    for (let i = 0; i < branches.length; i++) {
+      for (let j = i + 1; j < branches.length; j++) {
+        const a = branches[i]!;
+        const b = branches[j]!;
+        if (a !== b && (a.startsWith(b) || b.startsWith(a))) {
+          return `${where}: this regular expression could backtrack catastrophically (the quantified group "(${body})" can consume a different number of characters per repetition, so a failing input has exponentially many ways to split it; JS's backtracker is not linear here). Rewrite it so a repetition has one length ("(a|aa)+" becomes "a{2,40}"), or bound the total length another way.`;
+        }
+      }
+    }
+  }
   return null;
+}
+
+/**
+ * Bodies of every group that is immediately followed by an UNCERTAINTY-ADDING quantifier:
+ * `+`, `*`, `{n,}`, or an explicit `{min,max}` span. `{n}` exactly is skipped on purpose — a
+ * fixed number of repetitions of a fixed-length group cannot branch exponentially, so refusing
+ * it would only reject working filters.
+ */
+function quantifiedGroupBodies(source: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] !== "(") continue;
+    let depth = 0;
+    for (let j = i; j < source.length; j++) {
+      const ch = source[j];
+      if (ch === "\\") { j++; continue; }
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) {
+          const after = source.slice(j + 1);
+          // "greedy or lazy, but not a lookahead/lookbehind marker and not a possessive `++`".
+          if (/^[*+](?![?+])/.test(after) || /^\{\d+,\d*\}/.test(after)) {
+            out.push(source.slice(i + 1, j).replace(/^:(?:<?[=!])?/, ""));
+          }
+          i = j;
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/** Split a group body on top-level `|` only (nested groups, classes and escapes stay intact). */
+function splitTopLevelAlternatives(body: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let cur = "";
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === "\\") { cur += ch + (body[i + 1] ?? ""); i++; continue; }
+    if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth--;
+    if (ch === "|" && depth === 0) { parts.push(cur); cur = ""; continue; }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts;
 }
 
 export function validateRegex(source: unknown, where: string): asserts source is string {
@@ -1381,7 +1457,10 @@ export type RsyncFilterPolarity = "include" | "exclude";
 /** One line of rsync filter-rule syntax (also the shape `--exclude-from` files use). */
 export interface RsyncFilterLine {
   /**
-   * Pattern text. Globs are root-anchored with a leading `/`; a regex rule keeps its raw
+   * Pattern text, in rsync's own grammar: a slash-less pattern is a BASENAME match, a leading
+   * `/` anchors to the transfer root (that is what the engine's anchored globs mean, so
+   * `paths:` lines keep it), and a trailing `***` means "directory and its contents". Patterns
+   * are NOT re-anchored — see `globToRsyncPattern()`. A regex rule keeps its raw
    * JS source here and the emitters wrap it as `regex /source/`.
    */
   pattern: string;
@@ -1559,6 +1638,18 @@ export function rsyncFilterTranslationSupported(spec: FilterSpec): { ok: boolean
       if (r.minDepth !== undefined || r.maxDepth !== undefined) {
         unsupported.push(`filters.${list}[${i}] uses depth bounds, which rsync filter rules cannot express (use filterStyle: "files-from", where find(1) supplies -mindepth/-maxdepth).`);
       }
+      // Same class of gap as depth: rsync's filter language matches PATHS only. There is no
+      // --max-size and no --older-than in a filter rule (the transfer options with similar names
+      // do something else entirely: --max-size is not a filter, --modify-window is a tolerance).
+      // Without this check a caller who forces filterStyle: "args" would get a command that
+      // copies files the engine had excluded — the exact silent-wrong-set failure this module
+      // exists to prevent. `specNeedsFileList()` is the predicate the "auto" path uses.
+      if (r.minBytes !== undefined || r.maxBytes !== undefined) {
+        unsupported.push(`filters.${list}[${i}] uses size bounds, which rsync filter rules cannot express (use filterStyle: "files-from", where find(1) supplies -size, or run the transfer and prune afterwards).`);
+      }
+      if (r.olderThanMs !== undefined || r.newerThanMs !== undefined) {
+        unsupported.push(`filters.${list}[${i}] uses age bounds, which rsync filter rules cannot express (use filterStyle: "files-from", where find(1) supplies -mtime +N; rsync's --modify-window is a clock-skew tolerance, not an age filter).`);
+      }
     }
   }
   for (const [list, rules] of [["include", spec.include], ["exclude", spec.exclude]] as const) {
@@ -1587,9 +1678,47 @@ export function rsyncFilterTranslationSupported(spec: FilterSpec): { ok: boolean
   return { ok: unsupported.length === 0, unsupported };
 }
 
-/** rsync's `X***` means "directory X and its contents"; `X/**` is the portable spelling. */
+/**
+ * One engine glob -> the rsync pattern text the emitters actually pass, with NO other change.
+ *
+ * The only rewrite is the documented dir-and-contents spelling: rsync's `/etc/**` matches only
+ * things BELOW `etc`, while the engine's `/etc/**` matches `etc` itself; rsync spells that
+ * `etc***` (man page, "trailing ***"). Everything else travels VERBATIM, on purpose:
+ *
+ *   - a glob with no slash is a BASENAME pattern in rsync too, so `*.log` must stay `*.log`.
+ *     Root-anchoring it to `/*.log` silently turns "every log file anywhere" into "the one log
+ *     file at the transfer root" - a wrong file set with no error;
+ *   - a leading `/` in the user's glob already means "anchored to the transfer root" (rsync's
+ *     own rule), so the engine's meaning and rsync's agree without a rewrite;
+ *   - `**` in the middle keeps rsync's cross-slash meaning, which is the engine's meaning.
+ *
+ * Verified against rsync 3.5.2 in `src/tests/file-filters-rsync-parity.test.ts`.
+ */
 export function globToRsyncPattern(glob: string): string {
-  return subtreeRsyncPat(glob.startsWith("/") ? glob : `/${glob}`);
+  return subtreeRsyncPat(rootAnchorIfNeeded(glob));
+}
+
+/**
+ * The engine matches a glob against the WHOLE root-relative path; rsync matches a
+ * slash-containing pattern at ANY depth. Verified against rsync 3.5.2:
+ *
+ *   exclude `d/*.txt`  -> rsync also drops `q/d/b.txt`; the engine keeps it
+ *   exclude `/d/*.txt` -> rsync drops only `d/b.txt`   (== the engine)
+ *   exclude `a/b`      -> rsync also drops `x/a/b`
+ *
+ * So a pattern whose FIRST segment is not a bare double-star (i.e. one the engine therefore
+ * pins to the root) gets the anchor rsync needs. A pattern that starts with a double-star
+ * segment is left alone: that form already matches at the root in rsync, and prefixing a slash
+ * would require at least one directory and MISS the root-level file — the opposite mistake.
+ * A trailing-slash directory pattern is left alone too, because rsync matches those at any
+ * depth as well, which is precisely the engine's meaning (verified: a node_modules directory
+ * pattern prunes a nested one in both).
+ */
+function rootAnchorIfNeeded(glob: string): string {
+  if (glob.startsWith("/") || !glob.includes("/")) return glob;
+  if (glob.endsWith("/")) return glob;
+  if (glob.startsWith("**/")) return glob;
+  return `/${glob}`;
 }
 
 /**
@@ -1723,7 +1852,7 @@ export function rsyncFilterArgvValues(spec: FilterSpec, opts?: { recursive?: boo
       out.push(`--filter=${filterRuleBody(l, (x) => x)}`);
       continue;
     }
-    out.push(`--${l.polarity}=${subtreeRsyncPat(l.pattern)}`);
+    out.push(`--${l.polarity}=${globToRsyncPattern(l.pattern)}`);
   }
   if (hasSelectiveInclude(spec)) out.push("--exclude=*");
   return out;
@@ -1759,7 +1888,7 @@ export function rsyncFilterFileContents(spec: FilterSpec, opts?: { recursive?: b
   if (lines.length === 0) return "";
   // File rules use the spaced modifier form (`- /node_modules/`): identical meaning, easier to
   // read, and it removes any doubt about where the pattern starts.
-  const body = lines.map((l) => filterRuleBody(l, (p) => ` ${subtreeRsyncPat(p)}`));
+  const body = lines.map((l) => filterRuleBody(l, (p) => ` ${globToRsyncPattern(p)}`));
   if (hasSelectiveInclude(spec)) body.push("- *");
   return [
     "# RackMap generated filter rules — FIRST MATCH WINS (do not hand-edit without reading",
@@ -1809,10 +1938,20 @@ export function tarFilterArgvValues(spec: FilterSpec): string[] {
   return out;
 }
 
-/** True when any rule was anchored, which tar cannot preserve (see `tarPattern`). */
+/**
+ * True when any rule was anchored, which tar cannot preserve (see `tarPattern`).
+ *
+ * "Anchored" is the ENGINE's notion, not the spelling: an explicit leading slash, or any
+ * pattern containing a slash that is not written as a leading double-star directory glob, is
+ * root-pinned by `compileFilter()` (verified: `d/*.txt` matches only `d/b.txt` in the engine
+ * and in rsync with the `/d/*.txt` anchor `globToRsyncPattern()` adds). tar cannot carry that
+ * anchor at all — anchoring is the command-level switch `--anchored`, which would apply to
+ * every other pattern too — so dropping it makes such a rule match at EVERY depth, i.e. wider.
+ * The generator reports this in `caveats` instead of pretending the command is equivalent.
+ */
 export function tarHasAnchoredPatterns(spec: FilterSpec): boolean {
   return rsyncTransportFilterLines(spec, { recursive: true }).some(
-    (l) => l.polarity === "exclude" && l.pattern.startsWith("/"),
+    (l) => l.polarity === "exclude" && (l.pattern.startsWith("/") || (l.pattern.includes("/") && !l.pattern.startsWith("**/") && !l.pattern.endsWith("/"))),
   );
 }
 
@@ -2082,13 +2221,8 @@ export function awsS3ArgsSupported(spec: FilterSpec): { ok: boolean; unsupported
       if (r.type && !r.type.includes("file")) unsupported.push(`filters.${list}[${i}] type ${JSON.stringify(r.type)} (S3 keys have no kinds)`);
       for (const g of [...(r.includeGlobs ?? []), ...(r.excludeGlobs ?? [])]) {
         if (g.includes("{")) unsupported.push(`filters.${list}[${i}] pattern "${g}" uses a {a,b} set (aws s3 has no alternates — give one pattern per alternative)`);
-        // `a/*/b` asks for EXACTLY one directory level. aws' only wildcard, `*`, crosses `/`, so
-        // that pattern there also matches `a/x/y/b`: broader than the engine, and no form of it
-        // is narrower. Refuse instead of widening what gets copied.
-        const inner = g.replace(/^\//, "").replace(/\*\*/g, "\u0000");
-        if (/(^|\/)[^/]*\*[^/]*\/[^/]*$/.test(inner) && !inner.includes("\u0000")) {
-          unsupported.push(`filters.${list}[${i}] pattern "${g}" needs exactly-one-directory-level matching (aws' * also crosses /, so it would match deeper too — use rclone or rsync)`);
-        }
+        const unsafe = awsGlobWideningDenial(g);
+        if (unsafe) unsupported.push(`filters.${list}[${i}] pattern "${g}" ${unsafe}`);
       }
     }
   }
@@ -2150,8 +2284,16 @@ export function globToAwsPatterns(glob: string): string[] {
   //               engine's `**/.*`, still rejecting `root/a/b`.
   //   `[ab].log`— a character class is literal-leading too, for the same reason.
   const byDepth = (form: string) => {
-    if (anchored || form.startsWith("*")) push(form);
-    else push(`*/${form}`);
+    push(form);
+    // The unanchored case needs its OWN pattern rather than a prefix swap. The docs prepend the
+    // source directory to each filter, so the pattern is matched against `SOURCE_DIR/rest`; with
+    // `*` crossing separators the two cases are:
+    //   rest = `.env`        -> needs the bare form (a `*/` prefix demands a second slash)
+    //   rest = `sub/.env`    -> needs the `*/`-prefixed form (the bare form is anchored at the root)
+    // Both are therefore emitted for an unanchored pattern, which is exactly the engine's
+    // "matches from a `/` boundary or from the root". When the form already STARTS with a star, the
+    // prefixed one is redundant: a leading `*` spans the source path and any depth by itself.
+    if (!anchored && !form.startsWith("*")) push(`*/${form}`);
   };
 
   let p = glob.replace(/^\//, "");
@@ -2180,6 +2322,42 @@ export function globToAwsPatterns(glob: string): string[] {
   }
   byDepth(p);
   return out;
+}
+
+/**
+ * Why an engine glob CANNOT be translated to `aws s3` without matching MORE than the engine does,
+ * or `null` when it can.
+ *
+ * The asymmetry is entirely about separators. Our `*` stops at `/`; aws' does not. So a wildcard
+ * that sits in the MIDDLE of an element (`a*b`) or appears twice in one element (`*a*b`) lets the
+ * aws matcher swallow slashes the engine would have refused, and a pattern with a wildcard in a
+ * non-final element (a slash-star-slash b) asks for exactly one level where aws will accept any number. Those
+ * cannot be fixed by adding patterns — adding can only ever widen the set — so they are refused
+ * with a pointer to the tool that can do it. What IS safe:
+ *
+ *   - at most one `*`, and it must be the FIRST or LAST character of its element:
+ *     `*.log` (ends with .log, any element, any depth), `logs*` (starts with logs),
+ *     `*-draft` (a star that may swallow whole directories — accepted: the engine's
+ *     dir-and-contents extension already covers everything below a matched directory);
+ *   - `?` and `[seq]`, which aws documents as single-character wildcards (they cannot cross a
+ *     separator because they consume exactly one character, and a `/` would break the literal
+ *     match around them the same way it does for us).
+ */
+export function awsGlobWideningDenial(glob: string): string | null {
+  const body = glob.replace(/^\//, "").replace(/\*\*\*$/, "").replace(/\/\*\*$/, "").replace(/\/+$/, "");
+  const elements = body.split("**/").join("").split("/");
+  for (const el of elements) {
+    const stars = (el.match(/\*/g) ?? []).length;
+    if (stars === 0) continue;
+    if (stars > 1) return `has more than one * in the element "${el}" (aws' * also matches /, so it would match paths in deeper directories too — use rclone, whose grammar matches ours)`;
+    if (!el.startsWith("*") && !el.endsWith("*")) return `puts * in the middle of "${el}", which needs exactly-one-element matching (aws' * also matches / and would match a/x/b as well as ab — use rclone or rsync)`;
+  }
+  // A wildcard in a non-final element: `a/*/b` means one directory level, aws accepts any number.
+  const withoutTrailing = elements.slice(0, -1);
+  if (withoutTrailing.some((el) => el.includes("*"))) {
+    return `has a wildcard in a non-final element, which needs exactly-one-directory-level matching (aws' * also matches /, so it would match deeper paths too — use rclone or rsync)`;
+  }
+  return null;
 }
 
 /** Kept for callers that only want the single-best pattern (see the refusals above). */
