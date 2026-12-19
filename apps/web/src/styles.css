@@ -39,6 +39,10 @@
 
 /* ─── Dark mode — deep navy glass ──────────────────────────────────────────── */
 .dark {
+  /* Without this, every NATIVE widget (select popup, scrollbar, checkbox,
+     date picker, autofill) renders in light scheme: the transfer dialog's
+     transparent <select> opened a white-on-white option list. */
+  color-scheme: dark;
   --color-background:         oklch(0.085 0.022 268);
   --color-foreground:         oklch(0.95 0.006 265);
   --color-card:               oklch(0.135 0.028 268);
@@ -85,6 +89,13 @@ body {
 
 code, pre, kbd, .font-mono {
   font-family: var(--font-mono);
+}
+
+/* Native <select> popups paint option rows from the OPTION's own colours in
+   some engines; a transparent-trigger select then showed unreadable rows. */
+option {
+  background-color: var(--color-popover);
+  color: var(--color-popover-foreground);
 }
 
 /* ─── Keyframes ─────────────────────────────────────────────────────────────── */

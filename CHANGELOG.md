@@ -7,7 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Native dropdowns were unreadable in dark mode.** The app styled a dark UI
+  but never told the browser it *is* dark, so every native `<select>` popup
+  (Transfer → Commands → tool picker being the loudest case), native checkbox
+  and scrollbar rendered as a light widget: near-white text on a transparent
+  or white background. `color-scheme: dark` now ships with the `.dark` class
+  and `<option>` rows carry explicit colours.
+
 ### Added
+- **The Files list view now selects directories too.** Rows for dirs gained the
+  same checkbox files always had — so `Copy / Cut / Compress / Delete / Transfer`
+  can operate on a mixed file+dir selection from the toolbar at the bottom. S3
+  virtual prefixes stay unselectable (they are synthetic and cannot be
+  renamed/moved); shift-click and select-all skip them too. The gallery gained
+  the same rule.
+- **Pencil in the Files root picker opens a real Edit root dialog.** The old
+  pencil shared a click with the enabled-toggle: one click silently disabled
+  the row and the page looked broken. Pencil now opens the same form used to
+  create (fields seeded, kind locked, Save issues PATCH); a separate Power
+  icon toggles enabled.
+- **Endpoints presets in Settings → Object storage for MinIO, Wasabi,
+  Cloudflare R2, Backblaze B2, DigitalOcean Spaces, Vultr Object Storage,
+  Hetzner Object Storage, Ceph / SeaweedFS, AWS S3 or Custom.** Selecting a
+  preset fills Endpoint, Region and Path-style with the values that provider
+  actually needs; every field stays editable so any other S3-compatible endpoint
+  works. A new hint next to the outbound rule states how to reach a private
+  self-hosted MinIO (`OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE` /
+  `OBJECTSTORE_OUTBOUND_ALLOWLIST`).
 - **One-click hardened SFTP access (`POST /api/v1/files/servers/:id/sftp-setup`).**
   Files could already browse a host with its admin SSH credential; now a button
   builds the *opposite* — a dedicated, key-only, `nologin`, chrooted,

@@ -92,6 +92,27 @@ function whenIso(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
+/**
+ * Presets for the providers an operator actually points RackMap at. Each fills
+ * endpoint/region/pathStyle with the values that provider requires; every field
+ * stays editable afterwards, because a self-hosted MinIO, Ceph gateway or
+ * `s3.`-reverse-proxy is just as valid as the managed clouds. Nothing here is
+ * validated against a live vendor list — it is a form-filler, not a registry.
+ */
+const S3_PRESETS = [
+  { id: "custom", label: "Custom endpoint", endpoint: "", region: "us-east-1", pathStyle: true },
+  { id: "minio", label: "MinIO (self-hosted)", endpoint: "http://minio.internal:9000", region: "us-east-1", pathStyle: true },
+  { id: "aws", label: "AWS S3", endpoint: "https://s3.us-east-1.amazonaws.com", region: "us-east-1", pathStyle: false },
+  { id: "wasabi", label: "Wasabi", endpoint: "https://s3.us-east-2.wasabisys.com", region: "us-east-2", pathStyle: true },
+  { id: "b2", label: "Backblaze B2", endpoint: "https://s3.us-west-004.backblazeb2.com", region: "us-west-004", pathStyle: true },
+  { id: "r2", label: "Cloudflare R2", endpoint: "https://<account-id>.r2.cloudflarestorage.com", region: "auto", pathStyle: true },
+  { id: "spaces", label: "DigitalOcean Spaces", endpoint: "https://fra1.digitaloceanspaces.com", region: "fra1", pathStyle: false },
+  { id: "vultr", label: "Vultr Object Storage", endpoint: "https://ewr1.vultrobjectstorage.com", region: "ewr1", pathStyle: false },
+  { id: "hetzner", label: "Hetzner Object Storage", endpoint: "https://fsn1.your-objectstorage.com", region: "fsn1", pathStyle: true },
+  { id: "scaleway", label: "Scaleway Object Storage", endpoint: "https://s3.nl-ams.scw.cloud", region: "nl-ams", pathStyle: true },
+  { id: "ceph", label: "Ceph RGW / SeaweedFS / Garage", endpoint: "https://s3.internal.example.com", region: "us-east-1", pathStyle: true },
+] as const;
+
 export function ObjectStorageSection() {
   const qc = useQueryClient();
   const { data: me } = useQuery({ queryKey: systemKeys.me, queryFn: fetchMe, staleTime: 60_000 });
@@ -172,6 +193,24 @@ function ObjectStoreConfigCard({
   }, [config]);
 
   const sseProblem = sseCombinationError({ serverSideEncryption: sse, ssekmsKeyId: kmsKeyId.trim() });
+
+  // The dropdown is a FORM-FILLER, not new state saved anywhere: a config
+  // stores endpoint/region/pathStyle exactly like before. We reverse-match the
+  // stored endpoint to a preset so an existing MinIO row shows as "MinIO".
+  const [providerId, setProviderId] = useState<string>("custom");
+  useEffect(() => {
+    if (!config) return;
+    const hit = S3_PRESETS.find((p) => p.endpoint && p.endpoint === config.endpoint);
+    setProviderId(hit?.id ?? "custom");
+  }, [config]);
+  const applyPreset = (id: string) => {
+    setProviderId(id);
+    const p = S3_PRESETS.find((x) => x.id === id);
+    if (!p || p.id === "custom") return;
+    setEndpoint(p.endpoint);
+    setRegion(p.region);
+    setPathStyle(p.pathStyle);
+  };
 
   const save = useMutation({
     mutationFn: (): Promise<ObjectStoreConfigDto> => {
@@ -264,6 +303,32 @@ function ObjectStoreConfigCard({
             </p>
           </div>
           <Switch checked={enabled} onCheckedChange={setEnabled} disabled={!canManage} />
+        </div>
+
+        <div className="space-y-1.5">
+          <Label className="text-sm">Provider</Label>
+          <div className="flex flex-wrap gap-1.5">
+            {S3_PRESETS.map((p) => (
+              <Button
+                key={p.id}
+                type="button"
+                size="sm"
+                variant={providerId === p.id ? "default" : "outline"}
+                className="h-7 px-2.5 text-[11px]"
+                disabled={!canManage}
+                onClick={() => applyPreset(p.id)}
+              >
+                {p.label}
+              </Button>
+            ))}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            A preset fills endpoint, region and path-style — every field stays editable, so any other S3-compatible
+            service works too. Self-hosted endpoints on a private network need
+            <code className="mx-1">OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE=true</code> or their host in
+            <code className="mx-1">OBJECTSTORE_OUTBOUND_ALLOWLIST</code>; plain <code className="mx-1">http://</code> needs
+            <code className="ml-1">OBJECTSTORE_OUTBOUND_ALLOW_HTTP=true</code>.
+          </p>
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
