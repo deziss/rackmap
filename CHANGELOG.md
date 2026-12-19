@@ -5,7 +5,7 @@ All notable changes to RackMap are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.6.0] — 2026-12-19
 
 ### Added
 - **A backup job backs up a SELECTION, not one path.** `sourcePaths` is now a
@@ -62,6 +62,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the default stack is unchanged). **Switching is not a migration** — local
   blobs stay on disk and unreachable while `s3` is active (`files.md` §12.1
   says how to move them). Env contract in `docs/CONFIGURATION.md`.
+- **The Files list view now selects directories too.** Rows for dirs gained the
+  same checkbox files always had — so `Copy / Cut / Compress / Delete / Transfer`
+  can operate on a mixed file+dir selection from the toolbar at the bottom. S3
+  virtual prefixes stay unselectable (they are synthetic and cannot be
+  renamed/moved); shift-click and select-all skip them too. The gallery gained
+  the same rule.
+- **Pencil in the Files root picker opens a real Edit root dialog.** The old
+  pencil shared a click with the enabled-toggle: one click silently disabled
+  the row and the page looked broken. Pencil now opens the same form used to
+  create (fields seeded, kind locked, Save issues PATCH); a separate Power
+  icon toggles enabled.
+- **Endpoints presets in Settings → Object storage for MinIO, Wasabi,
+  Cloudflare R2, Backblaze B2, DigitalOcean Spaces, Vultr Object Storage,
+  Hetzner Object Storage, Ceph / SeaweedFS, AWS S3 or Custom.** Selecting a
+  preset fills Endpoint, Region and Path-style with the values that provider
+  actually needs; every field stays editable so any other S3-compatible endpoint
+  works. A new hint next to the outbound rule states how to reach a private
+  self-hosted MinIO (`OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE` /
+  `OBJECTSTORE_OUTBOUND_ALLOWLIST`).
+- **One-click hardened SFTP access (`POST /api/v1/files/servers/:id/sftp-setup`).**
+  Files could already browse a host with its admin SSH credential; now a button
+  builds the *opposite* — a dedicated, key-only, `nologin`, chrooted,
+  SFTP-only account — and uses only that credential thereafter. The whole host
+  change is one owned drop-in (`/etc/ssh/sshd_config.d/99-rackmap-sftp.conf`:
+  `Match User` + `ChrootDirectory` + `ForceCommand internal-sftp` + every
+  interactive channel off). Safety rails: `sshd -t` must pass *before* reload
+  (a config the test dislikes is rolled back in-script), reload never restart,
+  existing-privileged-account guard (uid 0 / sudo groups / sudoers refused),
+  and setup is stored only after RackMap logs in over SFTP **with the new key**
+  and `realpath` proves the chroot is real. The private key half is envelope-
+  encrypted at rest and returned by no route. While provisioned, the Files SSH
+  pool uses this credential instead of the host's admin one (falls back
+  silently if decryption fails). Gated by `file.manage` **and** `server:update`.
+  `GET` reports status/steps/fingerprint (never key material); `DELETE` rolls
+  the host back and removes the row. Docs: [files.md §16](docs/files.md).
 
 ### Fixed
 - **The GPU panel could be completely empty on modern NVIDIA drivers** — every
@@ -119,45 +154,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and scrollbar rendered as a light widget: near-white text on a transparent
   or white background. `color-scheme: dark` now ships with the `.dark` class
   and `<option>` rows carry explicit colours.
-
-### Added
-- **The Files list view now selects directories too.** Rows for dirs gained the
-  same checkbox files always had — so `Copy / Cut / Compress / Delete / Transfer`
-  can operate on a mixed file+dir selection from the toolbar at the bottom. S3
-  virtual prefixes stay unselectable (they are synthetic and cannot be
-  renamed/moved); shift-click and select-all skip them too. The gallery gained
-  the same rule.
-- **Pencil in the Files root picker opens a real Edit root dialog.** The old
-  pencil shared a click with the enabled-toggle: one click silently disabled
-  the row and the page looked broken. Pencil now opens the same form used to
-  create (fields seeded, kind locked, Save issues PATCH); a separate Power
-  icon toggles enabled.
-- **Endpoints presets in Settings → Object storage for MinIO, Wasabi,
-  Cloudflare R2, Backblaze B2, DigitalOcean Spaces, Vultr Object Storage,
-  Hetzner Object Storage, Ceph / SeaweedFS, AWS S3 or Custom.** Selecting a
-  preset fills Endpoint, Region and Path-style with the values that provider
-  actually needs; every field stays editable so any other S3-compatible endpoint
-  works. A new hint next to the outbound rule states how to reach a private
-  self-hosted MinIO (`OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE` /
-  `OBJECTSTORE_OUTBOUND_ALLOWLIST`).
-- **One-click hardened SFTP access (`POST /api/v1/files/servers/:id/sftp-setup`).**
-  Files could already browse a host with its admin SSH credential; now a button
-  builds the *opposite* — a dedicated, key-only, `nologin`, chrooted,
-  SFTP-only account — and uses only that credential thereafter. The whole host
-  change is one owned drop-in (`/etc/ssh/sshd_config.d/99-rackmap-sftp.conf`:
-  `Match User` + `ChrootDirectory` + `ForceCommand internal-sftp` + every
-  interactive channel off). Safety rails: `sshd -t` must pass *before* reload
-  (a config the test dislikes is rolled back in-script), reload never restart,
-  existing-privileged-account guard (uid 0 / sudo groups / sudoers refused),
-  and setup is stored only after RackMap logs in over SFTP **with the new key**
-  and `realpath` proves the chroot is real. The private key half is envelope-
-  encrypted at rest and returned by no route. While provisioned, the Files SSH
-  pool uses this credential instead of the host's admin one (falls back
-  silently if decryption fails). Gated by `file.manage` **and** `server:update`.
-  `GET` reports status/steps/fingerprint (never key material); `DELETE` rolls
-  the host back and removes the row. Docs: [files.md §16](docs/files.md).
-
-### Fixed
 - **The Files code editor was hard to read: invisible caret, near-monochrome
   configs.** The custom theme set `caret-color: hsl(var(--foreground))`, but
   this app exposes Tailwind v4 oklch `--color-*` variables, so the value was
@@ -2412,7 +2408,8 @@ First release prepared for public distribution. No breaking changes to the API o
 - CPU/RAM column handling and GPU field synchronization on update
 - Background polling hardened against invalid ports
 
-[Unreleased]: https://github.com/deziss/rackmap/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/deziss/rackmap/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/deziss/rackmap/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/deziss/rackmap/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/deziss/rackmap/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/deziss/rackmap/compare/v1.2.0...v1.3.0
