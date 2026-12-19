@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `"close"` (emitted once the server has acknowledged the handle close) verified
   against its acknowledged-byte count, with a stall guard for the case where a
   dead channel produces no event at all.
+- **The image lightbox showed two close buttons.** Its header already carries
+  one, and `DialogContent` added its own bordered X. Dialogs can now opt out of
+  the built-in button with `hideClose`.
 - **Closing the file editor no longer drops you at the root.** The listing
   pane now stays mounted behind the editor; closing it lands exactly where you
   opened the file from, with directory, loaded pages and selection intact.
