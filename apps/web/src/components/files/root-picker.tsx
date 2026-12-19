@@ -1,14 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { HardDrive, Cloud, Server as ServerIcon, Plus, ShieldAlert, Pencil } from "lucide-react";
+import { HardDrive, Cloud, Server as ServerIcon, Plus, ShieldAlert, Pencil, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useT } from "@/i18n/LangProvider";
 import { ApiError } from "@/lib/api";
-import { filesKeys, fetchFileRoots, updateFileRoot, type FileRootDto } from "@/lib/files-api";
+import { filesKeys, fetchFileRoots, fetchRootsDefaults, updateFileRoot, type FileRootDto } from "@/lib/files-api";
 import { RootFormDialog } from "./root-form-dialog";
+import { SftpSetupDialog } from "./sftp-setup-dialog";
 
 /**
  * The left rail of /files: pick a root, (admins) create or edit one.
@@ -24,15 +25,26 @@ export function RootPicker({
   selectedSlug,
   onSelect,
   canManage,
+  onSftpReady,
 }: {
   selectedSlug: string | null;
   onSelect: (slug: string) => void;
   /** From /me's permission map, read ONCE by the page — this component never re-derives roles. */
   canManage: boolean;
+  /** Called with a freshly provisioned SFTP root's id; the page resolves id→slug. */
+  onSftpReady?: (rootId: number) => void;
 }) {
   const t = useT();
   const roots = useQuery({ queryKey: filesKeys.roots(), queryFn: fetchFileRoots, staleTime: 15_000 });
   const [formOpen, setFormOpen] = useState(false);
+  const [sftpOpen, setSftpOpen] = useState(false);
+  // Only fetched while the SFTP dialog is open — it's manage-gated and rare.
+  const defaults = useQuery({
+    queryKey: filesKeys.defaults(),
+    queryFn: fetchRootsDefaults,
+    enabled: sftpOpen,
+    staleTime: 30_000,
+  });
 
   const list = roots.data?.roots ?? [];
 
@@ -57,13 +69,30 @@ export function RootPicker({
         ))}
       </div>
       {canManage && (
-        <div className="border-t border-white/10 p-2">
+        <div className="space-y-1.5 border-t border-white/10 p-2">
           <Button size="sm" variant="outline" className="w-full" onClick={() => setFormOpen(true)}>
             <Plus className="mr-1 h-4 w-4" /> {t("files.root.new")}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="w-full border-emerald-500/30 text-emerald-400 hover:text-emerald-300"
+            onClick={() => setSftpOpen(true)}
+          >
+            <ShieldCheck className="mr-1 h-4 w-4" /> {t("files.sftp.setup_btn")}
           </Button>
         </div>
       )}
       <RootFormDialog open={formOpen} onOpenChange={setFormOpen} />
+      <SftpSetupDialog
+        open={sftpOpen}
+        onOpenChange={setSftpOpen}
+        servers={(defaults.data?.sshServers ?? []).map((s) => ({ id: s.id, hostname: s.hostname, ip: s.ip }))}
+        onReady={(rootId) => {
+          defaults.refetch();
+          onSftpReady?.(rootId);
+        }}
+      />
     </div>
   );
 }

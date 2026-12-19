@@ -23,6 +23,7 @@ import { editRoutes } from "./edit.routes.js";
 import { mutateRoutes } from "./mutate.routes.js";
 import { transferRoutes } from "./transfer.routes.js";
 import { jobsRoutes } from "./jobs.routes.js";
+import { sftpSetupRoutes } from "./sftp-setup.routes.js";
 
 export const filesRoutes = new Hono()
   .route("/roots", rootsRoutes)
@@ -42,4 +43,7 @@ export const filesRoutes = new Hono()
   .route("/", transferRoutes)
   // fm-jobs: scheduled backup jobs (rows in FileBackupJob/FileBackupRun). Mounted
   // last: its /jobs/* paths share no prefix with the /r/:ident planes (docs/files.md §15).
-  .route("/jobs", jobsRoutes);
+  .route("/jobs", jobsRoutes)
+  // Hardened SFTP setup (docs/files.md §16): provision/inspect/tear down a
+  // dedicated key-only sftp account on a managed server.
+  .route("/servers/:id/sftp-setup", sftpSetupRoutes);

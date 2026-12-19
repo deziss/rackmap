@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **One-click hardened SFTP access (`POST /api/v1/files/servers/:id/sftp-setup`).**
+  Files could already browse a host with its admin SSH credential; now a button
+  builds the *opposite* — a dedicated, key-only, `nologin`, chrooted,
+  SFTP-only account — and uses only that credential thereafter. The whole host
+  change is one owned drop-in (`/etc/ssh/sshd_config.d/99-rackmap-sftp.conf`:
+  `Match User` + `ChrootDirectory` + `ForceCommand internal-sftp` + every
+  interactive channel off). Safety rails: `sshd -t` must pass *before* reload
+  (a config the test dislikes is rolled back in-script), reload never restart,
+  existing-privileged-account guard (uid 0 / sudo groups / sudoers refused),
+  and setup is stored only after RackMap logs in over SFTP **with the new key**
+  and `realpath` proves the chroot is real. The private key half is envelope-
+  encrypted at rest and returned by no route. While provisioned, the Files SSH
+  pool uses this credential instead of the host's admin one (falls back
+  silently if decryption fails). Gated by `file.manage` **and** `server:update`.
+  `GET` reports status/steps/fingerprint (never key material); `DELETE` rolls
+  the host back and removes the row. Docs: [files.md §16](docs/files.md).
+
 ### Fixed
 - **Clicking a directory in Files could crash the whole page.** The roots list
   computed one `useMemo` *below* its loading/error early returns, so the first

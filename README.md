@@ -166,7 +166,7 @@ covers what Cockpit, Uptime Kuma, NetBox, JumpServer, Lansweeper, Pulseway and V
 |----------|--------------|
 | **[User Guide](USER_GUIDE.md)** | Day-to-day usage: every page, every feature, roles, troubleshooting |
 | **[Feature reference](docs/features.md)** | Every feature with its behaviour notes and caveats, incl. GPU and metrics detail |
-| **[Files](docs/files.md)** | The file manager: roots and jails, the version store, archives, transfer commands, backup jobs |
+| **[Files](docs/files.md)** | The file manager: roots and jails, the version store, archives, transfer commands, backup jobs, one-click hardened SFTP access |
 | **[Why RackMap](docs/why-rackmap.md)** | How it compares, what it is not, why no agent, what the licence ping sends |
 | **[Configuration](docs/CONFIGURATION.md)** | Every environment variable: which file it goes in, defaults, long-form notes |
 | **[Deployment](docs/deployment.md)** | Docker Compose, external PostgreSQL, bare metal / PM2 / systemd, backups, replicas, CI |

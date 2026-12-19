@@ -39,6 +39,17 @@ export interface ConnectOptions {
   preferredAuth?: "auto" | "key" | "password";
   keyId?: string;
   /**
+   * T5-FILES hardened-SFTP: connect as a DIFFERENT OS user with an explicit
+   * private key instead of the server's own credential. Used when a
+   * ServerSftpAccess row exists: browsing goes through the dedicated
+   * key-only sftp account, never the admin credential the inventory stores.
+   * When set, key-file discovery and the stored password are skipped
+   * entirely (preferredAuth is forced to "key").
+   */
+  useUsername?: string;
+  /** Decrypted private key PEM used together with useUsername. */
+  usePrivateKey?: string;
+  /**
    * Also connect to a soft-deleted server (default false: "not_found"). Only for
    * taking access away again — revoking a time-boxed access grant must still
    * work after the server was removed from the inventory.
@@ -85,6 +96,20 @@ export async function connectToServer(
     select: { id: true, hostname: true, ip: true, username: true, sshPort: true, passwordEnc: true, deletedAt: true },
   });
   if (!server || (server.deletedAt && !opts.allowDeleted)) throw new SshError("not_found", "Server not found");
+
+  // Dedicated-account mode (hardened SFTP): explicit user + explicit key.
+  // Skips key-file discovery and the stored password entirely — the sftp
+  // account's key is key-only by construction, so there is nothing to fall
+  // back TO, and trying the admin password against it would be a lockout risk.
+  if (opts.useUsername && opts.usePrivateKey) {
+    return openSshConnection(
+      { id: server.id, hostname: server.hostname, ip: server.ip, username: opts.useUsername, sshPort: server.sshPort },
+      undefined,
+      opts.usePrivateKey,
+      undefined,
+      { ...opts, preferredAuth: "key" },
+    );
+  }
 
   let password: string | undefined;
   let privateKey: string | Buffer | undefined;
@@ -176,6 +201,35 @@ export async function connectToServer(
     );
   }
 
+  return openSshConnection(
+    { id: server.id, hostname: server.hostname, ip: server.ip, username: server.username, sshPort: server.sshPort },
+    password,
+    privateKey,
+    passwordUnavailable,
+    opts,
+  );
+}
+
+/**
+ * The shared wire-open used by every credential mode: the server's own
+ * key/password resolution OR the hardened-SFTP dedicated account (explicit
+ * username + explicit key PEM, key-only). Host-key verification is applied in
+ * ALL modes — the dedicated account does not weaken the pin check.
+ */
+function openSshConnection(
+  server: SshTarget,
+  password: string | undefined,
+  privateKey: string | Buffer | undefined,
+  passwordUnavailable: "vault_locked" | "decrypt_failed" | undefined,
+  opts: ConnectOptions,
+): Promise<{
+  client: Client;
+  target: SshTarget;
+  password?: string;
+  authMethodUsed?: "key" | "password";
+  hostKey?: HostKeyVerdict;
+  passwordUnavailable?: "vault_locked" | "decrypt_failed";
+}> {
   const target: SshTarget = {
     id: server.id,
     hostname: server.hostname,

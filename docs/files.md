@@ -158,6 +158,9 @@ See [rbac.md](rbac.md) for the matrix rows.
 | `POST /api/v1/files/r/:ident/versions/:verId/restore` | file.write | Replays those bytes as a **new** version (`op: "restore"`, `causeVerId` set). Refused on `s3` roots. CAS against current like a save |
 | `POST /api/v1/files/r/:ident/versions/pin` | file.write | `{path, versionId, keepForever}` — exempt a version from pruning and GC |
 | `POST /api/v1/files/r/:ident/versions/prune` | file.manage | Runs the retention + GC sweep now (all roots; the root in the path only gates authorization and the audit row). Counters: `versions`, `blobsDeleted`, `bytesReclaimed`, `blobsDeferred` |
+| `POST /api/v1/files/servers/:id/sftp-setup` | file.manage **+ server:update** | One-click hardened SFTP-only account + chroot + auto file root; see §16 |
+| `GET /api/v1/files/servers/:id/sftp-setup` | file.read | Status of a past setup (never any private key material); §16 |
+| `DELETE /api/v1/files/servers/:id/sftp-setup` | file.manage **+ server:update** | Tear the setup down (`?deleteAccount=true` to remove the account); §16 |
 
 Download responses always carry: `Content-Type` = `guessMimeType` (html/xhtml/
 svg/xml are **downgraded to `application/octet-stream`** — the browser must
@@ -828,3 +831,93 @@ Env vars: [CONFIGURATION.md](CONFIGURATION.md) `FILES_BACKUP_*`. Route list:
 [api.md](api.md) Files section. UI: Files → Backup jobs (nav entry only appears
 when the feature is on); the form's preview, schedule echo and runs drawer all
 render the server's answers, never client-side guesses.
+
+## 16. One-click hardened SFTP access (wave 6)
+
+The Files browser already spoke SSH with the server's own admin credential.
+This wave adds the inverse: a button that builds a **purpose-built, minimally
+capable identity** for RackMap on a host, and then uses only that identity.
+Provisioning rewrites sshd state on the host, so it is gated by `file.manage`
+**and** `server:update` together — one of the two is never enough.
+
+### 16.1 HTTP surface
+
+| Route | Gate | Behaviour |
+|---|---|---|
+| `POST /api/v1/files/servers/:id/sftp-setup` | file.manage + server:update | Provision (or re-provision with a fresh key): create the account, write the drop-in, `sshd -t`, reload, verify with a real SFTP login using the NEW key only, register/reuse the dedicated `FileRoot`. 200 with the access dto (steps, fingerprint, `fileRootId`). Body: `{username?, chrootDir?, startDir?, sourceIp?, rootName?}` — all optional. `x-ssh-password` header carries sudo when the vault is locked. Failures map to 400/409/503 with honest prose; a verified failure means the host was rolled back. |
+| `GET /api/v1/files/servers/:id/sftp-setup` | file.read | Status of a past setup: username, chroot/start dirs, public key + fingerprint, step report. **Never returns private key material.** 404 when nothing was provisioned. |
+| `DELETE /api/v1/files/servers/:id/sftp-setup` | file.manage + server:update | Remove the drop-in, reload (config-tested first), lock the account (`?deleteAccount=true` removes it instead), delete the dedicated root and the row. Idempotent on the host: absent artifacts count as success. |
+
+Audit actions: `file.sftp_setup`, `file.sftp_revoke`.
+
+### 16.2 What the host actually gets
+
+Everything lives in ONE owned file — `/etc/ssh/sshd_config.d/99-rackmap-sftp.conf` —
+with a `# rackmap-sftp-managed` marker. Re-running rewrites it; a foreign
+block is never touched.
+
+```
+# rackmap-sftp-managed
+ Match User rackmap-sftp
+     ChrootDirectory /srv/rackmap
+     ForceCommand internal-sftp -d /data -u 0022
+     PasswordAuthentication no        # + KbdInteractive/ChallengeResponse/Hostbased no
+     PermitTTY no  X11Forwarding no  AllowTcpForwarding no
+     AllowAgentForwarding no  PermitTunnel no
+```
+
+Plus, on the host: the account (`nologin` shell, locked password, key-only),
+the jail (`chrootDir` root:root 0755 every component up — sshd's hard rule;
+the account owns only the inner start dir), and `authorized_keys` (0600, ours
+entirely, optional `from="IP"` + `no-pty,no-agent-forwarding,no-x11-forwarding,
+no-port-forwarding` options baked in).
+
+Safety rails, in order of how much sleep they buy:
+
+- **`sshd -t` before reload, always.** If the config test fails, the script
+  deletes its own drop-in and reloads the OLD config back in before reporting
+  failure. A broken sshd is never loaded.
+- **Reload, never restart.** A restart can cut the very session doing the
+  work; a reload re-reads config without dropping sessions.
+- **Existing-account guard.** Refuses uid 0, members of sudo/wheel/admin/
+  docker/lxd/disk/root/adm/shadow, or anyone with sudoers rules — RackMap
+  adopting an operator's real account would be privilege confusion, not
+  convenience.
+- **Verification before record.** Setup is only stored after RackMap logs in
+  over SFTP *with the new key* and `realpath(startDir)` comes back as
+  `startDir` — proof the chroot is real (without it you would see the host-
+  absolute path). A write+delete probe runs inside the jail. Failure → remote
+  rollback + the row records `failed`; the pool never adopts a credential
+  that could not be proven.
+- **The private half never leaves this side.** It is stored envelope-encrypted
+  (`APP_ENCRYPTION_KEY`) next to the row and is not accepted as input nor
+  returned by any route.
+
+### 16.3 Credential precedence and the pool
+
+While a row is `provisioned`, the Files SSH pool logs in with the dedicated
+key instead of the server's own credential — on every connect AND on every
+pool reuse (the entry carries its credential `profile`; a setup/revoke/
+rotation changes the profile and the live entry is destroyed). If decryption
+of the dedicated key ever fails, browsing falls back to the server credential
+silently rather than breaking the page. This is also why the account is
+worth creating even on hosts you already browse: browsing stops needing
+sudo-capable credentials.
+
+### 16.4 Honest limits
+
+- A **hardened sshd, not a container.** The isolation boundary is OpenSSH's
+  chroot, which is real but shares the host kernel and `/etc/passwd` with
+  everyone. For tenant-hard multi-tenancy run the SFTP server as a separate
+  container/VM and register it as a normal SSH root; this feature is designed
+  for "give the monitoring tool a key that can do almost nothing".
+- `authorized_keys` lives inside the user-owned start dir (the jail root must
+  be root-owned, so there is nowhere user-writable to put it outside). The
+  account could in principle edit its own key file — mitigated by `from=`,
+  ForceCommand and the fact that the entire design goal is key-rotatable-
+  at-any-time (re-provision replaces everything).
+- Chrooted SFTP has no groups/users: listings show numeric uid/gid from the
+  host. That is sshd, not RackMap.
+- Revoke leaves the (locked, nologin) user by default. Deleting accounts on a
+  maybe-busy host is riskier than an inert leftover; pass `deleteAccount=true`
+  if you own the host and want it gone.

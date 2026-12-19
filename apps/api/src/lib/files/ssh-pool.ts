@@ -3,6 +3,7 @@ import { prisma } from "../../db.js";
 import { connectToServer } from "../../services/ssh.service.js";
 import { env } from "../../env.js";
 import { normalizeHost } from "../../services/ssh-host-key.service.js";
+import { decryptSecretDetailed } from "../../lib/crypto.js";
 
 /**
  * Keep-alive connection pool for the Files SSH backend (`ssh.ts`).
@@ -68,6 +69,36 @@ export interface FreshHandle {
   client: Client;
   sftp: SFTPWrapper;
   fingerprint: string;
+  /** Whose credential this connection rides ("account:<user>" or "server"). */
+  profile: string;
+}
+
+/** Explicit credentials for one connection (provisioning verification). */
+export interface ExplicitSftpCredentials {
+  username: string;
+  privateKey: string;
+}
+
+/**
+ * The sealed dedicated SFTP account of a server, if one exists. Lives HERE
+ * (not in the setup service) because the pool must consult it on every
+ * connect AND every reuse (rotation must invalidate), and ssh-pool must not
+ * import feature modules. Returns null when nothing is provisioned, the last
+ * attempt failed, or the sealed key no longer decrypts (rotated
+ * APP_ENCRYPTION_KEY ⇒ behave as "no dedicated account", which falls back to
+ * the server's own credential — the pre-feature behavior).
+ */
+export async function resolveDedicatedSftpCredential(
+  serverId: number,
+): Promise<{ username: string; privateKey: string } | null> {
+  const row = await prisma.serverSftpAccess.findUnique({
+    where: { serverId },
+    select: { username: true, privateKeyEnc: true, status: true },
+  });
+  if (!row || row.status !== "provisioned") return null;
+  const dec = decryptSecretDetailed(row.privateKeyEnc);
+  if (!dec.ok || !dec.plaintext) return null;
+  return { username: row.username, privateKey: dec.plaintext };
 }
 
 interface Identity {
@@ -83,6 +114,7 @@ interface Identity {
 interface PoolEntry {
   serverId: number;
   fingerprint: string;
+  profile: string;
   identity: Identity;
   client: Client;
   sftp: SFTPWrapper;
@@ -106,8 +138,16 @@ export class SftpSubsystemUnavailable extends Error {
 /** Open a fresh authenticated connection + sftp session — the pre-pool path
  * verbatim: connectToServer (per-connect host-key policy applied inside it)
  * then the bounded sftp-subsystem request, closing the client if sftp fails. */
-export async function openFileSshConnection(serverId: number, sftpTimeoutMs: number): Promise<FreshHandle> {
-  const conn = await connectToServer(serverId);
+export async function openFileSshConnection(
+  serverId: number,
+  sftpTimeoutMs: number,
+  explicit?: ExplicitSftpCredentials,
+): Promise<FreshHandle> {
+  const creds = explicit ?? (await resolveDedicatedSftpCredential(serverId)) ?? undefined;
+  const conn = await connectToServer(
+    serverId,
+    creds ? { useUsername: creds.username, usePrivateKey: creds.privateKey } : undefined,
+  );
   const client = conn.client;
   try {
     const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
@@ -121,7 +161,12 @@ export async function openFileSshConnection(serverId: number, sftpTimeoutMs: num
         resolve(handle);
       });
     });
-    return { client, sftp, fingerprint: conn.hostKey?.fingerprint ?? "" };
+    return {
+      client,
+      sftp,
+      fingerprint: conn.hostKey?.fingerprint ?? "",
+      profile: creds ? `account:${creds.username}` : "server",
+    };
   } catch (err) {
     try {
       client.end();
@@ -174,15 +219,23 @@ export async function withFileSshSftp<T>(
 
   let entry = pool.get(serverId);
   if (entry && !entry.closed) {
+    // Credential-profile freshness: provisioning, revoking or a rotated
+    // APP_ENCRYPTION_KEY flip which identity browsing rides (dedicated sftp
+    // account vs the server's own credential). The profile string is derived
+    // from the same resolution a fresh connect would perform; a mismatch
+    // destroys the entry so THIS call reconnects with the current one.
+    const creds = await resolveDedicatedSftpCredential(serverId).catch(() => null);
+    const wantProfile = creds ? `account:${creds.username}` : "server";
     const identity = await readIdentity(serverId);
     const stale =
       !identity ||
       identity.deleted ||
       identity.updatedAtMs !== entry.identity.updatedAtMs ||
       !identity.pinnedFingerprint ||
-      entry.fingerprint !== identity.pinnedFingerprint;
+      entry.fingerprint !== identity.pinnedFingerprint ||
+      entry.profile !== wantProfile;
     if (stale) {
-      destroy(entry, identity?.deleted ? "server deleted" : "server row or host-key pin changed");
+      destroy(entry, identity?.deleted ? "server deleted" : "server row, host-key pin or sftp credential changed");
       entry = undefined;
     }
   }
@@ -206,6 +259,7 @@ export async function withFileSshSftp<T>(
     entry = {
       serverId,
       fingerprint: fresh.fingerprint,
+      profile: fresh.profile,
       identity,
       client: fresh.client,
       sftp: fresh.sftp,

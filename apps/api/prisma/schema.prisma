@@ -401,6 +401,8 @@ model Server {
   sshSessions        SshSessionRecord[]   @relation("SshSessionServer")
   /// T5-FILES: ssh roots whose server this is (cascade on hard delete).
   fileRoots          FileRoot[]           @relation("FileRootServer")
+  /// T5-FILES: hardened SFTP-only access provisioned onto this host (one row).
+  sftpAccess         ServerSftpAccess?
 
   @@index([cloudProviderId])
   @@index([gpuTypeId])
@@ -3443,6 +3445,7 @@ model Tenant {
   fileRoots         FileRoot[]          @relation("FileRootTenant")
   fileEntries       FileEntry[]         @relation("FileEntryTenant")
   fileBackupJobs    FileBackupJob[]     @relation("FileBackupJobTenant")
+  serverSftpAccess  ServerSftpAccess[]  @relation("ServerSftpAccessTenant")
   members           UserTenantRole[]
 
   @@map("tenant")
@@ -3551,6 +3554,10 @@ model FileRoot {
   // pointer rows (and via them the version rows) — the DISK blobs are reclaimed
   // by the GC sweep, never by Postgres.
   entries FileEntry[] @relation("FileRootEntries")
+
+  /// T5-FILES: sftp-access rows that point at this root (normally 0 or 1;
+  /// a list so the FK needs no unique constraint of its own).
+  sftpAccessAsRoot ServerSftpAccess[]
 }
 
 /// T5-FM-EDIT: the mutable CURRENT pointer of one path inside one root —
@@ -3795,4 +3802,55 @@ model FileBackupRun {
 
   @@index([jobId, startedAt])
   @@map("file_backup_run")
+}
+
+/// T5-FILES: a hardened, SFTP-only access account RackMap provisioned ON a
+/// managed host (dedicated key-only user, ForceCommand internal-sftp, optional
+/// chroot). One row per server: re-running setup UPSERTS it (rotate the key,
+/// re-apply the config) — the remote script is idempotent for the same
+/// username. The private key is envelope-encrypted at rest exactly like the
+/// SSH CA's (see SshCaKey): NEVER returned by any route, never audited in the
+/// clear. Deleting the row (or the server) does NOT touch the host — removing
+/// the account is what the remove endpoint is for, so an accidental row
+/// deletion cannot silently break a working account's record.
+model ServerSftpAccess {
+  id       Int    @id @default(autoincrement())
+  serverId Int    @unique
+  server   Server @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  tenantId Int    @default(1)
+  tenant   Tenant @relation("ServerSftpAccessTenant", fields: [tenantId], references: [id], onDelete: Restrict)
+  /// Dedicated OS user created on the host ("rackmap-sftp" by default).
+  username  String
+  /// Chroot/jail root applied on the host; null when the host had no usable
+  /// chroot support and the account is key-only + ForceCommand instead.
+  chrootDir String?
+  /// Directory inside the jail the sftp session starts in (internal-sftp -d).
+  startDir  String
+  /// ed25519 public key line ("ssh-ed25519 AAAA... rackmap-sftp@<host>") —
+  /// public, stored in the clear, shown to operators.
+  publicKey        String
+  /// sha256 fingerprint of the public key (what `ssh-keygen -lf` prints).
+  fingerprint      String
+  /// ed25519 private key, vault/envelope-encrypted (encryptPasswordWithVault).
+  /// The Files ssh root connects with THIS key via sftpUsername+sftpPrivateKey
+  /// — never with the server's own root/admin credential.
+  privateKeyEnc    String
+  /// FileRoot RackMap auto-created for this account (kind ssh, sftp creds).
+  /// SetNull: deleting the root must not pretend the host account vanished.
+  fileRootId Int?
+  fileRoot   FileRoot? @relation(fields: [fileRootId], references: [id], onDelete: SetNull)
+  /// Audit-trail summary of the last provision run: steps, remote sshd test
+  /// output status, whether chroot applied. Credentials-free by construction —
+  /// the script never echoes private material.
+  provisionedJson String?
+  /// "provisioned" | "failed" — failed rows keep the intended config for a
+  /// retry but their FileRoot is not trusted until a re-run flips this.
+  status String @default("provisioned")
+  /// Last successful (or failed-attempt) provisioning time.
+  provisionedAt DateTime @default(now())
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([tenantId])
+  @@map("server_sftp_access")
 }

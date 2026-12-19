@@ -814,3 +814,52 @@ export function validateBackupSchedule(expr: string, tz?: string, count = 5): Pr
   if (count !== 5) q.set("count", String(count));
   return apiFetch<BackupScheduleEcho>(`${JOBS}/validate-schedule?${q}`);
 }
+
+// ── T5-FILES: hardened SFTP setup (docs/files.md §16) ──────────────────────
+
+export interface SftpAccessStep {
+  step: string;
+  state: string;
+}
+
+export interface SftpAccessDto {
+  serverId: number;
+  username: string;
+  chrootDir: string | null;
+  startDir: string;
+  publicKey: string;
+  fingerprint: string;
+  status: "provisioned" | "failed" | string;
+  fileRootId: number | null;
+  provisionedAt: string;
+  steps?: SftpAccessStep[];
+}
+
+export interface SftpSetupInput {
+  username?: string;
+  chrootDir?: string;
+  startDir?: string;
+  sourceIp?: string;
+  rootName?: string;
+}
+
+export const filesSftpKey = (serverId: number) => ["files", "sftp-setup", serverId] as const;
+
+export function getSftpAccess(serverId: number): Promise<SftpAccessDto> {
+  return apiFetch<SftpAccessDto>(`/api/v1/files/servers/${serverId}/sftp-setup`);
+}
+
+/** 200 on success; ApiError carries the operator-readable failure message. */
+export function provisionSftpAccess(serverId: number, input: SftpSetupInput): Promise<SftpAccessDto> {
+  return apiFetch<SftpAccessDto>(`/api/v1/files/servers/${serverId}/sftp-setup`, {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function revokeSftpAccess(serverId: number, deleteAccount = false): Promise<{ ok: true }> {
+  return apiFetch<{ ok: true }>(
+    `/api/v1/files/servers/${serverId}/sftp-setup${deleteAccount ? "?deleteAccount=true" : ""}`,
+    { method: "DELETE" },
+  );
+}

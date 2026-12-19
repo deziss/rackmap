@@ -309,6 +309,9 @@ export const AUDIT_ACTIONS = [
   "file.root_update",
   "file.root_delete",
   "file.root_probe",
+  /** T5-FILES hardened SFTP setup/teardown on a managed host. */
+  "file.sftp_setup",
+  "file.sftp_revoke",
   "file.download",
   "file.upload",
   "file.delete",

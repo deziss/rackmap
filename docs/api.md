@@ -519,6 +519,22 @@ POST            /api/v1/files/roots/:ident/transfer-token   file.command + file.
                 DELETE /api/v1/api-keys/:id. Audited (file.transfer_token) as public 10-char prefix +
                 expiry — the raw key exists in exactly one response body, never in an audit row.
 
+# Files — one-click hardened SFTP access (T5 wave 6). 404 when FILES_ENABLED is off. Provisioning
+# rewrites sshd state on the host, so writes need file.manage AND server:update TOGETHER.
+POST            /api/v1/files/servers/:id/sftp-setup   Provision (or re-provision with a fresh key) a
+                key-only, SFTP-only, chrooted account: hardened sshd drop-in gated by `sshd -t` before
+                reload, verified by a real SFTP login with ONLY the new key (realpath proves the jail).
+                Body optional and strict: {username?,chrootDir?,startDir?,sourceIp?,rootName?}; jail
+                paths on /proc,/sys,/dev,/run,/boot,/etc/ssh are 400. x-ssh-password header like the
+                OS-user routes. 200 dto: {username,chrootDir,startDir,publicKey,fingerprint,status,
+                steps[],fileRootId} — the generated FileRoot is auto-registered. Verified failure =
+                host rolled back + status "failed" (409). No route ever returns the private key.
+GET             /api/v1/files/servers/:id/sftp-setup   file.read. Status of a past setup + step report
+                + fingerprint; 404 when nothing was provisioned. Never any key material.
+DELETE          /api/v1/files/servers/:id/sftp-setup   Tear down: drop-in removed, config-tested reload,
+                account locked (deleteAccount=true removes it), dedicated root + row deleted.
+                Idempotent host-side. Audited (file.sftp_setup / file.sftp_revoke) with no secrets.
+
 # Files — scheduled backup jobs (T5 wave 5). Extra gate: the WHOLE subtree 404s unless
 # FILES_ENABLED *and* FILES_BACKUP_ENABLED (and /me's features.backupEnabled says which).
 # Reads are file.read; every write (create/edit/delete/enable/disable/run) is file.backup.

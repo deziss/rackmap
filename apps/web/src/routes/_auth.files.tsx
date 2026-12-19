@@ -67,7 +67,20 @@ function FilesPage() {
   return (
     <div className="flex h-full min-h-0">
       <div className="hidden md:flex h-full">
-        <RootPicker selectedSlug={active?.slug ?? null} onSelect={setSlug} canManage={canManage} />
+        <RootPicker
+          selectedSlug={active?.slug ?? null}
+          onSelect={setSlug}
+          canManage={canManage}
+          onSftpReady={(rootId) => {
+            // Select the freshly provisioned root. The roots query was
+            // invalidated by the dialog; refetch here so the id is resolvable
+            // even when the pick happens on the dialog's first-ever load.
+            void roots.refetch().then(({ data }) => {
+              const hit = data?.roots.find((r) => r.id === rootId);
+              if (hit) setSlug(hit.slug);
+            });
+          }}
+        />
       </div>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 border-b border-white/10 px-6 py-3 bg-card/40">
