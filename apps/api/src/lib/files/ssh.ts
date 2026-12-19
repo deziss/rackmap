@@ -86,6 +86,16 @@ const SFTP_BAD_MESSAGE = 5;
 const SFTP_NO_CONNECTION = 6;
 const SFTP_OP_UNSUPPORTED = 8;
 
+/** How often `writeSftpBuffer` checks whether the write is still flushing bytes. */
+const SFTP_WRITE_POLL_MS = 500;
+
+/**
+ * How long an sftp write may stop making progress before it is called dead.
+ * Generous on purpose: one `sftp.write()` covers a whole in-memory payload, so
+ * "no progress" on a big upload over a slow link is normal for a while.
+ */
+const SFTP_WRITE_IDLE_MS = 60_000;
+
 class SftpError extends Error {
   constructor(readonly code: number, message: string) {
     super(message);
@@ -385,12 +395,7 @@ export class SshVfs implements Vfs {
       // compare-and-set request is refused above, since sftp has no conditional
       // write). 0644 matches what a shell redirect would create; RackMap never
       // chmods a path it just validated.
-      const nodeStream = sftp.createWriteStream(abs, { flags: "w", mode: 0o644 });
-      await new Promise<void>((resolve, reject) => {
-        nodeStream.on("finish", () => resolve());
-        nodeStream.on("error", (err: Error) => reject(toSftpError(err)));
-        nodeStream.end(payload);
-      });
+      await writeSftpBuffer(sftp, abs, payload);
       const safe = sanitizeRelativePath(pathKey);
       const name = safe.segments[safe.segments.length - 1]!;
       return entryFromFile(safe.segments.slice(0, -1).join("/"), name, payload.length, Date.now());
@@ -488,6 +493,140 @@ export function isSymbolicLinkMode(attrs: { isSymbolicLink?(): boolean; mode?: n
  * `Error` with a numeric `code` property for the status; anything string-coded
  * is a local/socket failure (unreachable), which stays UNAVAILABLE.
  */
+/**
+ * Write a buffer through an sftp WriteStream and resolve when the bytes are
+ * durably handed to the server.
+ *
+ * This deliberately does NOT wait for `"finish"`. ssh2's `WriteStream._final()`
+ * calls `destroy()` before invoking its callback
+ * (`lib/protocol/SFTP.js`: `if (this.autoClose) this.destroy(); cb();`), and
+ * Node >= 20 refuses to emit `"finish"` on a stream that was destroyed before
+ * its ending finished — the callback runs, `writableFinished` stays `false`,
+ * and a `finish`-only await NEVER settles. Observed in production on Node 24:
+ * every successful SFTP write committed to the database, flushed every byte to
+ * the far host (`bytesWritten === payload.length`) and then hung until the
+ * nginx `proxy_read_timeout` returned 504 — while the DB row and blob said the
+ * file was saved. `close` is what ssh2 actually emits, so `close` is what we
+ * wait for, and we verify the flush instead of trusting the event.
+ *
+ * `error` still wins when both fire (ssh2 destroys before reporting a failed
+ * write). A `close` that arrives before every byte left the socket is a
+ * truncated write, so it rejects instead of silently reporting success.
+ *
+ * Exported for the unit test: it drives a canned stream rather than a live
+ * sftp session, which is the same reason `isSymbolicLinkMode` is exported.
+ */
+/**
+ * Write a Buffer through an sftp WriteStream and settle only once the whole
+ * payload is known to have reached the far host.
+ *
+ * Never await `"finish"` on an sftp stream. ssh2 constructs `WriteStream` with
+ * `emitClose: false, autoDestroy: false` and its `_final()` calls `destroy()`
+ * before running its own callback (`lib/protocol/SFTP.js`:
+ * `if (this.autoClose) this.destroy(); cb();`). A Writable destroyed before its
+ * ending completes does not emit `"finish"`, so such a promise NEVER settles.
+ * This was live in production: bytes were written, the DB version row was
+ * committed, and the HTTP response was never sent — nginx logged 499/504 while
+ * the event loop stayed healthy.
+ *
+ * What ssh2 does emit is `"close"`, by hand, from `closeStream()` after the
+ * server has acknowledged `close(handle)` — a genuinely durable signal. So this
+ * resolves on `"finish"` (any other stream contract) or on `"close"` backed by
+ * ssh2's acknowledged-byte count, and adds a stall guard because ssh2 reports a
+ * dead channel on the SFTP wrapper rather than on the stream, leaving a write
+ * with no terminal event at all.
+ */
+export async function writeSftpBuffer(
+  sftp: Pick<SFTPWrapper, "createWriteStream">,
+  absPath: string,
+  payload: Buffer,
+  opts: { mode?: number; idleTimeoutMs?: number } = {},
+): Promise<void> {
+  const nodeStream = sftp.createWriteStream(absPath, { flags: "w", mode: opts.mode ?? 0o644 });
+  /**
+   * ssh2 maintains `bytesWritten` on the WriteStream itself (`SFTP.js`: it is
+   * initialised to 0 and incremented in the `sftp.write()` acknowledgement
+   * callback), so it counts bytes the far side has ACKNOWLEDGED — stronger
+   * evidence than any local counter. Node's `Writable` exposes no such property
+   * and ssh2's type declaration omits it, hence the cast.
+   */
+  const acknowledgedBytes = (): number =>
+    (nodeStream as unknown as { bytesWritten?: number }).bytesWritten ?? 0;
+  let timer: NodeJS.Timeout | undefined;
+  const stopTimer = () => {
+    if (timer) clearInterval(timer);
+    timer = undefined;
+  };
+  let failed = false;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const settle = (fn: () => void) => {
+        stopTimer();
+        nodeStream.off("close", onClose).off("finish", onFinish);
+        fn();
+      };
+      const fail = (err: Error) => settle(() => reject(err));
+      // `"finish"` is Node's promise that every byte reached the sink, which is
+      // sufficient on its own for any stream that gets that far.
+      const onFinish = () => settle(resolve);
+      /**
+       * ssh2 reaches `"close"` WITHOUT ever emitting `"finish"` (see the note on
+       * this function), so the close event alone proves nothing about the payload.
+       * Trust it only when the acknowledged-byte count matches the payload.
+       */
+      const onClose = () => {
+        if (failed) return; // the 'error' listener already rejected
+        if (nodeStream.writableEnded && acknowledgedBytes() === payload.length) {
+          settle(resolve);
+          return;
+        }
+        fail(
+          new SftpError(
+            SFTP_NO_CONNECTION,
+            `The SFTP connection closed after ${acknowledgedBytes()} of ${payload.length} bytes`,
+          ),
+        );
+      };
+      nodeStream.on("error", (err: Error) => {
+        failed = true;
+        fail(toSftpError(err));
+      });
+      nodeStream.on("close", onClose);
+      nodeStream.on("finish", onFinish);
+      // The stall guard: because a severed channel may produce no event here at
+      // all, poll the acknowledged-byte count and fire only when progress
+      // STOPS. A slow-but-alive upload is never cut off. The budget is its own
+      // generous constant rather than `opTimeoutMs`, because ssh2 bumps
+      // `bytesWritten` once per in-flight write request, so a large upload over
+      // a slow link legitimately shows no progress for a long stretch.
+      const budget = opts.idleTimeoutMs ?? SFTP_WRITE_IDLE_MS;
+      if (budget > 0) {
+        // Fine-grained enough to be useful for a short budget, coarse enough to
+        // be free for the default one.
+        const pollMs = Math.min(SFTP_WRITE_POLL_MS, Math.max(25, Math.ceil(budget / 4)));
+        let lastBytes = -1;
+        let idleMs = 0;
+        timer = setInterval(() => {
+          const written = acknowledgedBytes();
+          if (written !== lastBytes) {
+            lastBytes = written;
+            idleMs = 0;
+            return;
+          }
+          idleMs += pollMs;
+          if (idleMs >= budget) fail(new SftpError(SFTP_NO_CONNECTION, "The SFTP write stalled"));
+        }, pollMs);
+        timer.unref?.();
+      }
+      nodeStream.end(payload);
+    });
+  } finally {
+    stopTimer();
+    // No-op when ssh2 already destroyed the stream (autoClose, the default).
+    if (!nodeStream.destroyed) nodeStream.destroy();
+  }
+}
+
 export function toSftpError(err: unknown): Error {
   if (err instanceof SftpError) return err;
   const code = (err as { code?: unknown } | null)?.code;

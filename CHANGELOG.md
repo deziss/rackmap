@@ -43,6 +43,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says how to move them). Env contract in `docs/CONFIGURATION.md`.
 
 ### Fixed
+- **Every file *write* on an SSH root hung until the request timed out.** Saving
+  a file, restoring a version, deleting, touching or copying out there produced
+  no response at all — nginx logged 499/504 after its read timeout, the browser
+  spun forever, while the write had actually succeeded: the bytes reached the
+  far host and the new version row was committed. ssh2's sftp `WriteStream`
+  destroys itself inside `_final()` (its `autoClose` default) and is built with
+  `emitClose: false, autoDestroy: false`, so Node never emits `"finish"`, and
+  the await on that event never settled. Writes now settle on ssh2's own
+  `"close"` (emitted once the server has acknowledged the handle close) verified
+  against its acknowledged-byte count, with a stall guard for the case where a
+  dead channel produces no event at all.
 - **Closing the file editor no longer drops you at the root.** The listing
   pane now stays mounted behind the editor; closing it lands exactly where you
   opened the file from, with directory, loaded pages and selection intact.

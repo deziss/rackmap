@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { isSymbolicLinkMode, toSftpError } from "../lib/files/ssh.js";
+import { Writable } from "node:stream";
+import { isSymbolicLinkMode, toSftpError, writeSftpBuffer } from "../lib/files/ssh.js";
 import { VfsUnavailableError } from "../lib/files/types.js";
 
 /**
@@ -67,5 +68,86 @@ describe("toSftpError — status codes are normalised, Vfs mapping lives in sftp
   it("an unrecognisable value becomes a VfsUnavailableError, never a bare throw", () => {
     expect(toSftpError("mystery")).toBeInstanceOf(VfsUnavailableError);
     expect(toSftpError(undefined)).toBeInstanceOf(Error);
+  });
+});
+
+/**
+ * `writeSftpBuffer` — regression coverage for a bug that hung every file write.
+ *
+ * ssh2's `WriteStream._final()` calls `destroy()` before running its callback
+ * (`lib/protocol/SFTP.js`: `if (this.autoClose) this.destroy(); cb();`), and
+ * the stream is built with `emitClose: false, autoDestroy: false`, so Node
+ * never emits `"finish"` or its own `"close"`. The `"close"` that DOES arrive
+ * comes from ssh2 itself (`closeStream()` → `stream.emit('close')` once the
+ * server has acknowledged `close(handle)`). An implementation that awaits
+ * `"finish"` therefore NEVER settles: the bytes reach the far host, the DB
+ * version row is committed, and the HTTP response is never sent.
+ *
+ * These fakes reproduce that contract without a live sshd, which is what CI has.
+ */
+describe("writeSftpBuffer", () => {
+  type StreamBehaviour = "ssh2" | "silent" | "truncated" | "plain";
+
+  function fakeSftp(behaviour: StreamBehaviour) {
+    const payloadChunks: Buffer[] = [];
+
+    class FakeWriteStream extends Writable {
+      /** ssh2's own property: bytes the server has acknowledged, not local ones. */
+      bytesWritten = 0;
+      private readonly stall: boolean;
+      constructor() {
+        // ssh2's ctor forces these two, which is the whole reason 'finish' is lost.
+        super({ autoDestroy: false, emitClose: false });
+        this.stall = behaviour === "silent";
+      }
+      override _write(chunk: Buffer, _enc: string, cb: (err?: Error) => void) {
+        payloadChunks.push(Buffer.from(chunk));
+        if (this.stall) return; // write never acknowledged: no finish, no error, no close
+        this.bytesWritten += chunk.length;
+        cb();
+      }
+      override _final(cb: () => void) {
+        if (behaviour === "truncated") this.bytesWritten = 4; // severed mid-transfer
+        if (behaviour !== "plain") this.destroy(); // ssh2's autoClose behaviour
+        cb();
+      }
+      override _destroy(err: Error | null, cb: (err?: Error | null) => void) {
+        // ssh2's closeStream(): close the remote handle, then emit 'close' by hand.
+        cb(err);
+        if (behaviour !== "plain") this.emit("close");
+      }
+    }
+
+    const stream = new FakeWriteStream();
+    // `writeSftpBuffer` only needs createWriteStream: ssh2 reports channel
+    // failures on the SFTP wrapper rather than the stream, which it cannot see.
+    const sftp = { createWriteStream: () => stream as never };
+    return { sftp, chunks: () => Buffer.concat(payloadChunks) };
+  }
+
+  it("resolves when ssh2 destroys the stream inside _final and only emits 'close'", async () => {
+    const { sftp, chunks } = fakeSftp("ssh2");
+    await expect(writeSftpBuffer(sftp, "/remote/f.txt", Buffer.from("hello world"))).resolves.toBeUndefined();
+    expect(chunks().toString()).toBe("hello world"); // the payload really was handed over
+  });
+
+  it("rejects when the write is never acknowledged, instead of hanging forever", async () => {
+    const { sftp } = fakeSftp("silent");
+    await expect(writeSftpBuffer(sftp, "/remote/f.txt", Buffer.from("hello"), { idleTimeoutMs: 60 })).rejects.toThrow(
+      /stalled/i,
+    );
+  });
+
+  it("rejects when the stream closes having acknowledged only part of the payload", async () => {
+    const { sftp } = fakeSftp("truncated");
+    await expect(writeSftpBuffer(sftp, "/remote/f.txt", Buffer.from("hello world"))).rejects.toThrow(
+      /closed after 4 of 11 bytes/,
+    );
+  });
+
+  it("also resolves for an ordinary Node Writable that emits 'finish'", async () => {
+    const { sftp, chunks } = fakeSftp("plain");
+    await writeSftpBuffer(sftp, "/remote/f.txt", Buffer.from("abc"));
+    expect(chunks().toString()).toBe("abc");
   });
 });
