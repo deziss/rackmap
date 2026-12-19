@@ -116,7 +116,7 @@ export function Gallery({ root, entries, canRead, featureOff, loading, hasMore, 
         // grid, so a text field elsewhere keeps default behaviour.
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") {
           e.preventDefault();
-          onSelectionChange(selectAllIn(entries));
+          onSelectionChange(selectAllIn(entries.filter((en) => !en.virtualDir)));
         }
       }}
       tabIndex={-1}
@@ -261,7 +261,9 @@ const GalleryCard = memo(function GalleryCard({ ident, entry, kind, pageKey, sel
       </button>
 
       <div className="flex items-center gap-2 px-2 py-1.5 text-xs">
-        {!isDir && (
+        {/* dirs are selectable (copy/move/compress/delete accept them);
+            S3 virtual prefixes are synthetic and stay unselectable */}
+        {!entry.virtualDir && (
           <Checkbox
             checked={selected}
             onCheckedChange={() => onToggle(entry.path, false)}

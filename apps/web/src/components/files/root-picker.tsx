@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { HardDrive, Cloud, Server as ServerIcon, Plus, ShieldAlert, Pencil, ShieldCheck } from "lucide-react";
+import { HardDrive, Cloud, Server as ServerIcon, Plus, ShieldAlert, Pencil, Power, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -37,6 +37,8 @@ export function RootPicker({
   const t = useT();
   const roots = useQuery({ queryKey: filesKeys.roots(), queryFn: fetchFileRoots, staleTime: 15_000 });
   const [formOpen, setFormOpen] = useState(false);
+  // One dialog instance serves create AND edit: null = create, a row = edit.
+  const [editRoot, setEditRoot] = useState<FileRootDto | null>(null);
   const [sftpOpen, setSftpOpen] = useState(false);
   // Only fetched while the SFTP dialog is open — it's manage-gated and rare.
   const defaults = useQuery({
@@ -65,12 +67,23 @@ export function RootPicker({
           <p className="px-3 py-6 text-xs text-muted-foreground">{t("files.roots.empty")}</p>
         )}
         {list.map((r) => (
-          <RootRow key={r.id} root={r} active={r.slug === selectedSlug} canManage={canManage} onSelect={onSelect} onChanged={() => roots.refetch()} />
+          <RootRow
+            key={r.id}
+            root={r}
+            active={r.slug === selectedSlug}
+            canManage={canManage}
+            onSelect={onSelect}
+            onEdit={() => {
+              setEditRoot(r);
+              setFormOpen(true);
+            }}
+            onChanged={() => roots.refetch()}
+          />
         ))}
       </div>
       {canManage && (
         <div className="space-y-1.5 border-t border-white/10 p-2">
-          <Button size="sm" variant="outline" className="w-full" onClick={() => setFormOpen(true)}>
+          <Button size="sm" variant="outline" className="w-full" onClick={() => { setEditRoot(null); setFormOpen(true); }}>
             <Plus className="mr-1 h-4 w-4" /> {t("files.root.new")}
           </Button>
           <Button
@@ -83,7 +96,14 @@ export function RootPicker({
           </Button>
         </div>
       )}
-      <RootFormDialog open={formOpen} onOpenChange={setFormOpen} />
+      <RootFormDialog
+        open={formOpen}
+        onOpenChange={(v) => {
+          setFormOpen(v);
+          if (!v) setEditRoot(null);
+        }}
+        root={editRoot}
+      />
       <SftpSetupDialog
         open={sftpOpen}
         onOpenChange={setSftpOpen}
@@ -102,12 +122,14 @@ function RootRow({
   active,
   canManage,
   onSelect,
+  onEdit,
   onChanged,
 }: {
   root: FileRootDto;
   active: boolean;
   canManage: boolean;
   onSelect: (slug: string) => void;
+  onEdit: () => void;
   onChanged: () => void;
 }) {
   const t = useT();
@@ -128,12 +150,17 @@ function RootRow({
           <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
         </span>
       )}
-      {canManage && <AdminInline root={root} onChanged={onChanged} />}
+      {canManage && <AdminInline root={root} onEdit={onEdit} onChanged={onChanged} />}
     </div>
   );
 }
 
-function AdminInline({ root, onChanged }: { root: FileRootDto; onChanged: () => void }) {
+/**
+ * Two distinct manage actions, deliberately NOT sharing one icon: an earlier
+ * build hid enable/disable behind a pencil, so "edit" silently disabled the
+ * row. Pencil = open the edit dialog; power = flip enabled.
+ */
+function AdminInline({ root, onEdit, onChanged }: { root: FileRootDto; onEdit: () => void; onChanged: () => void }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   const toggle = async () => {
@@ -148,9 +175,14 @@ function AdminInline({ root, onChanged }: { root: FileRootDto; onChanged: () => 
     }
   };
   return (
-    <Button variant="ghost" size="sm" className="h-6 px-1 opacity-0 group-hover:opacity-100" onClick={toggle} disabled={busy} title={t("files.root.toggle_enabled")}>
-      <Pencil className="h-3.5 w-3.5" />
-    </Button>
+    <span className="flex items-center opacity-0 group-hover:opacity-100">
+      <Button variant="ghost" size="sm" className="h-6 px-1" onClick={onEdit} title={t("files.root.edit")}>
+        <Pencil className="h-3.5 w-3.5" />
+      </Button>
+      <Button variant="ghost" size="sm" className="h-6 px-1" onClick={toggle} disabled={busy} title={t("files.root.toggle_enabled")}>
+        <Power className={`h-3.5 w-3.5 ${root.enabled ? "" : "text-amber-400"}`} />
+      </Button>
+    </span>
   );
 }
 

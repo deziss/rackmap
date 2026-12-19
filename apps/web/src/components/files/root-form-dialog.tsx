@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { HardDrive, Cloud, Server as ServerIcon } from "lucide-react";
@@ -11,23 +11,24 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useT } from "@/i18n/LangProvider";
 import { ApiError } from "@/lib/api";
-import { filesKeys, fetchRootsDefaults, createFileRoot, type FileRootInput, type RootKind } from "@/lib/files-api";
+import { filesKeys, fetchRootsDefaults, createFileRoot, updateFileRoot, type FileRootDto, type FileRootInput, type RootKind } from "@/lib/files-api";
 
 /**
- * Create-file-root form. One dialog, three kinds, because the row IS three
- * optional config blocks and a single surface avoids the "which wizard was it
- * for s3 again" problem. Inputs come from GET /roots/defaults (manage-gated):
- * the operator picks the allow-dir, the bucket and the server instead of typing
- * paths the server would only reject.
+ * Create AND edit file-root form (one surface — a second near-identical edit
+ * dialog would drift). Inputs come from GET /roots/defaults (manage-gated):
+ * the operator picks the allow-dir, the bucket and the server instead of
+ * typing paths the server would only reject.
  *
- * The `kind` cannot be changed after creation (the API rejects it) — the
- * stepper makes that visible by locking the selector once chosen? No: creation
- * always allows a kind, PATCH never changes it. The note under the selector
- * states the rule instead of encoding it twice.
+ * `root` prop set = EDIT mode: fields seed from the stored row and submit as
+ * PATCH; the `kind` selector locks, because the API treats kind as immutable
+ * (changing what a root points AT mid-life would silently re-point every
+ * permission and version history the slug carries). The note under the
+ * selector states the rule instead of encoding it twice.
  */
-export function RootFormDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
+export function RootFormDialog({ open, onOpenChange, root }: { open: boolean; onOpenChange: (v: boolean) => void; root?: FileRootDto | null }) {
   const t = useT();
   const qc = useQueryClient();
+  const editing = root ?? null;
   const defaults = useQuery({
     queryKey: filesKeys.defaults(),
     queryFn: fetchRootsDefaults,
@@ -46,6 +47,35 @@ export function RootFormDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const [serverId, setServerId] = useState<string>("");
   const [sshBasePath, setSshBasePath] = useState("");
 
+  // (Re)seed on every open — the dialog is reused for create and for edits of
+  // different rows, so state must never leak between two openings.
+  useEffect(() => {
+    if (!open) return;
+    if (editing) {
+      setKind(editing.kind);
+      setName(editing.name);
+      setNote(editing.note ?? "");
+      setReadOnly(editing.readOnly);
+      setEnabled(editing.enabled);
+      setLocalBasePath(editing.localBasePath ?? "");
+      setS3ConfigId(editing.s3ConfigId != null ? String(editing.s3ConfigId) : "");
+      setS3Prefix(editing.s3Prefix ?? "");
+      setServerId(editing.serverId != null ? String(editing.serverId) : "");
+      setSshBasePath(editing.sshBasePath ?? "");
+    } else {
+      setKind("local");
+      setName("");
+      setNote("");
+      setReadOnly(true);
+      setEnabled(true);
+      setLocalBasePath("");
+      setS3ConfigId("");
+      setS3Prefix("");
+      setServerId("");
+      setSshBasePath("");
+    }
+  }, [open, editing]);
+
   const create = useMutation({
     mutationFn: () => {
       const base: FileRootInput = {
@@ -60,12 +90,32 @@ export function RootFormDialog({ open, onOpenChange }: { open: boolean; onOpenCh
         return createFileRoot({ ...base, s3ConfigId: Number(s3ConfigId), ...(s3Prefix.trim() ? { s3Prefix: s3Prefix.trim() } : {}) });
       return createFileRoot({ ...base, serverId: Number(serverId), sshBasePath: sshBasePath.trim() });
     },
-    onSuccess: (root) => {
+    onSuccess: (r) => {
       qc.invalidateQueries({ queryKey: filesKeys.roots() });
-      toast.success(t("files.root.created", { vars: { name: root.name } }));
+      toast.success(t("files.root.created", { vars: { name: r.name } }));
       onOpenChange(false);
-      setName("");
-      setNote("");
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : t("common.err_save_failed")),
+  });
+
+  const update = useMutation({
+    mutationFn: () => {
+      const base = {
+        name: name.trim(),
+        readOnly,
+        enabled,
+        note: note.trim() ? note.trim() : null,
+      };
+      if (kind === "local") return updateFileRoot(editing!.slug, { ...base, localBasePath: localBasePath.trim() });
+      if (kind === "s3")
+        // "" is the API's clear-prefix sentinel — the patch schema refuses null.
+        return updateFileRoot(editing!.slug, { ...base, s3ConfigId: Number(s3ConfigId), s3Prefix: s3Prefix.trim() });
+      return updateFileRoot(editing!.slug, { ...base, serverId: Number(serverId), sshBasePath: sshBasePath.trim() });
+    },
+    onSuccess: (r) => {
+      qc.invalidateQueries({ queryKey: filesKeys.roots() });
+      toast.success(t("files.root.updated", { vars: { name: r.name } }));
+      onOpenChange(false);
     },
     onError: (err) => toast.error(err instanceof ApiError ? err.message : t("common.err_save_failed")),
   });
@@ -73,13 +123,14 @@ export function RootFormDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const kindReady =
     name.trim().length > 0 &&
     (kind === "local" ? !!localBasePath : kind === "s3" ? !!s3ConfigId : !!serverId && /^\/[^\0]*$/.test(sshBasePath) && !sshBasePath.includes(".."));
+  const busy = create.isPending || update.isPending;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>{t("files.root.new_title")}</DialogTitle>
-          <DialogDescription>{t("files.root.new_hint")}</DialogDescription>
+          <DialogTitle>{editing ? t("files.root.edit_title") : t("files.root.new_title")}</DialogTitle>
+          <DialogDescription>{editing ? `${editing.slug} · ${editing.kind}` : t("files.root.new_hint")}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
@@ -97,6 +148,7 @@ export function RootFormDialog({ open, onOpenChange }: { open: boolean; onOpenCh
                 variant={kind === k ? "default" : "outline"}
                 size="sm"
                 className="flex-col gap-1 h-auto py-3"
+                disabled={!!editing}
                 onClick={() => setKind(k)}
               >
                 <Icon className="h-4 w-4" />
@@ -212,8 +264,8 @@ export function RootFormDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t("common.btn_cancel")}
           </Button>
-          <Button onClick={() => create.mutate()} disabled={!kindReady || create.isPending}>
-            {create.isPending ? t("common.btn_saving") : t("common.btn_create")}
+          <Button onClick={() => (editing ? update : create).mutate()} disabled={!kindReady || busy}>
+            {busy ? t("common.btn_saving") : editing ? t("common.btn_save") : t("common.btn_create")}
           </Button>
         </DialogFooter>
       </DialogContent>

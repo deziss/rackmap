@@ -294,7 +294,10 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
                   <button
                     type="button"
                     className="text-xs text-muted-foreground hover:text-foreground"
-                    onClick={() => setSelection((s) => (s.count >= entries.length ? emptySelection() : selectAllIn(entries)))}
+                    onClick={() => {
+                      const selectable = entries.filter((e) => !e.virtualDir);
+                      setSelection((s) => (s.count >= selectable.length ? emptySelection() : selectAllIn(selectable)));
+                    }}
                     title={t("files.gallery_select_all")}
                     aria-label={t("files.gallery_select_all")}
                   >
@@ -324,13 +327,13 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
                   onOpen={openDir}
                   selected={selection.has(e.path)}
                   onToggle={
-                    e.type === "file"
-                      ? (shift) =>
+                    e.virtualDir
+                      ? undefined
+                      : (shift) =>
                           setSelection((s) => {
                             void shift;
                             return toggleInSelection(s, e.path);
                           })
-                      : undefined
                   }
                   onPreview={(entry) => setOpenPath(entry.path)}
                   canWrite={canWrite}
@@ -418,7 +421,10 @@ function Row({
       <td className="w-8 px-4 py-1.5" onClick={(ev) => ev.stopPropagation()}>
         {/* checkbox column keeps selection symmetric with the gallery; fm-ops
             dialogs receive the identical FileSelection model from both views */}
-        {!isDir && onToggle && (
+        {/* fm-view: dirs are selectable too — copy/move/compress/delete all
+            accept them (delete gates on a recursive confirm). Opening a dir
+            stays a row click; the checkbox never navigates. */}
+        {onToggle && (
           <input
             type="checkbox"
             checked={selected}
