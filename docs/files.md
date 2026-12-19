@@ -334,7 +334,12 @@ importing anything else. Rules wave 2 may not break:
   code paths tested to agree; if a third object store returns weird
   `CommonPrefixes`, the simulation tests will keep the fallback honest.
 - `ssh` roots need sshd's SFTP subsystem on the target and the same credentials
-  the Terminal feature uses; agent/key resolution is unchanged.
+  the Terminal feature uses; agent/key resolution is unchanged. Browses reuse
+  the authenticated connection through a keep-alive pool
+  (`FILES_SSH_POOL_*`, `FILES_SSH_POOL_ENABLED=false` restores a fresh
+  connection per call). Reuse re-verifies the pinned host key, the server
+  row's `updatedAt` (credential edits) and soft-deletion on every operation —
+  an endpoint without a host-key pin is never pooled. See `lib/files/ssh-pool.ts`.
 - Range requests on `s3` require `ObjectStore.getRange` (the standard S3
   adapter has it; the `FsObjectStore` fallback does not, and the capability
   flag reflects reality per built store).

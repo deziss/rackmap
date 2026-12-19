@@ -1696,6 +1696,18 @@ FILES_MAX_PREVIEW_MB=32
 # adds no second SSH stack. 1000..120000 ms
 FILES_SSH_TIMEOUT_MS=20000
 
+# SSH file roots: keep-alive connection pool. A warm browse reuses the
+# authenticated connection instead of paying a full handshake per click.
+# Reuse is gated on the pinned host key, Server.updatedAt and soft-deletion
+# being unchanged (re-checked on EVERY reuse); endpoints without a host-key
+# pin are never pooled. false restores a fresh connection per call.
+FILES_SSH_POOL_ENABLED=auto
+# How long an idle pooled connection stays open before being closed.
+# 5000..3600000 ms
+FILES_SSH_POOL_IDLE_TTL_MS=120000
+# Max pooled connections across all servers (LRU eviction beyond it). 1..64
+FILES_SSH_POOL_MAX=8
+
 # Files roots: per-operation cap on a live sftp/local read dir/list. Keeps a
 # hung sshd from parking request workers indefinitely.
 FILES_READ_DIR_TIMEOUT_MS=15000

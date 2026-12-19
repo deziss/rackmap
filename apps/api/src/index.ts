@@ -26,6 +26,7 @@ import { startForecastScheduler, stopForecastScheduler } from "./services/foreca
 import { startReportScheduler, stopReportScheduler } from "./services/reports/scheduler.js";
 import { startComplianceScheduler, stopComplianceScheduler } from "./services/compliance/scheduler.js";
 import { startFilesVersionSweeper, stopFilesVersionSweeper } from "./services/files/prune.js";
+import { closeFileSshPool } from "./lib/files/ssh-pool.js";
 import { startBackupScheduler, stopBackupScheduler } from "./services/files/backup-scheduler.js";
 import { autoInitVaultFromEnv } from "./services/vault.service.js";
 import { autoInitLicenseFromEnv } from "./services/license.service.js";
@@ -127,6 +128,7 @@ async function main() {
     stopComplianceScheduler();
     stopBackupScheduler();
     stopFilesVersionSweeper();
+    closeFileSshPool();
     await stopRunbookBackground({ markOwnFailed: true }).catch((err) => console.error("[shutdown] runbooks:", err));
     // Flush the last trace batch AFTER runbook shutdown, so the spans the
     // shutdown path just produced (hosts cancelled, runs marked lost) go out.

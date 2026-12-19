@@ -10,6 +10,7 @@ import {
 import { notFound, conflict, validationError } from "../../lib/errors.js";
 import { writeAudit, redact, type AuditCtx } from "../../lib/audit.js";
 import { validatePlacement } from "../racks/rack.service.js";
+import { closeFileSshPool } from "../../lib/files/ssh-pool.js";
 import type { ServerCreateInput, ServerUpdateInput, ServerListQuery, ServerDto } from "@inv/shared";
 
 // Single shared select — passwordEnc NEVER included
@@ -453,6 +454,9 @@ export async function updateServer(id: number, input: ServerUpdateInput, ctx: Au
     });
     return s;
   });
+  // Credential/host edits invalidate any pooled Files SSH connection
+  // immediately (the pool also self-invalidates on updatedAt change).
+  closeFileSshPool(id);
   const dto = toDto(updated);
   if (data.ip !== undefined || data.sshPort !== undefined) {
     void runCheck(id).catch(() => {});
@@ -468,6 +472,7 @@ export async function softDeleteServer(id: number, ctx: AuditCtx = {}) {
     prisma.server.update({ where: { id }, data: { deletedAt: new Date() } }),
     writeAudit({ ctx, category: "data", action: "server.delete", entity: "server", entityId: String(id) }),
   ]);
+  closeFileSshPool(id);
 }
 
 export async function restoreServer(id: number, ctx: AuditCtx = {}) {

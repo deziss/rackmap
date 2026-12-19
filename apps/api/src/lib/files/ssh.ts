@@ -1,7 +1,8 @@
 import path from "node:path";
 import { Readable } from "node:stream";
-import type { Client, SFTPWrapper, Stats } from "ssh2";
-import { connectToServer, SshError, sshErrorToHttp } from "../../services/ssh.service.js";
+import type { SFTPWrapper, Stats } from "ssh2";
+import { SshError, sshErrorToHttp } from "../../services/ssh.service.js";
+import { withFileSshSftp, SftpSubsystemUnavailable } from "./ssh-pool.js";
 import {
   VfsConflictError,
   VfsDeniedError,
@@ -52,11 +53,14 @@ import { entryFromDir, entryFromFile, isHiddenName, sortEntries } from "./mapper
  *  - `copy: false` — SSH FP copy is an OpenSSH extension RackMap could not
  *    detect or verify across vendors; a copy would be a GET+PUT through RackMap
  *    (bytes on the wire twice), which belongs in fm-ops' explicit copy flow.
- *  - Every call opens a FRESH connection. No connection cache: a cached ssh2
- *    client is a credential-lifetime-living handle whose host key may go stale
- *    mid-life, and `connectToServer()` re-checks the host-key policy per connect
- *    — that check is exactly what caching would defeat. (Costs a handshake per
- *    browse call; correctness first, the UI batches per directory.)
+ *  - Connections are pooled (see `ssh-pool.ts`): a warm browse reuses the
+ *    authenticated client INSTEAD of paying a full handshake per call. That
+ *    is safe only because the pool re-verifies the pinned host key, the
+ *    Server row's `updatedAt`, and soft-deletion on EVERY reuse, destroys the
+ *    entry when any of them moved, and never pools an endpoint without a
+ *    host-key pin. New connections still go through `connectToServer()` in
+ *    full. `FILES_SSH_POOL_ENABLED=false` restores the old fresh-connection
+ *    behavior exactly.
  */
 
 export interface SshVfsOptions {
@@ -141,39 +145,27 @@ export class SshVfs implements Vfs {
   }
 
   /**
-   * THE ONLY WIRE-TOUCHING FUNCTION in this file: connect, open sftp, run `fn`,
-   * close. Everything below it is pure argument-mapping over an `SFTPWrapper`,
-   * which is what makes the mapping code testable with a fake wrapper and keeps
-   * "what is untested" to this one function (see the report).
+   * THE ONLY WIRE-TOUCHING FUNCTION in this file: obtain an sftp session
+   * (pooled keep-alive — see ssh-pool.ts for the reuse contract), run `fn`,
+   * release. Everything below it is pure argument-mapping over an
+   * `SFTPWrapper`, which is what makes the mapping code testable with a fake
+   * wrapper and keeps "what is untested" to this one function (see the
+   * report). With FILES_SSH_POOL_ENABLED=false this is byte-for-byte the old
+   * "connect per call" behavior.
    */
   private async withSftp<T>(fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
-    let client: Client | undefined;
     try {
-      const conn = await connectToServer(this.o.serverId);
-      client = conn.client;
-      const sftp = await new Promise<SFTPWrapper>((resolve, reject) => {
-        const t = setTimeout(() => reject(new VfsNotSupportedError(
-          "SSH SFTP subsystem unavailable — this server allows exec only",
-        )), Math.max(1000, this.o.opTimeoutMs ?? 15_000));
-        client!.sftp((err, sftpHandle) => {
-          clearTimeout(t);
-          if (err || !sftpHandle) {
-            reject(new VfsNotSupportedError("SSH SFTP subsystem unavailable — this server allows exec only"));
-            return;
-          }
-          resolve(sftpHandle);
-        });
-      });
-      return await fn(sftp);
+      const { result } = await withFileSshSftp(
+        this.o.serverId,
+        this.o.opTimeoutMs ?? 15_000,
+        fn,
+      );
+      return result;
     } catch (err) {
-      if (err instanceof VfsNotSupportedError) throw err;
-      throw sftpFailure(err);
-    } finally {
-      try {
-        client?.end();
-      } catch {
-        /* already gone */
+      if (err instanceof SftpSubsystemUnavailable) {
+        throw new VfsNotSupportedError("SSH SFTP subsystem unavailable — this server allows exec only");
       }
+      throw sftpFailure(err);
     }
   }
 

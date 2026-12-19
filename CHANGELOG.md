@@ -5,6 +5,30 @@ All notable changes to RackMap are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Clicking a directory in Files could crash the whole page.** The roots list
+  computed one `useMemo` *below* its loading/error early returns, so the first
+  render after a cold listing resolved had one more hook than the render before
+  it and React threw (#310). Warm, cache-hit navigations skipped the loading
+  render, which is why it looked random. The memo now sits above the returns.
+
+### Performance
+- **Persistent SSH connections for file browsing.** An `ssh` FileRoot used to
+  pay a full TCP + key-exchange + auth handshake on *every* directory listing —
+  1.5–2.5 s per click to a distant host. A keep-alive pool
+  (`apps/api/src/lib/files/ssh-pool.ts`) now reuses the authenticated
+  connection: a warm listing costs one indexed DB read. Reuse is not a
+  shortcut around verification: every operation re-reads the pinned host-key
+  fingerprint, the server row's `updatedAt` (any credential/host edit
+  invalidates instantly, and the server routes close the entry on top) and
+  soft-deletion state, destroying the connection the moment anything moved.
+  Endpoints without a host-key pin are never pooled. `FILES_SSH_POOL_ENABLED`
+  (default auto), `FILES_SSH_POOL_IDLE_TTL_MS` (default 120000),
+  `FILES_SSH_POOL_MAX` (default 8); `false` restores the old fresh-connection
+  behavior exactly.
+
 ## [1.5.0] — 2026-12-19
 
 ### Added

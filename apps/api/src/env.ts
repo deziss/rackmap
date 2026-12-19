@@ -999,6 +999,18 @@ export const EnvSchema = z.object({
   FILES_MAX_PREVIEW_MB: z.coerce.number().int().min(1).max(1_024).default(32),
   /** SSH connection (ready) timeout for an ssh root. */
   FILES_SSH_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(20_000),
+  /**
+   * Files SSH keep-alive pool (ssh-pool.ts): reuse the authenticated
+   * connection across browse calls instead of paying a full TCP+KEX+auth
+   * handshake per directory. "auto" (default) = pooled everywhere except the
+   * test runner. Reuse NEVER skips verification: every reuse re-compares the
+   * pinned host key and the Server row's updatedAt (docs/files.md §3).
+   */
+  FILES_SSH_POOL_ENABLED: z.enum(["true", "false", "auto"]).optional(),
+  /** A pooled connection idler than this is closed on next touch. */
+  FILES_SSH_POOL_IDLE_TTL_MS: z.coerce.number().int().min(5_000).max(3_600_000).default(120_000),
+  /** Concurrent pooled hosts. LRU-evicted over this, never queued forever. */
+  FILES_SSH_POOL_MAX: z.coerce.number().int().min(1).max(64).default(8),
   /** Per-operation (list/stat/read) timeout against an ssh root. */
   FILES_READ_DIR_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
 
