@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **A backup job backs up a SELECTION, not one path.** `sourcePaths` is now a
+  list (create + PATCH, PATCH replaces the whole list, max 200; `sourcePath` is
+  still accepted and returned as a mirror of `sourcePaths[0]` for one release),
+  because "`/etc/nginx`, `/etc/hosts`, `/var/log/nginx`" is one thing to back
+  up — as three jobs it would be three schedules, three retention windows and
+  three archives to unpack together on the restore. The archive's top level is
+  the paths' **common parent** compared segment-wise (`["etc/nginx"]` archives
+  exactly what it always did; `["etc/nginx","var/log"]` stores both trees
+  root-relative), and copy mode uses the same base, so two selected `logs/`
+  folders cannot land on each other. A selection where one path is inside
+  another (`etc` + `etc/nginx`) is refused: that archives `etc/nginx` twice.
+  **A path that has gone missing is never hidden** — all of them gone fails the
+  run before a byte is written, one gone archives the rest and marks the run
+  `partial` with `stopReason: "source-missing"` plus a `notes` line now stored
+  on the run row, and the preview reports `missing[]` so a form can warn before
+  saving. Nothing about the destination changed, which is the point: local S3,
+  a path on this server, or another server over SFTP all take the same job
+  (`files.md` §15.6).
 - **Recursive search with filters in the Files browser.** A search box in the
   toolbar sweeps a whole root (or just the current folder — "Where" filter)
   server-side: new `GET /api/v1/files/r/:ident/search` walks the tree with

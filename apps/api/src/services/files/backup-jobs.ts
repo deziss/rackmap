@@ -36,7 +36,10 @@
  * `acquired:false` result would throw that requirement away.
  */
 import { Cron } from "croner";
-import { isValidHeartbeatTimeZone, normalizeHeartbeatSchedule } from "@inv/shared";
+import {
+  isValidHeartbeatTimeZone,
+  normalizeHeartbeatSchedule,
+} from "@inv/shared";
 import { Prisma, type FileBackupJob, type FileBackupRun } from "@prisma/client";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
@@ -44,9 +47,16 @@ import { AppError, notFound, validationError } from "../../lib/errors.js";
 import { writeAuditDirect } from "../../lib/audit.js";
 import type { AuditCtx } from "../../lib/audit.js";
 import { parseFilterSpec, type FilterSpec } from "../../lib/file-filters.js";
-import { resolveSensitiveDir, safeFileStem } from "../../lib/safe-storage-dir.js";
+import {
+  resolveSensitiveDir,
+  safeFileStem,
+} from "../../lib/safe-storage-dir.js";
 import { sanitizeRelativePath } from "../../lib/files/paths.js";
-import { safeErrorDetail, VfsConflictError, type Vfs } from "../../lib/files/types.js";
+import {
+  safeErrorDetail,
+  VfsConflictError,
+  type Vfs,
+} from "../../lib/files/types.js";
 import type { ArchiveFormat } from "../../lib/files/archives.js";
 import { openVfs, resolveRoot } from "../files.service.js";
 import { acquireJobLock, releaseJobLock } from "../job-lock.service.js";
@@ -66,7 +76,12 @@ import {
 /* ── validation (shared by create, patch, and the scheduler's arming) ──────── */
 
 export const BACKUP_MODES = ["compressed", "copy"] as const;
-export const BACKUP_FORMATS: ArchiveFormat[] = ["tar", "tar.gz", "tar.zst", "zip"];
+export const BACKUP_FORMATS: ArchiveFormat[] = [
+  "tar",
+  "tar.gz",
+  "tar.zst",
+  "zip",
+];
 
 /** Active tenant as a prisma `where` fragment; 0 = MSP off = no scoping. */
 function tenantFilter(tenantId: number) {
@@ -75,10 +90,92 @@ function tenantFilter(tenantId: number) {
 
 /** Root-relative path, "" allowed (= the root itself). Throws 409 through sanitize. */
 export function cleanBackupPath(raw: unknown, field: string): string {
-  if (typeof raw !== "string") throw validationError(`${field} must be a string`);
-  const trimmed = raw.trim().replace(/^\.?\//, "").replace(/\/+$/, "");
+  if (typeof raw !== "string")
+    throw validationError(`${field} must be a string`);
+  const trimmed = raw
+    .trim()
+    .replace(/^\.?\//, "")
+    .replace(/\/+$/, "");
   const safe = sanitizeRelativePath(trimmed);
   return safe.key;
+}
+
+/**
+ * Ceiling on paths per job. A UI selection is naturally bounded by what fits on
+ * screen (the browser's own selection cap is the transfer route's
+ * `FILES_TRANSFER_MAX_PATHS`, 200 by default), so this is a guard against a
+ * hand-crafted body, not a knob operators need.
+ */
+export const MAX_SOURCE_PATHS = 200;
+
+/**
+ * Normalise a job's source paths: clean each one with the same rules as the
+ * legacy single path, drop exact duplicates (selecting `etc/nginx` twice is one
+ * path, not two, and walking it twice would double the archive), and refuse
+ * nested selections.
+ *
+ * Nesting is refused rather than de-duplicated on purpose: `etc` + `etc/nginx`
+ * would put every nginx file in the archive TWICE under two different names
+ * (`etc/nginx/x` and `nginx/x`), which is exactly the kind of quietly-wrong
+ * archive a backup system must not produce. The error names both paths so the
+ * operator can unselect one. A path that is a strict ancestor of another is
+ * also pointless — the ancestor already covers it.
+ */
+export function cleanBackupPaths(
+  raw: unknown,
+  field = "sourcePaths",
+): string[] {
+  if (!Array.isArray(raw))
+    throw validationError(`${field} must be an array of paths`);
+  if (raw.length === 0)
+    throw validationError(`${field} needs at least one path`);
+  if (raw.length > MAX_SOURCE_PATHS) {
+    throw validationError(
+      `${field} accepts at most ${MAX_SOURCE_PATHS} paths (got ${raw.length})`,
+    );
+  }
+  const out: string[] = [];
+  for (const entry of raw) {
+    const key = cleanBackupPath(entry, field);
+    if (!out.includes(key)) out.push(key);
+  }
+  // "" (the whole root) supersedes every other path; report it as a nesting
+  // conflict instead of silently discarding the operator's other selections.
+  for (const a of out) {
+    for (const b of out) {
+      if (a === b) continue;
+      const nests = a === "" || b === "" || b.startsWith(`${a}/`);
+      if (nests) {
+        throw validationError(
+          `${field} must not nest: "${a || "/"}" already contains "${b || "/"}". A nested selection would archive the inner paths twice under two different names.`,
+        );
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Read a row's source paths. `sourcePaths` is the column of record, but a row
+ * written before that column existed (or a manual insert) only has `sourcePath`,
+ * so the legacy value is the fallback — never "" unless the row genuinely means
+ * "the whole root".
+ */
+export function rowSourcePaths(row: {
+  sourcePaths: Prisma.JsonValue;
+  sourcePath: string;
+}): string[] {
+  const raw = Array.isArray(row.sourcePaths)
+    ? (row.sourcePaths as unknown[])
+    : null;
+  if (!raw || raw.length === 0) return [row.sourcePath];
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") continue;
+    const key = cleanBackupPath(entry, "sourcePaths");
+    if (!out.includes(key)) out.push(key);
+  }
+  return out.length > 0 ? out : [row.sourcePath];
 }
 
 /**
@@ -91,9 +188,18 @@ function cronZone(timezone: string): string | undefined {
   return timezone === "" ? undefined : timezone;
 }
 
-function nextBackupRunInZone(expr: string, timezone: string, from: Date): Date | null {
+function nextBackupRunInZone(
+  expr: string,
+  timezone: string,
+  from: Date,
+): Date | null {
   const tz = cronZone(timezone);
-  return new Cron(expr, { ...(tz ? { timezone: tz } : {}), mode: "5-part", domAndDow: false, paused: true }).nextRun(from);
+  return new Cron(expr, {
+    ...(tz ? { timezone: tz } : {}),
+    mode: "5-part",
+    domAndDow: false,
+    paused: true,
+  }).nextRun(from);
 }
 
 /**
@@ -102,17 +208,32 @@ function nextBackupRunInZone(expr: string, timezone: string, from: Date): Date |
  * route: an operator probing "what would this fire at" is not changing anything,
  * and `* * * * *` has been an honest answer here for a hundred years.
  */
-export function assertBackupSchedule(schedule: string, timezone: string, now = new Date(), strict = true): string {
+export function assertBackupSchedule(
+  schedule: string,
+  timezone: string,
+  now = new Date(),
+  strict = true,
+): string {
   const normalized = normalizeHeartbeatSchedule(schedule);
   if (!normalized.ok) throw validationError(normalized.error);
   const tz = cronZone(timezone);
-  if (timezone !== "" && !isValidHeartbeatTimeZone(timezone)) throw validationError(`Unknown time zone "${timezone}" (use an IANA name like Europe/Berlin, or "" for the server's)`);
+  if (timezone !== "" && !isValidHeartbeatTimeZone(timezone))
+    throw validationError(
+      `Unknown time zone "${timezone}" (use an IANA name like Europe/Berlin, or "" for the server's)`,
+    );
   let cron: Cron;
   try {
     // Same options reports/schedule.ts uses: vixie 5-part with dom AND dow as OR.
-    cron = new Cron(normalized.expr, { ...(tz ? { timezone: tz } : {}), mode: "5-part", domAndDow: false, paused: true });
+    cron = new Cron(normalized.expr, {
+      ...(tz ? { timezone: tz } : {}),
+      mode: "5-part",
+      domAndDow: false,
+      paused: true,
+    });
   } catch (err) {
-    throw validationError(`This schedule cannot be armed: ${(err as Error).message}`);
+    throw validationError(
+      `This schedule cannot be armed: ${(err as Error).message}`,
+    );
   }
   let nexts: Date[] = [];
   try {
@@ -120,7 +241,10 @@ export function assertBackupSchedule(schedule: string, timezone: string, now = n
   } catch {
     nexts = [];
   }
-  if (nexts.length === 0) throw validationError("This schedule never fires (check the expression and the time zone)");
+  if (nexts.length === 0)
+    throw validationError(
+      "This schedule never fires (check the expression and the time zone)",
+    );
   if (strict) {
     if (nexts.length < 2) {
       // One fire in the next 5 years: the interval cannot be proven. Reports
@@ -150,7 +274,11 @@ function formatMs(ms: number): string {
 }
 
 /** Next fire time for the DTO; null when the expression is unusable at runtime. */
-export function nextBackupRun(schedule: string, timezone: string, from = new Date()): Date | null {
+export function nextBackupRun(
+  schedule: string,
+  timezone: string,
+  from = new Date(),
+): Date | null {
   try {
     const normalized = normalizeHeartbeatSchedule(schedule);
     if (!normalized.ok) return null;
@@ -165,18 +293,46 @@ export function describeBackupSchedule(
   schedule: string,
   timezone: string,
   count = 5,
-): { ok: boolean; expr?: string; timezone: string; nextRuns: string[]; minGapMinutes: number | null; error?: string } {
+): {
+  ok: boolean;
+  expr?: string;
+  timezone: string;
+  nextRuns: string[];
+  minGapMinutes: number | null;
+  error?: string;
+} {
   const tzLabel = timezone === "" ? "(server time zone)" : timezone;
   try {
     const normalized = normalizeHeartbeatSchedule(schedule);
-    if (!normalized.ok) return { ok: false, timezone: tzLabel, nextRuns: [], minGapMinutes: null, error: normalized.error };
+    if (!normalized.ok)
+      return {
+        ok: false,
+        timezone: tzLabel,
+        nextRuns: [],
+        minGapMinutes: null,
+        error: normalized.error,
+      };
     if (timezone !== "" && !isValidHeartbeatTimeZone(timezone)) {
-      return { ok: false, timezone: tzLabel, nextRuns: [], minGapMinutes: null, error: `Unknown time zone "${timezone}"` };
+      return {
+        ok: false,
+        timezone: tzLabel,
+        nextRuns: [],
+        minGapMinutes: null,
+        error: `Unknown time zone "${timezone}"`,
+      };
     }
     const now = new Date();
-    const cron = new Cron(normalized.expr, { ...(cronZone(timezone) ? { timezone: cronZone(timezone)! } : {}), mode: "5-part", domAndDow: false, paused: true });
+    const cron = new Cron(normalized.expr, {
+      ...(cronZone(timezone) ? { timezone: cronZone(timezone)! } : {}),
+      mode: "5-part",
+      domAndDow: false,
+      paused: true,
+    });
     const runs = cron.nextRuns(Math.max(1, Math.min(20, count)), now);
-    const gap = runs.length >= 2 ? (runs[1]!.getTime() - runs[0]!.getTime()) / 60_000 : null;
+    const gap =
+      runs.length >= 2
+        ? (runs[1]!.getTime() - runs[0]!.getTime()) / 60_000
+        : null;
     return {
       ok: true,
       expr: normalized.expr,
@@ -184,11 +340,19 @@ export function describeBackupSchedule(
       nextRuns: runs.map((d) => d.toISOString()),
       minGapMinutes: gap === null ? null : Math.round(gap * 10) / 10,
       ...(gap !== null && gap < env.FILES_BACKUP_MIN_INTERVAL_MIN
-        ? { error: `Below the ${env.FILES_BACKUP_MIN_INTERVAL_MIN} minute floor — saving this schedule will be refused (FILES_BACKUP_MIN_INTERVAL_MIN).` }
+        ? {
+            error: `Below the ${env.FILES_BACKUP_MIN_INTERVAL_MIN} minute floor — saving this schedule will be refused (FILES_BACKUP_MIN_INTERVAL_MIN).`,
+          }
         : {}),
     };
   } catch (err) {
-    return { ok: false, timezone: tzLabel, nextRuns: [], minGapMinutes: null, error: (err as Error).message };
+    return {
+      ok: false,
+      timezone: tzLabel,
+      nextRuns: [],
+      minGapMinutes: null,
+      error: (err as Error).message,
+    };
   }
 }
 
@@ -201,6 +365,9 @@ export interface BackupJobDto {
   enabled: boolean;
   sourceRootId: number;
   sourceRootName: string | null;
+  /** Every selected path, archive order. The UI's primary field. */
+  sourcePaths: string[];
+  /** @deprecated Mirrors `sourcePaths[0]`; kept for one release. */
   sourcePath: string;
   destRootId: number;
   destRootName: string | null;
@@ -238,6 +405,7 @@ export interface BackupRunDto {
   archiveKey: string | null;
   error: string | null;
   stopReason: string | null;
+  notes: string[];
   filtersSnapshot: unknown;
   detail?: unknown;
   detailTruncated?: boolean;
@@ -245,8 +413,22 @@ export interface BackupRunDto {
 
 const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
 
+/**
+ * `notes` is JSONB written by this same service, but rows predating the column
+ * (or a hand-edited one) must not take down the runs list, so anything that is
+ * not an array of strings degrades to "no notes".
+ */
+function readRunNotes(value: Prisma.JsonValue): string[] {
+  return Array.isArray(value)
+    ? value.filter((n): n is string => typeof n === "string")
+    : [];
+}
+
 /** Run row → DTO. `detail` is only included when asked for (list views skip it: it is the heavy column). */
-export function runDto(row: FileBackupRun, opts: { detail?: boolean } = {}): BackupRunDto {
+export function runDto(
+  row: FileBackupRun,
+  opts: { detail?: boolean } = {},
+): BackupRunDto {
   return {
     id: row.id,
     jobId: row.jobId,
@@ -261,12 +443,18 @@ export function runDto(row: FileBackupRun, opts: { detail?: boolean } = {}): Bac
     archiveKey: row.archiveKey,
     error: row.error,
     stopReason: row.stopReason,
+    notes: readRunNotes(row.notes),
     filtersSnapshot: row.filtersSnapshot ?? null,
-    ...(opts.detail ? { detail: row.detailJson ?? [], detailTruncated: row.detailTruncated } : {}),
+    ...(opts.detail
+      ? { detail: row.detailJson ?? [], detailTruncated: row.detailTruncated }
+      : {}),
   };
 }
 
-type JobWithRoots = FileBackupJob & { sourceRoot: { name: string } | null; destRoot: { name: string } | null };
+type JobWithRoots = FileBackupJob & {
+  sourceRoot: { name: string } | null;
+  destRoot: { name: string } | null;
+};
 
 export function jobDto(row: JobWithRoots): BackupJobDto {
   return {
@@ -276,6 +464,7 @@ export function jobDto(row: JobWithRoots): BackupJobDto {
     enabled: row.enabled,
     sourceRootId: row.sourceRootId,
     sourceRootName: row.sourceRoot?.name ?? null,
+    sourcePaths: rowSourcePaths(row),
     sourcePath: row.sourcePath,
     destRootId: row.destRootId,
     destRootName: row.destRoot?.name ?? null,
@@ -299,14 +488,18 @@ export function jobDto(row: JobWithRoots): BackupJobDto {
   };
 }
 
-const jobInclude = { sourceRoot: { select: { name: true } }, destRoot: { select: { name: true } } } as const;
+const jobInclude = {
+  sourceRoot: { select: { name: true } },
+  destRoot: { select: { name: true } },
+} as const;
 
 /* ── input schema (service-side: routes validate shape, this owns semantics) ─ */
 
 export interface BackupJobInput {
   name: string;
   sourceRootId: number;
-  sourcePath: string;
+  /** Selected paths. Routes may still send the legacy single `sourcePath`. */
+  sourcePaths: readonly string[];
   destRootId: number;
   destPath: string;
   mode?: "compressed" | "copy";
@@ -319,7 +512,15 @@ export interface BackupJobInput {
   enabled?: boolean;
 }
 
-export type BackupJobPatch = Partial<BackupJobInput>;
+/**
+ * A patch is partial EXCEPT that `sourcePaths`, when present, replaces the whole
+ * selection (there is no sensible "add one path" merge for a set the browser
+ * picked). Legacy callers sending a single `sourcePath` are translated by the
+ * route, so the service sees one shape.
+ */
+export type BackupJobPatch = Partial<Omit<BackupJobInput, "sourcePaths">> & {
+  sourcePaths?: readonly string[];
+};
 
 /**
  * Everything a create/patch shares: normalize paths, run the spec through the
@@ -327,16 +528,24 @@ export type BackupJobPatch = Partial<BackupJobInput>;
  * tenant and that the destination can receive writes at all. Returns rows +
  * canonical values; nothing is written by this function.
  */
-async function resolveJobFields(input: BackupJobInput, tenantId: number, strictSchedule: boolean) {
+async function resolveJobFields(
+  input: BackupJobInput,
+  tenantId: number,
+  strictSchedule: boolean,
+) {
   const name = input.name.trim();
-  if (!name || name.length > 120) throw validationError("name must be 1-120 characters");
+  if (!name || name.length > 120)
+    throw validationError("name must be 1-120 characters");
   const mode = input.mode ?? "compressed";
-  if (!BACKUP_MODES.includes(mode)) throw validationError(`mode must be one of ${BACKUP_MODES.join(", ")}`);
+  if (!BACKUP_MODES.includes(mode))
+    throw validationError(`mode must be one of ${BACKUP_MODES.join(", ")}`);
   const format = input.format ?? "tar.gz";
-  if (!BACKUP_FORMATS.includes(format)) throw validationError(`format must be one of ${BACKUP_FORMATS.join(", ")}`);
+  if (!BACKUP_FORMATS.includes(format))
+    throw validationError(`format must be one of ${BACKUP_FORMATS.join(", ")}`);
   const keep = input.keep ?? 14;
-  if (!Number.isInteger(keep) || keep < 0 || keep > 10_000) throw validationError("keep must be 0-10000 (0 = keep everything)");
-  const sourcePath = cleanBackupPath(input.sourcePath, "sourcePath");
+  if (!Number.isInteger(keep) || keep < 0 || keep > 10_000)
+    throw validationError("keep must be 0-10000 (0 = keep everything)");
+  const sourcePaths = cleanBackupPaths(input.sourcePaths);
   const destPath = cleanBackupPath(input.destPath, "destPath");
 
   let spec: FilterSpec;
@@ -347,35 +556,67 @@ async function resolveJobFields(input: BackupJobInput, tenantId: number, strictS
     throw validationError((err as Error).message);
   }
   const limits = resolveJobLimits(input.options ?? null);
-  const schedule = assertBackupSchedule(input.schedule, input.timezone ?? "", new Date(), strictSchedule);
+  const schedule = assertBackupSchedule(
+    input.schedule,
+    input.timezone ?? "",
+    new Date(),
+    strictSchedule,
+  );
 
   // Both roots must exist for THIS tenant; a job may not point at another
   // tenant's root even by guessing ids.
-  const source = await prisma.fileRoot.findFirst({ where: { id: input.sourceRootId, ...tenantFilter(tenantId) } });
+  const source = await prisma.fileRoot.findFirst({
+    where: { id: input.sourceRootId, ...tenantFilter(tenantId) },
+  });
   if (!source) throw notFound("Source file root");
-  const dest = await prisma.fileRoot.findFirst({ where: { id: input.destRootId, ...tenantFilter(tenantId) } });
+  const dest = await prisma.fileRoot.findFirst({
+    where: { id: input.destRootId, ...tenantFilter(tenantId) },
+  });
   if (!dest) throw notFound("Destination file root");
   if (dest.readOnly) {
     // Same honesty as the mutation routes: it is the ROOT that refuses, and the
     // operator has to know to flip its flag rather than hunt for a permission.
-    throw new VfsConflictError(`Destination root "${dest.name}" is read-only: RackMap will not write backups into it.`);
+    throw new VfsConflictError(
+      `Destination root "${dest.name}" is read-only: RackMap will not write backups into it.`,
+    );
   }
   if (dest.kind === "s3") {
     // Not a refusal — a contract statement (the local root's base path is a
     // bucket PREFIX whose root object cannot be created, docs/files.md §9).
     // The engine already skips rotation for destPath "" and says so in the run.
   }
-  if (source.id === dest.id && destPath !== "" && (destPath === sourcePath || destPath.startsWith(`${sourcePath}/`))) {
-    // Rotating a job's own source subtree would let keep-N deletes eat the data
-    // being backed up as soon as the archive lands inside it.
-    throw validationError("destPath must not be inside sourcePath — a job that backs a directory up into itself would rotate the source away.");
+  // The self-rotation guard has to consider EVERY selected path now: an output
+  // directory inside ANY of them would let keep-N deletes eat the data being
+  // backed up as soon as the first archive lands.
+  const inside = sourcePaths.find(
+    (sp) => destPath === sp || destPath.startsWith(`${sp}/`),
+  );
+  if (source.id === dest.id && destPath !== "" && inside !== undefined) {
+    throw validationError(
+      `destPath must not be inside a source path ("${inside}") — a job that backs a directory up into itself would rotate the source away.`,
+    );
   }
-  return { name, mode, format, keep, sourcePath, destPath, spec, schedule, source, dest, limits, timezone: input.timezone ?? "" };
+  return {
+    name,
+    mode,
+    format,
+    keep,
+    sourcePaths,
+    destPath,
+    spec,
+    schedule,
+    source,
+    dest,
+    limits,
+    timezone: input.timezone ?? "",
+  };
 }
 
 /* ── CRUD ──────────────────────────────────────────────────────────────────── */
 
-export async function listBackupJobs(tenantId: number): Promise<BackupJobDto[]> {
+export async function listBackupJobs(
+  tenantId: number,
+): Promise<BackupJobDto[]> {
   const rows = await prisma.fileBackupJob.findMany({
     where: tenantFilter(tenantId),
     orderBy: { name: "asc" },
@@ -384,14 +625,25 @@ export async function listBackupJobs(tenantId: number): Promise<BackupJobDto[]> 
   return rows.map(jobDto);
 }
 
-export async function getBackupJob(id: number, tenantId: number): Promise<BackupJobDto> {
-  const row = await prisma.fileBackupJob.findFirst({ where: { id, ...tenantFilter(tenantId) }, include: jobInclude });
+export async function getBackupJob(
+  id: number,
+  tenantId: number,
+): Promise<BackupJobDto> {
+  const row = await prisma.fileBackupJob.findFirst({
+    where: { id, ...tenantFilter(tenantId) },
+    include: jobInclude,
+  });
   if (!row) throw notFound("Backup job");
   return jobDto(row);
 }
 
-async function loadJobRow(id: number, tenantId: number): Promise<FileBackupJob> {
-  const row = await prisma.fileBackupJob.findFirst({ where: { id, ...tenantFilter(tenantId) } });
+async function loadJobRow(
+  id: number,
+  tenantId: number,
+): Promise<FileBackupJob> {
+  const row = await prisma.fileBackupJob.findFirst({
+    where: { id, ...tenantFilter(tenantId) },
+  });
   if (!row) throw notFound("Backup job");
   return row;
 }
@@ -400,7 +652,12 @@ async function loadJobRow(id: number, tenantId: number): Promise<FileBackupJob> 
 async function uniqueStem(tenantId: number, name: string): Promise<string> {
   const base = safeFileStem(name, 60);
   const taken = new Set(
-    (await prisma.fileBackupJob.findMany({ where: tenantFilter(tenantId), select: { stem: true } })).map((r) => r.stem),
+    (
+      await prisma.fileBackupJob.findMany({
+        where: tenantFilter(tenantId),
+        select: { stem: true },
+      })
+    ).map((r) => r.stem),
   );
   if (!taken.has(base)) return base;
   for (let n = 2; n < 1000; n++) {
@@ -410,7 +667,11 @@ async function uniqueStem(tenantId: number, name: string): Promise<string> {
   throw validationError("Could not derive a unique output name for this job");
 }
 
-export async function createBackupJob(input: BackupJobInput, ctx: AuditCtx, tenantId: number): Promise<BackupJobDto> {
+export async function createBackupJob(
+  input: BackupJobInput,
+  ctx: AuditCtx,
+  tenantId: number,
+): Promise<BackupJobDto> {
   const f = await resolveJobFields(input, tenantId, true);
   const stem = await uniqueStem(tenantId, f.name);
   const row = await prisma.fileBackupJob
@@ -420,16 +681,24 @@ export async function createBackupJob(input: BackupJobInput, ctx: AuditCtx, tena
         name: f.name,
         enabled: input.enabled ?? true,
         sourceRootId: f.source.id,
-        sourcePath: f.sourcePath,
+        // Column of record plus the deprecated mirror, always in sync.
+        sourcePaths: JSON.parse(
+          JSON.stringify(f.sourcePaths),
+        ) as Prisma.InputJsonValue,
+        sourcePath: f.sourcePaths[0] ?? "",
         destRootId: f.dest.id,
         destPath: f.destPath,
         mode: f.mode,
         format: f.format,
         keep: f.keep,
-        filtersJson: JSON.parse(JSON.stringify(f.spec)) as Prisma.InputJsonValue,
+        filtersJson: JSON.parse(
+          JSON.stringify(f.spec),
+        ) as Prisma.InputJsonValue,
         schedule: f.schedule,
         timezone: f.timezone,
-        optionsJson: input.options ? (JSON.parse(JSON.stringify(input.options)) as Prisma.InputJsonValue) : undefined,
+        optionsJson: input.options
+          ? (JSON.parse(JSON.stringify(input.options)) as Prisma.InputJsonValue)
+          : undefined,
         stem,
         nextRunAt: nextBackupRun(f.schedule, f.timezone),
       },
@@ -437,7 +706,11 @@ export async function createBackupJob(input: BackupJobInput, ctx: AuditCtx, tena
     })
     .catch((err: unknown) => {
       if ((err as { code?: string }).code === "P2002") {
-        throw new AppError("CONFLICT", `A backup job named "${f.name}" already exists`, 409);
+        throw new AppError(
+          "CONFLICT",
+          `A backup job named "${f.name}" already exists`,
+          409,
+        );
       }
       throw err;
     });
@@ -453,14 +726,22 @@ export async function createBackupJob(input: BackupJobInput, ctx: AuditCtx, tena
   return jobDto(row);
 }
 
-export async function updateBackupJob(id: number, patch: BackupJobPatch, ctx: AuditCtx, tenantId: number): Promise<BackupJobDto> {
+export async function updateBackupJob(
+  id: number,
+  patch: BackupJobPatch,
+  ctx: AuditCtx,
+  tenantId: number,
+): Promise<BackupJobDto> {
   const existing = await loadJobRow(id, tenantId);
   // A patch is joined onto the stored row, so semantics are validated against
   // the COMPLETE job (a schedule edit must still respect the stored timezone…).
   const merged: BackupJobInput = {
     name: patch.name ?? existing.name,
     sourceRootId: patch.sourceRootId ?? existing.sourceRootId,
-    sourcePath: patch.sourcePath ?? existing.sourcePath,
+    // An explicit array replaces the selection wholesale; omitting it keeps the
+    // stored set (a patch that only edits the schedule must not narrow the job
+    // to one path, which is what reading the legacy mirror would have done).
+    sourcePaths: patch.sourcePaths ?? rowSourcePaths(existing),
     destRootId: patch.destRootId ?? existing.destRootId,
     destPath: patch.destPath ?? existing.destPath,
     mode: patch.mode ?? (existing.mode === "copy" ? "copy" : "compressed"),
@@ -469,7 +750,10 @@ export async function updateBackupJob(id: number, patch: BackupJobPatch, ctx: Au
     filters: patch.filters ?? existing.filtersJson,
     schedule: patch.schedule ?? existing.schedule,
     timezone: patch.timezone ?? existing.timezone,
-    options: patch.options === undefined ? ((existing.optionsJson ?? null) as unknown as JobOptions | null) : patch.options,
+    options:
+      patch.options === undefined
+        ? ((existing.optionsJson ?? null) as unknown as JobOptions | null)
+        : patch.options,
     enabled: patch.enabled ?? existing.enabled,
   };
   const f = await resolveJobFields(merged, tenantId, true);
@@ -481,7 +765,10 @@ export async function updateBackupJob(id: number, patch: BackupJobPatch, ctx: Au
       name: f.name,
       enabled: merged.enabled,
       sourceRootId: f.source.id,
-      sourcePath: f.sourcePath,
+      sourcePaths: JSON.parse(
+        JSON.stringify(f.sourcePaths),
+      ) as Prisma.InputJsonValue,
+      sourcePath: f.sourcePaths[0] ?? "",
       destRootId: f.dest.id,
       destPath: f.destPath,
       mode: f.mode,
@@ -490,7 +777,9 @@ export async function updateBackupJob(id: number, patch: BackupJobPatch, ctx: Au
       filtersJson: JSON.parse(JSON.stringify(f.spec)) as Prisma.InputJsonValue,
       schedule: f.schedule,
       timezone: f.timezone,
-      optionsJson: merged.options ? (JSON.parse(JSON.stringify(merged.options)) as Prisma.InputJsonValue) : Prisma.DbNull,
+      optionsJson: merged.options
+        ? (JSON.parse(JSON.stringify(merged.options)) as Prisma.InputJsonValue)
+        : Prisma.DbNull,
       // nextRunAt recomputed only when the schedule moved, so a rename does not
       // look like a reschedule in the UI.
       ...(patch.schedule !== undefined || patch.timezone !== undefined
@@ -513,11 +802,21 @@ export async function updateBackupJob(id: number, patch: BackupJobPatch, ctx: Au
   return jobDto(row);
 }
 
-export async function setBackupJobEnabled(id: number, enabled: boolean, ctx: AuditCtx, tenantId: number): Promise<BackupJobDto> {
+export async function setBackupJobEnabled(
+  id: number,
+  enabled: boolean,
+  ctx: AuditCtx,
+  tenantId: number,
+): Promise<BackupJobDto> {
   const existing = await loadJobRow(id, tenantId);
   const row = await prisma.fileBackupJob.update({
     where: { id: existing.id },
-    data: { enabled, nextRunAt: enabled ? nextBackupRun(existing.schedule, existing.timezone) : null },
+    data: {
+      enabled,
+      nextRunAt: enabled
+        ? nextBackupRun(existing.schedule, existing.timezone)
+        : null,
+    },
     include: jobInclude,
   });
   await writeAuditDirect({
@@ -531,7 +830,11 @@ export async function setBackupJobEnabled(id: number, enabled: boolean, ctx: Aud
   return jobDto(row);
 }
 
-export async function deleteBackupJob(id: number, ctx: AuditCtx, tenantId: number): Promise<void> {
+export async function deleteBackupJob(
+  id: number,
+  ctx: AuditCtx,
+  tenantId: number,
+): Promise<void> {
   const existing = await loadJobRow(id, tenantId);
   // Rows go; BYTES DO NOT. Deleting a job must never delete the backups it made
   // — the operator may have renamed the job, or be cleaning up after a move,
@@ -545,7 +848,11 @@ export async function deleteBackupJob(id: number, ctx: AuditCtx, tenantId: numbe
     entity: "file_backup_job",
     entityId: String(existing.id),
     before: auditJobShape(existing),
-    after: { name: existing.name, runsDeleted: true, outputFilesDeleted: false },
+    after: {
+      name: existing.name,
+      runsDeleted: true,
+      outputFilesDeleted: false,
+    },
   });
 }
 
@@ -555,7 +862,7 @@ function auditJobShape(row: FileBackupJob): Record<string, unknown> {
     name: row.name,
     enabled: row.enabled,
     sourceRootId: row.sourceRootId,
-    sourcePath: row.sourcePath,
+    sourcePaths: rowSourcePaths(row),
     destRootId: row.destRootId,
     destPath: row.destPath,
     mode: row.mode,
@@ -579,18 +886,25 @@ export async function listBackupRuns(
   // Keyset (id < before) rather than OFFSET: runs are append-only, so the page
   // boundary cannot shift under an insert the way an offset page does.
   const rows = await prisma.fileBackupRun.findMany({
-    where: { jobId: job.id, ...(opts.before ? { id: { lt: opts.before } } : {}) },
+    where: {
+      jobId: job.id,
+      ...(opts.before ? { id: { lt: opts.before } } : {}),
+    },
     orderBy: { id: "desc" },
     take: limit + 1,
   });
   const page = rows.slice(0, limit);
   return {
     runs: page.map((r) => runDto(r)),
-    nextBefore: rows.length > limit ? (page[page.length - 1]?.id ?? null) : null,
+    nextBefore:
+      rows.length > limit ? (page[page.length - 1]?.id ?? null) : null,
   };
 }
 
-export async function getBackupRun(runId: number, tenantId: number): Promise<BackupRunDto> {
+export async function getBackupRun(
+  runId: number,
+  tenantId: number,
+): Promise<BackupRunDto> {
   // The JOIN is the tenant check: a run is reachable exactly when its job is.
   const row = await prisma.fileBackupRun.findFirst({
     where: { id: runId, job: tenantFilter(tenantId) },
@@ -604,7 +918,8 @@ export async function getBackupRun(runId: number, tenantId: number): Promise<Bac
 export interface BackupPreviewRequest {
   tenantId: number;
   sourceRootId: number;
-  sourcePath: unknown;
+  /** One path or several; a bare string is still accepted (the legacy shape). */
+  sourcePaths: unknown;
   filters: unknown;
   options?: JobOptions | null;
   /** Bounded sample size; the route pins it to 50 per the brief. */
@@ -613,9 +928,14 @@ export interface BackupPreviewRequest {
 }
 
 export async function previewBackupJob(req: BackupPreviewRequest) {
-  const root = await prisma.fileRoot.findFirst({ where: { id: req.sourceRootId, ...tenantFilter(req.tenantId) } });
+  const root = await prisma.fileRoot.findFirst({
+    where: { id: req.sourceRootId, ...tenantFilter(req.tenantId) },
+  });
   if (!root) throw notFound("Source file root");
-  const sourcePath = cleanBackupPath(req.sourcePath, "sourcePath");
+  const sourcePaths =
+    typeof req.sourcePaths === "string"
+      ? cleanBackupPaths([req.sourcePaths])
+      : cleanBackupPaths(req.sourcePaths);
   let spec: FilterSpec;
   try {
     spec = parseFilterSpec(req.filters);
@@ -625,8 +945,12 @@ export async function previewBackupJob(req: BackupPreviewRequest) {
   }
   const vfs = await openVfs(root, { forWrite: false });
   const limits = resolveJobLimits(req.options ?? null);
-  const preview = await previewMatch(vfs, sourcePath, spec, {
-    limits: { includeHidden: limits.includeHidden, maxFiles: limits.maxFiles, maxBytes: limits.maxBytes },
+  const preview = await previewMatch(vfs, sourcePaths, spec, {
+    limits: {
+      includeHidden: limits.includeHidden,
+      maxFiles: limits.maxFiles,
+      maxBytes: limits.maxBytes,
+    },
     sampleMax: req.sampleMax ?? 50,
     signal: req.signal,
   });
@@ -638,10 +962,13 @@ export async function previewBackupJob(req: BackupPreviewRequest) {
     truncated: preview.truncated,
     dirsPruned: preview.dirsPruned,
     stopReason: preview.stopReason,
+    // Selected paths that do not exist right now. The form shows these beside
+    // the totals: "matches 1,204 files" is a lie if two of four paths are gone.
+    missing: preview.missing,
     describe: preview.describe,
     rootId: root.id,
     rootName: root.name,
-    sourcePath,
+    sourcePaths,
   };
 }
 
@@ -654,7 +981,7 @@ export async function previewBackupJobById(id: number, tenantId: number) {
   const preview = await previewBackupJob({
     tenantId,
     sourceRootId: row.sourceRootId,
-    sourcePath: row.sourcePath,
+    sourcePaths: rowSourcePaths(row),
     filters: row.filtersJson,
     options: (row.optionsJson ?? null) as unknown as JobOptions | null,
   });
@@ -686,7 +1013,10 @@ export interface RunSummary {
  * failed before enumerating ANYTHING has no counts, and writing 0 there would
  * claim "it looked and found nothing" instead of "it never got that far".
  */
-type LiteResult = Omit<RunResult, "matched" | "copied" | "skipped" | "bytesIn" | "bytesOut"> & {
+type LiteResult = Omit<
+  RunResult,
+  "matched" | "copied" | "skipped" | "bytesIn" | "bytesOut"
+> & {
   matched: number | null;
   copied: number | null;
   skipped: number | null;
@@ -717,7 +1047,11 @@ export function backupJobLockName(jobId: number): string {
 }
 
 /** Test seam: fire a job with an explicit trigger actor. */
-export async function runBackupJobById(jobId: number, trigger: BackupTrigger, ctx: AuditCtx): Promise<RunSummary> {
+export async function runBackupJobById(
+  jobId: number,
+  trigger: BackupTrigger,
+  ctx: AuditCtx,
+): Promise<RunSummary> {
   const row = await prisma.fileBackupJob.findUnique({ where: { id: jobId } });
   if (!row) throw notFound("Backup job");
   return runBackupJob(row, trigger, ctx);
@@ -729,18 +1063,34 @@ export async function runBackupJobById(jobId: number, trigger: BackupTrigger, ct
  * row carries the verdict and this returns it (only a missing lease-row insert
  * can throw, which is a database that is down and belongs in the callee).
  */
-export async function runBackupJob(job: FileBackupJob, trigger: BackupTrigger, ctx: AuditCtx): Promise<RunSummary> {
+export async function runBackupJob(
+  job: FileBackupJob,
+  trigger: BackupTrigger,
+  ctx: AuditCtx,
+): Promise<RunSummary> {
   const startedAt = new Date();
 
   // ── overlap: never queue, always record ──────────────────────────────────
   if (inFlight.has(job.id)) {
-    return recordOverlap(job, trigger, ctx, startedAt, "this process is already running this job");
+    return recordOverlap(
+      job,
+      trigger,
+      ctx,
+      startedAt,
+      "this process is already running this job",
+    );
   }
   const lockName = backupJobLockName(job.id);
   const leaseMs = Math.max(env.JOB_LOCK_TTL_MS, 60_000);
   const held = await acquireJobLock(lockName, leaseMs);
   if (!held) {
-    return recordOverlap(job, trigger, ctx, startedAt, "another RackMap instance (or the previous run) still holds the job lock");
+    return recordOverlap(
+      job,
+      trigger,
+      ctx,
+      startedAt,
+      "another RackMap instance (or the previous run) still holds the job lock",
+    );
   }
 
   // The lease and the in-process marker are released in ONE finally, whatever
@@ -753,17 +1103,31 @@ export async function runBackupJob(job: FileBackupJob, trigger: BackupTrigger, c
   } finally {
     inFlight.delete(job.id);
     await releaseJobLock(lockName).catch((err) =>
-      console.error(`[files-backup] ${lockName}: release failed, lease will expire on its own:`, err),
+      console.error(
+        `[files-backup] ${lockName}: release failed, lease will expire on its own:`,
+        err,
+      ),
     );
   }
 }
 
-async function executeLockedRun(job: FileBackupJob, trigger: BackupTrigger, ctx: AuditCtx, startedAt: Date): Promise<RunSummary> {
+async function executeLockedRun(
+  job: FileBackupJob,
+  trigger: BackupTrigger,
+  ctx: AuditCtx,
+  startedAt: Date,
+): Promise<RunSummary> {
   // The snapshot is taken HERE, before any byte moves: a later edit of
   // filtersJson must not rewrite what this run was about.
-  const snapshot = (job.filtersJson ?? undefined) as Prisma.InputJsonValue | undefined;
+  const snapshot = (job.filtersJson ?? undefined) as
+    Prisma.InputJsonValue | undefined;
   const run = await prisma.fileBackupRun.create({
-    data: { jobId: job.id, status: "running", startedAt, filtersSnapshot: snapshot },
+    data: {
+      jobId: job.id,
+      status: "running",
+      startedAt,
+      filtersSnapshot: snapshot,
+    },
   });
 
   let result: LiteResult;
@@ -772,21 +1136,32 @@ async function executeLockedRun(job: FileBackupJob, trigger: BackupTrigger, ctx:
   try {
     // re-validate at run time: a root's config (base path, prefix, readonly)
     // can have changed under a job that was valid at save time.
-    sourceVfs = await openVfs(await loadRootRow(job.sourceRootId), { forWrite: false });
+    sourceVfs = await openVfs(await loadRootRow(job.sourceRootId), {
+      forWrite: false,
+    });
     const destRow = await loadRootRow(job.destRootId);
-    if (destRow.readOnly) throw new VfsConflictError(`Destination root "${destRow.name}" became read-only; the run was refused before writing anything.`);
+    if (destRow.readOnly)
+      throw new VfsConflictError(
+        `Destination root "${destRow.name}" became read-only; the run was refused before writing anything.`,
+      );
     destVfs = await openVfs(destRow, { forWrite: true });
 
     const abort = new AbortController();
     const timeoutMin = env.FILES_BACKUP_TIMEOUT_MIN;
-    const timer = setTimeout(() => abort.abort(new Error(`exceeded FILES_BACKUP_TIMEOUT_MIN=${timeoutMin}`)), timeoutMin * 60_000);
+    const timer = setTimeout(
+      () =>
+        abort.abort(
+          new Error(`exceeded FILES_BACKUP_TIMEOUT_MIN=${timeoutMin}`),
+        ),
+      timeoutMin * 60_000,
+    );
     timer.unref?.();
     let executed: RunResult;
     try {
       executed = await runBackup({
         sourceVfs,
         destVfs,
-        sourcePath: job.sourcePath,
+        sourcePaths: rowSourcePaths(job),
         destPath: job.destPath,
         mode: job.mode === "copy" ? "copy" : "compressed",
         format: job.format as ArchiveFormat,
@@ -823,7 +1198,12 @@ async function executeLockedRun(job: FileBackupJob, trigger: BackupTrigger, ctx:
   // ── rotation, still inside the lease (runBackupJob holds it until the whole
   // method returns): two replicas must never rotate the same output directory.
   // ok/partial only — a failed run has no trustworthy new output to anchor on. ─
-  let rotations: { deleted: string[]; failed: Array<{ key: string; error: string }>; kept: number; skippedReason: string | null } | null = null;
+  let rotations: {
+    deleted: string[];
+    failed: Array<{ key: string; error: string }>;
+    kept: number;
+    skippedReason: string | null;
+  } | null = null;
   if ((result.status === "ok" || result.status === "partial") && destVfs) {
     try {
       rotations = await rotateJobOutputs({
@@ -857,8 +1237,11 @@ async function executeLockedRun(job: FileBackupJob, trigger: BackupTrigger, ctx:
     archiveKey: job.mode === "copy" ? null : result.output,
     error: result.error,
     stopReason: result.stopReason,
-    detailJson: (result.detail.length ? (JSON.parse(JSON.stringify(result.detail)) as Prisma.InputJsonValue) : Prisma.DbNull),
+    detailJson: result.detail.length
+      ? (JSON.parse(JSON.stringify(result.detail)) as Prisma.InputJsonValue)
+      : Prisma.DbNull,
     detailTruncated: result.detailTruncated,
+    notes: JSON.parse(JSON.stringify(result.notes)) as Prisma.InputJsonValue,
   };
   await prisma.fileBackupRun.update({ where: { id: run.id }, data: update });
 
@@ -873,7 +1256,9 @@ async function executeLockedRun(job: FileBackupJob, trigger: BackupTrigger, ctx:
       lastError: result.error ? safeErrorDetail(result.error) : null,
       lastOutput: result.output,
       consecutiveFailures,
-      nextRunAt: job.enabled ? nextBackupRun(job.schedule, job.timezone, finishedAt) : job.nextRunAt,
+      nextRunAt: job.enabled
+        ? nextBackupRun(job.schedule, job.timezone, finishedAt)
+        : job.nextRunAt,
     },
   });
 
@@ -919,7 +1304,12 @@ async function executeLockedRun(job: FileBackupJob, trigger: BackupTrigger, ctx:
       sha256: result.sha256,
       error: result.error ? safeErrorDetail(result.error) : null,
       rotation: rotations
-        ? { deleted: rotations.deleted.length, failed: rotations.failed.length, kept: rotations.kept, skipped: rotations.skippedReason }
+        ? {
+            deleted: rotations.deleted.length,
+            failed: rotations.failed.length,
+            kept: rotations.kept,
+            skipped: rotations.skippedReason,
+          }
         : null,
       versioned: versioning,
     },
@@ -933,8 +1323,20 @@ async function executeLockedRun(job: FileBackupJob, trigger: BackupTrigger, ctx:
       action: "trigger",
       dedupKey: `rackmap:files:backup:${job.id}`,
       title: `Backup job "${job.name}" has failed ${consecutiveFailures} time(s)`,
-      summary: `Last run ${startedAt.toISOString()} (${job.mode}${job.mode === "compressed" ? `/${job.format}` : ""}) from root ${job.sourceRootId}:${job.sourcePath || "/"} into ${job.destRootId}:${job.destPath || "/"} — ${safeErrorDetail(result.error ?? "no detail")}`,
-      payload: { jobId: job.id, runId: run.id, consecutiveFailures, stopReason: result.stopReason, trigger },
+      summary: `Last run ${startedAt.toISOString()} (${job.mode}${job.mode === "compressed" ? `/${job.format}` : ""}) from root ${job.sourceRootId}:${rowSourcePaths(
+        job,
+      )
+        .map((p) => p || "/")
+        .join(
+          ", ",
+        )} into ${job.destRootId}:${job.destPath || "/"} — ${safeErrorDetail(result.error ?? "no detail")}`,
+      payload: {
+        jobId: job.id,
+        runId: run.id,
+        consecutiveFailures,
+        stopReason: result.stopReason,
+        trigger,
+      },
     }).catch((err) => console.error("[files-backup] alert failed:", err));
   } else if (job.consecutiveFailures >= env.FILES_BACKUP_ALERT_AFTER_FAILURES) {
     // Close the incident we opened, and only then: emitting a resolve for a job
@@ -947,7 +1349,9 @@ async function executeLockedRun(job: FileBackupJob, trigger: BackupTrigger, ctx:
       title: `Backup job "${job.name}" succeeded`,
       summary: `Run ${run.id} finished ${result.status} at ${finishedAt.toISOString()} (${result.copied} file(s), ${toStr(result.bytesOut)} bytes).`,
       payload: { jobId: job.id, runId: run.id },
-    }).catch((err) => console.error("[files-backup] resolve alert failed:", err));
+    }).catch((err) =>
+      console.error("[files-backup] resolve alert failed:", err),
+    );
   }
 
   console.log(
@@ -958,7 +1362,11 @@ async function executeLockedRun(job: FileBackupJob, trigger: BackupTrigger, ctx:
 
 function withAbortReason(result: LiteResult): LiteResult {
   if (result.status === "ok") return result;
-  return { ...result, stopReason: result.stopReason ?? "deadline", error: result.error ?? "run exceeded the wall clock cap" };
+  return {
+    ...result,
+    stopReason: result.stopReason ?? "deadline",
+    error: result.error ?? "run exceeded the wall clock cap",
+  };
 }
 
 /**
@@ -969,7 +1377,13 @@ function withAbortReason(result: LiteResult): LiteResult {
  * — we never held it, and releasing a lease we do not own would be the
  * actual damage this policy exists to avoid.
  */
-async function recordOverlap(job: FileBackupJob, trigger: BackupTrigger, ctx: AuditCtx, startedAt: Date, reason: string): Promise<RunSummary> {
+async function recordOverlap(
+  job: FileBackupJob,
+  trigger: BackupTrigger,
+  ctx: AuditCtx,
+  startedAt: Date,
+  reason: string,
+): Promise<RunSummary> {
   const run = await prisma.fileBackupRun.create({
     data: {
       jobId: job.id,
@@ -983,7 +1397,11 @@ async function recordOverlap(job: FileBackupJob, trigger: BackupTrigger, ctx: Au
   });
   await prisma.fileBackupJob.update({
     where: { id: job.id },
-    data: { lastRunAt: startedAt, lastStatus: "skipped-overlap", lastError: `Skipped: ${reason}` },
+    data: {
+      lastRunAt: startedAt,
+      lastStatus: "skipped-overlap",
+      lastError: `Skipped: ${reason}`,
+    },
   });
   await trimRunHistory(job.id);
   await writeAuditDirect({
@@ -992,7 +1410,13 @@ async function recordOverlap(job: FileBackupJob, trigger: BackupTrigger, ctx: Au
     action: "file.backup_run",
     entity: "file_backup_run",
     entityId: String(run.id),
-    after: { jobId: job.id, jobName: job.name, trigger, status: "skipped-overlap", reason },
+    after: {
+      jobId: job.id,
+      jobName: job.name,
+      trigger,
+      status: "skipped-overlap",
+      reason,
+    },
   });
   console.log(`[files-backup] "${job.name}" trigger skipped (already running)`);
   return {
@@ -1033,7 +1457,9 @@ async function maybeVersionOutput(args: {
   if (est > env.FILES_VERSION_MAX_BYTES) {
     return `skipped:archive-larger-than-FILES_VERSION_MAX_BYTES(${env.FILES_VERSION_MAX_BYTES})`;
   }
-  const destRow = await prisma.fileRoot.findUnique({ where: { id: job.destRootId } });
+  const destRow = await prisma.fileRoot.findUnique({
+    where: { id: job.destRootId },
+  });
   if (!destRow || destRow.kind === "s3") {
     // An s3 bucket keeps its OWN history; RackMap must not superimpose a second
     // version log on an object whose versioning the bucket already provides
@@ -1095,8 +1521,13 @@ async function trimRunHistory(jobId: number): Promise<void> {
     select: { id: true },
   });
   if (cutoff.length === 0) return;
-  const res = await prisma.fileBackupRun.deleteMany({ where: { id: { in: cutoff.map((r) => r.id) } } });
-  if (res.count > 0) console.log(`[files-backup] job ${jobId}: run history trimmed by ${res.count} (FILES_BACKUP_RUN_KEEP=${keep})`);
+  const res = await prisma.fileBackupRun.deleteMany({
+    where: { id: { in: cutoff.map((r) => r.id) } },
+  });
+  if (res.count > 0)
+    console.log(
+      `[files-backup] job ${jobId}: run history trimmed by ${res.count} (FILES_BACKUP_RUN_KEEP=${keep})`,
+    );
 }
 
 /** Scratch archive path, or undefined when no scratch volume is available. */
@@ -1104,7 +1535,9 @@ function backupTempFileFor(job: FileBackupJob, at: Date): string | undefined {
   try {
     return jobTempFile(backupTempDir(), job.stem, at);
   } catch (err) {
-    console.warn(`[files-backup] "${job.name}": no usable FILES_BACKUP_TEMP_DIR (${safeErrorDetail(err)}); streaming directly into the destination`);
+    console.warn(
+      `[files-backup] "${job.name}": no usable FILES_BACKUP_TEMP_DIR (${safeErrorDetail(err)}); streaming directly into the destination`,
+    );
     return undefined;
   }
 }
@@ -1112,7 +1545,10 @@ function backupTempFileFor(job: FileBackupJob, at: Date): string | undefined {
 /** Resolved once per process; resolveSensitiveDir refuses paths inside the checkout. */
 let cachedTempDir: string | undefined;
 export function backupTempDir(): string {
-  cachedTempDir ??= resolveSensitiveDir(env.FILES_BACKUP_TEMP_DIR || undefined, "rackmap-files-backup");
+  cachedTempDir ??= resolveSensitiveDir(
+    env.FILES_BACKUP_TEMP_DIR || undefined,
+    "rackmap-files-backup",
+  );
   return cachedTempDir;
 }
 
@@ -1122,10 +1558,14 @@ export function resetBackupTempDirCache(): void {
 }
 
 const bigintOrNull = (n: number | null | undefined): bigint | null =>
-  n === null || n === undefined || !Number.isFinite(n) ? null : BigInt(Math.round(n));
+  n === null || n === undefined || !Number.isFinite(n)
+    ? null
+    : BigInt(Math.round(n));
 
 const toStr = (n: number | null | undefined): string | null =>
-  n === null || n === undefined || !Number.isFinite(n) ? null : String(Math.round(n));
+  n === null || n === undefined || !Number.isFinite(n)
+    ? null
+    : String(Math.round(n));
 
 /** The prisma update payload for a finished run (typed locally to keep the BigInt casts honest). */
 type PrismaRunUpdate = {
@@ -1141,6 +1581,7 @@ type PrismaRunUpdate = {
   stopReason: string | null;
   detailJson: Prisma.InputJsonValue | typeof Prisma.DbNull;
   detailTruncated: boolean;
+  notes: Prisma.InputJsonValue;
 };
 
 /** Relative-structure helper re-export so routes/tests import the job's semantics from one place. */

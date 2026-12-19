@@ -542,7 +542,9 @@ GET|POST        /api/v1/files/jobs         List (file.read) / create (file.backu
                 Body has NO path/host/prefix/credential field — storage is addressed by ROOT IDS
                 only, and the schema .strict()s the attempt away. Schedule below the
                 FILES_BACKUP_MIN_INTERVAL_MIN floor, never-firing day/weekday combos, destPath
-                inside sourcePath (same root) and read-only destinations are 400/409.
+                inside a source path (same root) and read-only destinations are 400/409. A job names
+                a SET of paths: sourcePaths[] (1..200), legacy sourcePath still accepted as [0];
+                duplicates and a selection where one path contains another are 400 (twice-archived).
 GET|PATCH|DELETE /api/v1/files/jobs/:id    Patches validate against the MERGED job (a schedule-only
                 edit still meets the stored timezone; a path edit still dodges the source subtree).
                 DELETE removes rows only — the job's existing backup FILES stay on the destination.
@@ -556,13 +558,15 @@ GET             /api/v1/files/jobs/:id/runs?before=&limit=  Keyset-paged history
                 Bytes are DECIMAL STRINGS (a backup set exceeds 2^53); counts are null until the
                 run got far enough to have them (null != 0: "never looked" vs "looked, found none").
 GET             /api/v1/files/jobs/runs/:runId   One run WITH its bounded per-item detail +
-                detailTruncated + the filter snapshot taken AT RUN CREATION (editing the job
-                afterwards never rewrites history).
+                detailTruncated + notes[] (non-fatal warnings explaining an ok/partial verdict, e.g.
+                which selected path vanished) + the filter snapshot taken AT RUN CREATION (editing
+                the job afterwards never rewrites history).
 POST            /api/v1/files/jobs/preview  file.read. Runs THE SAME enumerator the job runs
                 (previewMatch over compileFilter — one engine, no second matcher): matched,
                 totalBytes, scanned, 50-path sample, truncated, dirsPruned, stopReason and
                 describe() lines, under FILES_BACKUP_PREVIEW_SCAN_MAX. Accepts a stored jobId or an
-                ad-hoc {sourceRootId, sourcePath, filters} — a form previews what it is about to save.
+                ad-hoc {sourceRootId, sourcePaths, filters} — a form previews what it is about to save,
+                including missing[]: selected paths that do not exist, each with its reason.
 GET             /api/v1/files/jobs/validate-schedule?expr=&tz=&count=  Croner's honest next N fires
                 + minGapMinutes + the floor verdict. Even an expression this deployment would refuse
                 to save gets its real nextRuns, plus an error naming FILES_BACKUP_MIN_INTERVAL_MIN —

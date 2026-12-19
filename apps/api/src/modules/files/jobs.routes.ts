@@ -44,7 +44,9 @@ import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx } from "../../lib/audit.js";
 import { env } from "../../env.js";
+import { validationError } from "../../lib/errors.js";
 import {
+  MAX_SOURCE_PATHS,
   createBackupJob,
   deleteBackupJob,
   describeBackupSchedule,
@@ -85,33 +87,76 @@ const optionsZ = z
   })
   .strict();
 
-const jobBodyZ = z.object({
-  name: z.string().trim().min(1).max(120),
-  sourceRootId: z.number().int().positive(),
-  sourcePath: z.string().max(4096),
-  destRootId: z.number().int().positive(),
-  destPath: z.string().max(4096),
-  mode: z.enum(["compressed", "copy"]).optional(),
-  format: z.enum(["tar", "tar.gz", "tar.zst", "zip"]).optional(),
-  keep: z.number().int().min(0).max(10_000).optional(),
-  filters: z.unknown(),
-  schedule: z.string().trim().min(1).max(120),
-  timezone: z.string().max(64).optional(),
-  options: optionsZ.nullish(),
-  enabled: z.boolean().optional(),
-}).strict();
+/**
+ * A job's selection. `sourcePaths` is the field of record (a browser selection
+ * is a SET); `sourcePath` stays accepted so an existing integration or script
+ * keeps working, and the service mirrors it off the first entry. Both forms on
+ * one request must agree — see normalizeSourcePaths().
+ */
+const sourcePathsZ = z.array(z.string().max(4096)).min(1).max(MAX_SOURCE_PATHS);
+
+function normalizeSourcePaths(body: { sourcePaths?: string[]; sourcePath?: string }): string[] {
+  if (body.sourcePaths !== undefined) {
+    if (
+      body.sourcePath !== undefined &&
+      !body.sourcePaths.includes(body.sourcePath)
+    ) {
+      throw validationError("Send either sourcePaths or sourcePath, not two different paths");
+    }
+    return body.sourcePaths;
+  }
+  if (body.sourcePath !== undefined) return [body.sourcePath];
+  throw validationError("sourcePaths (or the legacy sourcePath) is required");
+}
+
+/** Every create/patch field; the two differ only in requiredness. */
+const jobBodyBaseZ = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    sourceRootId: z.number().int().positive(),
+    sourcePaths: sourcePathsZ.optional(),
+    /** @deprecated Single-path alias for `sourcePaths`. */
+    sourcePath: z.string().max(4096).optional(),
+    destRootId: z.number().int().positive(),
+    destPath: z.string().max(4096),
+    mode: z.enum(["compressed", "copy"]).optional(),
+    format: z.enum(["tar", "tar.gz", "tar.zst", "zip"]).optional(),
+    keep: z.number().int().min(0).max(10_000).optional(),
+    filters: z.unknown(),
+    schedule: z.string().trim().min(1).max(120),
+    timezone: z.string().max(64).optional(),
+    options: optionsZ.nullish(),
+    enabled: z.boolean().optional(),
+  })
+  .strict();
+
+/** Create: a selection is mandatory. */
+const jobBodyZ = jobBodyBaseZ.superRefine((v, ctx) => {
+  if (v.sourcePaths === undefined && v.sourcePath === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["sourcePaths"],
+      message: "sourcePaths (or the legacy sourcePath) is required",
+    });
+  }
+});
 
 /**
- * Patch = every create field optional. Semantics are validated against the
- * MERGED job (see updateBackupJob), so a schedule-only edit still has to be a
- * legal schedule for the stored time zone, and a path edit still has to dodge
- * the source subtree.
+ * Patch = every create field optional. The create-time "a selection is required"
+ * refine is dropped (a schedule-only edit legitimately sends no paths) and
+ * re-established by the service against the MERGED job, which is also where the
+ * schedule and dest-path rules are re-checked.
  */
-const jobPatchZ = jobBodyZ.partial().extend({ name: z.string().trim().min(1).max(120).optional() }).strict();
+const jobPatchZ = jobBodyBaseZ
+  .partial()
+  .extend({ name: z.string().trim().min(1).max(120).optional() })
+  .strict();
 
 const previewBodyZ = z
   .object({
     sourceRootId: z.number().int().positive().optional(),
+    sourcePaths: sourcePathsZ.optional(),
+    /** @deprecated Single-path alias for `sourcePaths`. */
     sourcePath: z.string().max(4096).optional(),
     filters: z.unknown().optional(),
     jobId: z.number().int().positive().optional(),
@@ -119,8 +164,16 @@ const previewBodyZ = z
   })
   .strict()
   .superRefine((v, ctx) => {
-    if (v.jobId == null && (v.sourceRootId == null || v.sourcePath == null || v.filters == null)) {
-      ctx.addIssue({ code: "custom", message: "Provide jobId, or sourceRootId + sourcePath + filters" });
+    const hasSelection =
+      v.sourcePaths !== undefined || v.sourcePath !== undefined;
+    if (
+      v.jobId == null &&
+      (v.sourceRootId == null || !hasSelection || v.filters == null)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Provide jobId, or sourceRootId + sourcePaths + filters",
+      });
     }
   });
 
@@ -131,7 +184,7 @@ async function runPreview(c: Context, body: z.infer<typeof previewBodyZ>) {
   return previewBackupJob({
     tenantId,
     sourceRootId: body.sourceRootId!,
-    sourcePath: body.sourcePath ?? "",
+    sourcePaths: normalizeSourcePaths(body),
     filters: body.filters,
     options: body.options ?? null,
   });
@@ -191,7 +244,12 @@ export const jobsRoutes = new Hono()
     if (jobsOff()) return filesOff(c);
     try {
       const tenantId = await scopedTenantId(c);
-      const job = await createBackupJob(c.req.valid("json") as BackupJobInput, getAuditCtx(c), tenantId);
+      const body = c.req.valid("json");
+      const job = await createBackupJob(
+        { ...body, sourcePaths: normalizeSourcePaths(body) } as BackupJobInput,
+        getAuditCtx(c),
+        tenantId,
+      );
       return c.json({ job }, 201);
     } catch (err) {
       return failFiles(c, err, "backup job create");
@@ -211,7 +269,19 @@ export const jobsRoutes = new Hono()
     if (jobsOff()) return filesOff(c);
     try {
       const tenantId = await scopedTenantId(c);
-      const job = await updateBackupJob(c.req.valid("param").id, c.req.valid("json"), getAuditCtx(c), tenantId);
+      const body = c.req.valid("json");
+      const { sourcePaths, sourcePath, ...rest } = body;
+      const job = await updateBackupJob(
+        c.req.valid("param").id,
+        {
+          ...rest,
+          ...(sourcePaths !== undefined || sourcePath !== undefined
+            ? { sourcePaths: normalizeSourcePaths({ sourcePaths, sourcePath }) }
+            : {}),
+        },
+        getAuditCtx(c),
+        tenantId,
+      );
       return c.json({ job });
     } catch (err) {
       return failFiles(c, err, "backup job update");

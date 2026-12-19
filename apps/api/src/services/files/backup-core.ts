@@ -52,7 +52,12 @@ import path from "node:path";
 import { Readable } from "node:stream";
 
 import { env } from "../../env.js";
-import { archiveCaps, compressArchive, type ArchiveFormat, type ArchiveSource } from "../../lib/files/archives.js";
+import {
+  archiveCaps,
+  compressArchive,
+  type ArchiveFormat,
+  type ArchiveSource,
+} from "../../lib/files/archives.js";
 import { compileFilter, type FilterSpec } from "../../lib/file-filters.js";
 import { safeFileStem } from "../../lib/safe-storage-dir.js";
 import { safeErrorDetail, VfsConflictError } from "../../lib/files/types.js";
@@ -87,12 +92,20 @@ export interface ResolvedLimits {
  * only lower `FILES_BACKUP_MAX_FILES`: the env value is the tenant-protection
  * boundary an editor with `file.backup` must not be able to widen.
  */
-export function resolveJobLimits(options: JobOptions | null | undefined): ResolvedLimits {
+export function resolveJobLimits(
+  options: JobOptions | null | undefined,
+): ResolvedLimits {
   const o = (options ?? {}) as JobOptions;
-  const maxFiles = Math.min(Math.max(1, o.maxFiles ?? env.FILES_BACKUP_MAX_FILES), env.FILES_BACKUP_MAX_FILES);
+  const maxFiles = Math.min(
+    Math.max(1, o.maxFiles ?? env.FILES_BACKUP_MAX_FILES),
+    env.FILES_BACKUP_MAX_FILES,
+  );
   // A 0 maxFiles/maxBytes is a typo, not "copy nothing" — 0 would produce a run
   // that silently matches nothing, so it clamps to the env ceiling instead.
-  const maxBytes = o.maxBytes && o.maxBytes > 0 ? Math.min(o.maxBytes, env.FILES_BACKUP_MAX_BYTES) : env.FILES_BACKUP_MAX_BYTES;
+  const maxBytes =
+    o.maxBytes && o.maxBytes > 0
+      ? Math.min(o.maxBytes, env.FILES_BACKUP_MAX_BYTES)
+      : env.FILES_BACKUP_MAX_BYTES;
   return {
     includeHidden: o.includeHidden === true,
     onConflict: o.onConflict === "overwrite" ? "overwrite" : "skip",
@@ -123,10 +136,21 @@ export interface EnumState {
   /** True when the walk stopped before the tree ended (a cap, not a completion). */
   truncated: boolean;
   stopReason: string | null;
+  /** Configured source paths that no longer exist. Never silently dropped. */
+  missing: Array<{ path: string; reason: string }>;
 }
 
 export function newEnumState(): EnumState {
-  return { scanned: 0, matched: 0, totalBytes: 0, dirsPruned: 0, skipped: [], truncated: false, stopReason: null };
+  return {
+    scanned: 0,
+    matched: 0,
+    totalBytes: 0,
+    dirsPruned: 0,
+    skipped: [],
+    truncated: false,
+    stopReason: null,
+    missing: [],
+  };
 }
 
 export interface EnumerateOpts {
@@ -144,16 +168,51 @@ function mtimeMsOf(e: VfsEntry): number | null {
 }
 
 /** A synthesized s3 prefix: descend it, but it is not a file and not a dir member. */
-const isVirtualDir = (e: VfsEntry): boolean => e.type === "dir" && e.virtualDir === true;
+const isVirtualDir = (e: VfsEntry): boolean =>
+  e.type === "dir" && e.virtualDir === true;
 
 /**
- * Depth-first walk of `sourcePath`, yielding exactly the files the compiled
- * filter says to copy. Directories are descended when `prefixLive()` cannot rule
- * out a match (rsync's own rule: an excluded directory is never opened), pages
- * are followed one at a time, and every limit stop sets `state.stopReason`
- * instead of ending silently — a truncated backup must SAY it is truncated.
+ * Depth-first walk of EVERY path in `sourcePaths`, yielding exactly the files the
+ * compiled filter says to copy. Directories are descended when `prefixLive()`
+ * cannot rule out a match (rsync's own rule: an excluded directory is never
+ * opened), pages are followed one at a time, and every limit stop sets
+ * `state.stopReason` instead of ending silently — a truncated backup must SAY it
+ * is truncated.
+ *
+ * A job names a SET of paths because that is what a selection in the Files
+ * browser *is*: /etc/nginx and /etc/hosts belong in one archive. Each path is
+ * resolved independently and in list order; a path that no longer exists is
+ * recorded in `state.missing` and the walk continues with the others, because
+ * the surviving paths are still worth backing up. A run in which NO path
+ * resolved is turned into a hard failure by `runJob`, so a mistyped or deleted
+ * source can never masquerade as a successful empty backup.
  */
 export async function* enumerateMatches(
+  vfs: Vfs,
+  sourcePaths: readonly string[],
+  cf: ReturnType<typeof compileFilter>,
+  opts: EnumerateOpts,
+  state: EnumState,
+): AsyncGenerator<MatchItem> {
+  if (sourcePaths.length === 0) {
+    // Not "nothing matched" — the job is unusable. Thrown, not yielded-empty, so
+    // no caller can mistake it for a legitimate empty result.
+    state.stopReason = "no source path configured";
+    throw Object.assign(new Error("This backup has no source path"), {
+      code: "VFS_NOT_FOUND",
+    });
+  }
+  for (const sourcePath of sourcePaths) {
+    yield* oneSource(vfs, sourcePath, cf, opts, state);
+  }
+}
+
+/**
+ * One configured source path: stat'ed, then walked as a directory or filtered as
+ * a single file. Declared after its caller (function declarations hoist) so the
+ * walk body below stayed byte-identical to the old single-source version.
+ */
+async function* oneSource(
   vfs: Vfs,
   sourcePath: string,
   cf: ReturnType<typeof compileFilter>,
@@ -171,7 +230,12 @@ export async function* enumerateMatches(
   async function* walk(dir: string): AsyncGenerator<MatchItem> {
     let token: string | null = null;
     do {
-      const page = await vfs.list(dir, { token, limit: listLimit, includeHidden: opts.limits.includeHidden, signal: opts.signal });
+      const page = await vfs.list(dir, {
+        token,
+        limit: listLimit,
+        includeHidden: opts.limits.includeHidden,
+        signal: opts.signal,
+      });
       // One batch verdict per page: `testAll` is compileFilter's amortised form
       // (its ancestor-exclusion memo is exactly what a directory listing benefits
       // from), so the engine — not this file — still decides everything. The
@@ -186,13 +250,16 @@ export async function* enumerateMatches(
         fileIdx.map(({ entry }) => ({
           path: entry.path,
           name: entry.name,
-          type: (entry.symlink ? "symlink" : "file") as "file" | "dir" | "symlink",
+          type: (entry.symlink ? "symlink" : "file") as
+            "file" | "dir" | "symlink",
           bytes: entry.bytes,
           mtimeMs: mtimeMsOf(entry),
         })),
       );
       const verdictByIndex = new Map<number, boolean>();
-      fileIdx.forEach(({ i }, k) => verdictByIndex.set(i, verdicts[k] ?? false));
+      fileIdx.forEach(({ i }, k) =>
+        verdictByIndex.set(i, verdicts[k] ?? false),
+      );
       for (let i = 0; i < page.entries.length; i++) {
         if (opts.signal?.aborted) {
           stop("deadline");
@@ -259,7 +326,16 @@ export async function* enumerateMatches(
       throw err;
     }
   })();
-  if (!st) throw Object.assign(new Error(`Source path not found: ${sourcePath}`), { code: "VFS_NOT_FOUND" });
+  if (!st) {
+    // Reported, not thrown: with several selected paths, one that has gone missing
+    // must not cost the operator the others. `runJob` fails the run when the list
+    // is empty AFTER this point, i.e. when nothing at all resolved.
+    state.missing.push({
+      path: sourcePath,
+      reason: "not found on the source root",
+    });
+    return;
+  }
   if (st.type === "dir" || isVirtualDir(st)) {
     yield* walk(sourcePath);
     return;
@@ -285,7 +361,7 @@ export async function* enumerateMatches(
 /** Drain `enumerateMatches()` into counts + a capped sample: the preview route's body. */
 export async function previewMatch(
   vfs: Vfs,
-  sourcePath: string,
+  sourcePaths: readonly string[],
   spec: FilterSpec,
   opts: {
     nowMs?: number;
@@ -302,6 +378,8 @@ export async function previewMatch(
   truncated: boolean;
   dirsPruned: number;
   stopReason: string | null;
+  /** Selected paths that do not exist right now — the preview must say so. */
+  missing: Array<{ path: string; reason: string }>;
   describe: string[];
 }> {
   const nowMs = opts.nowMs ?? Date.now();
@@ -317,12 +395,18 @@ export async function previewMatch(
   const state = newEnumState();
   const sampleMax = opts.sampleMax ?? 50;
   const sample: string[] = [];
-  const it = enumerateMatches(vfs, sourcePath, cf, {
-    limits,
-    nowMs,
-    scanMax: opts.scanMax ?? env.FILES_BACKUP_PREVIEW_SCAN_MAX,
-    signal: opts.signal,
-  }, state);
+  const it = enumerateMatches(
+    vfs,
+    sourcePaths,
+    cf,
+    {
+      limits,
+      nowMs,
+      scanMax: opts.scanMax ?? env.FILES_BACKUP_PREVIEW_SCAN_MAX,
+      signal: opts.signal,
+    },
+    state,
+  );
   for (;;) {
     const next = await it.next();
     if (next.done) break;
@@ -336,6 +420,7 @@ export async function previewMatch(
     truncated: state.truncated,
     dirsPruned: state.dirsPruned,
     stopReason: state.stopReason,
+    missing: state.missing,
     describe: cf.describe(),
   };
 }
@@ -361,7 +446,12 @@ export function utcStamp(d: Date = new Date()): string {
  * `safeFileStem` twice over: the stored stem already went through it at create,
  * and a name written into a destination must be safe at WRITE time too.
  */
-export function jobOutputName(stem: string, mode: "compressed" | "copy", format: ArchiveFormat, at: Date): string {
+export function jobOutputName(
+  stem: string,
+  mode: "compressed" | "copy",
+  format: ArchiveFormat,
+  at: Date,
+): string {
   const s = safeFileStem(stem, 100);
   const stamp = utcStamp(at);
   if (mode === "copy") return `${s}-${stamp}`;
@@ -385,20 +475,36 @@ export function isWithinRel(base: string, sub: string): boolean {
  * segment is `.`/`..`. The mistake that deletes a whole tree is the one this
  * function must make impossible, so it refuses rather than sanitises.
  */
-export function assertJobPrunableKey(opts: { key: string; destPath: string; stem: string }): void {
+export function assertJobPrunableKey(opts: {
+  key: string;
+  destPath: string;
+  stem: string;
+}): void {
   const { key, destPath, stem } = opts;
   const segs = key.split("/").filter((s) => s !== "");
-  if (segs.length === 0) throw new VfsConflictError("Refusing to delete the destination root itself.");
+  if (segs.length === 0)
+    throw new VfsConflictError(
+      "Refusing to delete the destination root itself.",
+    );
   if (segs.some((s) => s === "." || s === "..")) {
-    throw new VfsConflictError("Rotation key contains a dot segment and is refused.");
+    throw new VfsConflictError(
+      "Rotation key contains a dot segment and is refused.",
+    );
   }
   if (!isWithinRel(destPath, key)) {
-    throw new VfsConflictError(`Rotation key "${key}" is outside the job's own destination "${destPath || "/"}" — refused.`);
+    throw new VfsConflictError(
+      `Rotation key "${key}" is outside the job's own destination "${destPath || "/"}" — refused.`,
+    );
   }
-  if (key === destPath) throw new VfsConflictError("Refusing to delete the job's destination directory itself.");
+  if (key === destPath)
+    throw new VfsConflictError(
+      "Refusing to delete the job's destination directory itself.",
+    );
   const leaf = segs[segs.length - 1]!;
   if (!leaf.startsWith(`${stem}-`)) {
-    throw new VfsConflictError(`"${leaf}" is not an output of this job (stem "${stem}") — rotation never deletes another job's files.`);
+    throw new VfsConflictError(
+      `"${leaf}" is not an output of this job (stem "${stem}") — rotation never deletes another job's files.`,
+    );
   }
 }
 
@@ -420,7 +526,11 @@ export function assertDestUsable(destPath: string): void {
  * parents on `write()`. s3's mkdir is a documented no-op success (RESEARCH §9),
  * which is exactly right here.
  */
-export async function ensureDir(vfs: Vfs, dir: string, signal?: AbortSignal): Promise<void> {
+export async function ensureDir(
+  vfs: Vfs,
+  dir: string,
+  signal?: AbortSignal,
+): Promise<void> {
   if (dir === "" || !vfs.mkdir) return;
   const segs = dir.split("/").filter(Boolean);
   let acc = "";
@@ -447,8 +557,12 @@ export function joinRelPath(dir: string, rel: string): string {
 export interface RunInput {
   sourceVfs: Vfs;
   destVfs: Vfs;
-  /** Root-relative file or directory to copy. */
-  sourcePath: string;
+  /**
+   * Every selected path, root-relative, in archive order ("" = the whole root).
+   * At least one is required: `runJob` refuses an empty list rather than writing
+   * an empty archive over a job whose paths were mistyped or moved.
+   */
+  sourcePaths: readonly string[];
   /** Root-relative destination DIRECTORY ("" = the destination root itself). */
   destPath: string;
   mode: "compressed" | "copy";
@@ -492,12 +606,36 @@ export interface RunResult {
   notes: string[];
 }
 
-function capDetail(list: RunDetailItem[], max = env.FILES_BACKUP_DETAIL_MAX_ITEMS): { detail: RunDetailItem[]; truncated: boolean } {
+function capDetail(
+  list: RunDetailItem[],
+  max = env.FILES_BACKUP_DETAIL_MAX_ITEMS,
+): { detail: RunDetailItem[]; truncated: boolean } {
   if (list.length <= max) return { detail: list, truncated: false };
   return { detail: list.slice(0, max), truncated: true };
 }
 
-function failureResult(err: unknown, state: EnumState, detail: RunDetailItem[], notes: string[]): RunResult {
+/**
+ * A selected path that vanished mid-schedule is reported, never hidden: an
+ * archive that simply omits it reads as a complete backup of the selection, and
+ * `ok` would claim the whole selection was saved when part of it was not there
+ * to read. Both modes phrase it identically, so a run's `notes` can be trusted.
+ */
+function missingSourceNote(state: EnumState): string | null {
+  if (state.missing.length === 0) return null;
+  return `missing-source(${state.missing.map((m) => m.path).join(",")})`;
+}
+
+function pushMissingSourceNote(notes: string[], state: EnumState): void {
+  const note = missingSourceNote(state);
+  if (note) notes.push(`${note} — not present on the source root.`);
+}
+
+function failureResult(
+  err: unknown,
+  state: EnumState,
+  detail: RunDetailItem[],
+  notes: string[],
+): RunResult {
   const { detail: d, truncated } = capDetail(detail);
   const msg = safeErrorDetail(err, "backup run failed");
   return {
@@ -518,7 +656,9 @@ function failureResult(err: unknown, state: EnumState, detail: RunDetailItem[], 
   };
 }
 
-async function readableToAsync(rs: ReadableStream<Uint8Array>): Promise<AsyncIterable<Uint8Array>> {
+async function readableToAsync(
+  rs: ReadableStream<Uint8Array>,
+): Promise<AsyncIterable<Uint8Array>> {
   return {
     async *[Symbol.asyncIterator]() {
       const reader = rs.getReader();
@@ -552,7 +692,12 @@ export async function runBackup(input: RunInput): Promise<RunResult> {
   const cf = compileFilter(input.spec, { nowMs }); // THE engine, same as the preview
 
   if (!input.destVfs.write) {
-    return failureResult(new VfsConflictError("The destination root's backend cannot write."), state, detail, notes);
+    return failureResult(
+      new VfsConflictError("The destination root's backend cannot write."),
+      state,
+      detail,
+      notes,
+    );
   }
   if (input.mode === "compressed" && input.destPath === "") {
     notes.push(
@@ -572,35 +717,78 @@ export async function runBackup(input: RunInput): Promise<RunResult> {
   // 20 × maxFiles)`; beyond that the walk stops with stopReason "scan-budget"
   // rather than roaming a huge volume forever (the wall clock in
   // backup-scheduler.ts is the second, coarser bound).
-  const scanMax = Math.max(env.FILES_BACKUP_PREVIEW_SCAN_MAX, limits.maxFiles * 20);
-  const src = enumerateMatches(input.sourceVfs, input.sourcePath, cf, {
-    limits,
-    nowMs,
-    scanMax,
-    signal: input.signal,
-  }, state);
+  const scanMax = Math.max(
+    env.FILES_BACKUP_PREVIEW_SCAN_MAX,
+    limits.maxFiles * 20,
+  );
+  const src = enumerateMatches(
+    input.sourceVfs,
+    input.sourcePaths,
+    cf,
+    {
+      limits,
+      nowMs,
+      scanMax,
+      signal: input.signal,
+    },
+    state,
+  );
 
-  const push = (pathKey: string, ok: boolean, reason?: string, bytes?: number): void => {
-    if (detail.length < env.FILES_BACKUP_DETAIL_MAX_ITEMS * 2) detail.push({ path: pathKey, ok, ...(reason ? { reason } : {}), ...(bytes !== undefined ? { bytes } : {}) });
+  const push = (
+    pathKey: string,
+    ok: boolean,
+    reason?: string,
+    bytes?: number,
+  ): void => {
+    if (detail.length < env.FILES_BACKUP_DETAIL_MAX_ITEMS * 2)
+      detail.push({
+        path: pathKey,
+        ok,
+        ...(reason ? { reason } : {}),
+        ...(bytes !== undefined ? { bytes } : {}),
+      });
   };
 
   try {
     if (input.mode === "copy") {
-      return await runCopy(input, src, state, outputKey, detail, push, notes, limits);
+      return await runCopy(
+        input,
+        src,
+        state,
+        outputKey,
+        detail,
+        push,
+        notes,
+        limits,
+      );
     }
-    return await runCompressed(input, src, state, outputKey, detail, push, notes, limits);
+    return await runCompressed(
+      input,
+      src,
+      state,
+      outputKey,
+      detail,
+      push,
+      notes,
+      limits,
+    );
   } catch (err) {
     return failureResult(err, state, detail, notes);
   }
 }
 
 /** Verification for one copied file: re-stat the destination and compare sizes. */
-async function verifyFile(vfs: Vfs, key: string, expectedBytes: number): Promise<string | null> {
+async function verifyFile(
+  vfs: Vfs,
+  key: string,
+  expectedBytes: number,
+): Promise<string | null> {
   try {
     const st = await vfs.stat(key);
     if (!st) return "not found after write";
     if (st.symlink) return "destination is a symlink (refused)";
-    if (st.bytes !== null && st.bytes !== expectedBytes) return `size ${st.bytes} != ${expectedBytes} after write`;
+    if (st.bytes !== null && st.bytes !== expectedBytes)
+      return `size ${st.bytes} != ${expectedBytes} after write`;
     return null;
   } catch (err) {
     return `verify failed: ${safeErrorDetail(err)}`;
@@ -621,15 +809,19 @@ async function runCopy(
   // mode NEVER overwrites in place, so a re-run of the same job never destroys
   // an earlier run's files (rotation, not mutation, is how history shrinks).
   await ensureDir(input.destVfs, outputDir, input.signal);
+  const copyBase = archiveBase(input.sourcePaths);
   let copied = 0;
   let skipped = 0;
   let bytesOut = 0;
   let verifyFailures = 0;
   for (;;) {
     const next = await src.next();
-    if (next.done) break;
+    if (next.done) {
+      assertAnySourceResolved(state, input.sourcePaths);
+      break;
+    }
     const item = next.value;
-    const rel = stripSourcePrefix(item.path, input.sourcePath);
+    const rel = stripSourcePrefix(item.path, copyBase);
     const destKey = joinRelPath(outputDir, rel);
     if (limits.onConflict === "skip") {
       const existing = await input.destVfs.stat(destKey).catch(() => null);
@@ -640,9 +832,13 @@ async function runCopy(
       }
     }
     try {
-      const parent = destKey.includes("/") ? destKey.slice(0, destKey.lastIndexOf("/")) : "";
+      const parent = destKey.includes("/")
+        ? destKey.slice(0, destKey.lastIndexOf("/"))
+        : "";
       await ensureDir(input.destVfs, parent, input.signal);
-      const stream = await input.sourceVfs.open(item.path, { signal: input.signal });
+      const stream = await input.sourceVfs.open(item.path, {
+        signal: input.signal,
+      });
       await input.destVfs.write!(destKey, stream);
       // Verified is a claim backed by a check (BackupObjectCopy discipline).
       const problem = await verifyFile(input.destVfs, destKey, item.bytes);
@@ -662,21 +858,30 @@ async function runCopy(
     }
   }
   if (input.destPath === "") {
-    notes.push("Destination is the destination root itself: output rotation is skipped for this job by design.");
+    notes.push(
+      "Destination is the destination root itself: output rotation is skipped for this job by design.",
+    );
   }
   const { detail: d, truncated } = capDetail(detail);
   // Status ladder, honestly:
   //   failed  — nothing copied while something was tried (matched>0 or attempted items)
   //   partial — a cap stopped the walk, or per-file problems left work undone
   //   ok      — every examined match copied AND every write verified, and there
-//             WAS at least one match (an empty backup is reported `partial` with
-//             stopReason "no-matches": a job that silently copies nothing for a
-//             month is the failure an operator must not discover at restore time)
+  //             WAS at least one match (an empty backup is reported `partial` with
+  //             stopReason "no-matches": a job that silently copies nothing for a
+  //             month is the failure an operator must not discover at restore time)
   const anythingTried = state.matched > 0 || detail.length > 0;
+  // A selected path that vanished is reported, never hidden: `ok` would claim
+  // the whole selection was backed up when part of it was not there to read.
+  const missingNote = missingSourceNote(state);
   const status: RunResult["status"] =
     copied === 0 && anythingTried
       ? "failed"
-      : state.truncated || verifyFailures > 0 || skipped > 0 || copied === 0
+      : state.truncated ||
+          verifyFailures > 0 ||
+          skipped > 0 ||
+          copied === 0 ||
+          missingNote
         ? "partial"
         : "ok";
   const noMatches = state.matched === 0;
@@ -684,14 +889,20 @@ async function runCopy(
     state.stopReason ??
     (input.signal?.aborted
       ? "deadline"
-      : noMatches
-        ? "no-matches"
-        : verifyFailures > 0
-          ? "per-file-errors"
-          : skipped > 0
-            ? "per-file-skips"
-            : null);
-  notes.push("Copy mode writes each file through the destination VFS; there is no cross-file atomicity (see docs/files.md §15).");
+      : missingNote
+        ? "source-missing"
+        : noMatches
+          ? "no-matches"
+          : verifyFailures > 0
+            ? "per-file-errors"
+            : skipped > 0
+              ? "per-file-skips"
+              : null);
+  if (missingNote)
+    notes.push(`${missingNote} — not present on the source root.`);
+  notes.push(
+    "Copy mode writes each file through the destination VFS; there is no cross-file atomicity (see docs/files.md §15).",
+  );
   return {
     status,
     stopReason: status === "ok" ? null : stopReason,
@@ -701,7 +912,10 @@ async function runCopy(
     bytesIn: state.totalBytes,
     bytesOut,
     output: outputDir,
-    error: verifyFailures > 0 ? `${verifyFailures} file(s) failed verification and were not counted` : null,
+    error:
+      verifyFailures > 0
+        ? `${verifyFailures} file(s) failed verification and were not counted`
+        : null,
     atomic: false,
     detail: d,
     detailTruncated: truncated,
@@ -722,12 +936,23 @@ async function runCompressed(
 ): Promise<RunResult> {
   const caps = archiveCaps();
   async function* sources(): AsyncGenerator<ArchiveSource> {
-    const base = input.sourcePath;
+    // A single-path job keeps its historical layout (contents rooted at the
+    // archive's own name); a MULTI-selection is rooted at the deepest directory
+    // the paths share — `tmp/rm-a/f1.txt` + `tmp/rm-b/f2.txt` come out as
+    // `rm-a/f1.txt` + `rm-b/f2.txt`, which is both restorable and readable in a
+    // tar listing. `commonParentDir` returns "" when nothing is shared, and
+    // stripping nothing then stores the full root-relative paths.
+    const base = archiveBase(input.sourcePaths);
     for (;;) {
       const next = await src.next();
-      if (next.done) break;
+      if (next.done) {
+        assertAnySourceResolved(state, input.sourcePaths);
+        break;
+      }
       const item = next.value;
-      const stream = await input.sourceVfs.open(item.path, { signal: input.signal });
+      const stream = await input.sourceVfs.open(item.path, {
+        signal: input.signal,
+      });
       yield {
         name: stripSourcePrefix(item.path, base),
         kind: "file",
@@ -750,7 +975,9 @@ async function runCompressed(
   // must not leave a file that looks like a good backup (the same lesson the
   // object-store shipping feature learned).
   if (tempFile) {
-    await fs.mkdir(path.dirname(tempFile), { recursive: true, mode: 0o700 }).catch(() => undefined);
+    await fs
+      .mkdir(path.dirname(tempFile), { recursive: true, mode: 0o700 })
+      .catch(() => undefined);
     const hash = createHash("sha256");
     let bytes = 0;
     const fh = await fs.open(tempFile, "w", 0o600);
@@ -782,20 +1009,22 @@ async function runCompressed(
     const fh2 = await fs.open(tempFile, "r");
     try {
       const nodeStream = fh2.createReadStream();
-      await input.destVfs.write!(outputKey, Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>);
+      await input.destVfs.write!(
+        outputKey,
+        Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>,
+      );
     } finally {
       await fh2.close().catch(() => undefined);
     }
     // VERIFY at the destination, comparing against the staged proof.
     const dest = await input.destVfs.stat(outputKey).catch(() => null);
-    const problem =
-      !dest
-        ? "archive not found at destination after write"
-        : dest.symlink
-          ? "destination key is a symlink (refused)"
-          : dest.bytes !== null && dest.bytes !== bytes
-            ? `destination size ${dest.bytes} != staged ${bytes}`
-            : null;
+    const problem = !dest
+      ? "archive not found at destination after write"
+      : dest.symlink
+        ? "destination key is a symlink (refused)"
+        : dest.bytes !== null && dest.bytes !== bytes
+          ? `destination size ${dest.bytes} != staged ${bytes}`
+          : null;
     await fs.rm(tempFile, { force: true }).catch(() => undefined);
     if (problem) {
       // An unverified output is never reported as ok, and never left as the
@@ -805,15 +1034,25 @@ async function runCompressed(
     }
     push(outputKey, true, undefined, bytes);
     if (input.format === "tar.zst") {
-      notes.push("tar.zst uses Node's experimental zstd: never keep a .tar.zst as the only copy (docs/files.md §15).");
+      notes.push(
+        "tar.zst uses Node's experimental zstd: never keep a .tar.zst as the only copy (docs/files.md §15).",
+      );
     }
     const { detail: d, truncated } = capDetail(detail);
+    pushMissingSourceNote(notes, state);
     // An archive of nothing verifies perfectly and saves nothing: report it as
     // `partial` + `no-matches`, never as a clean ok (see runCopy's status ladder).
-    const status: RunResult["status"] = state.truncated || state.matched === 0 ? "partial" : "ok";
+    const status: RunResult["status"] =
+      state.truncated || state.matched === 0 || state.missing.length > 0
+        ? "partial"
+        : "ok";
     return {
       status,
-      stopReason: status === "ok" ? null : (state.stopReason ?? "no-matches"),
+      stopReason:
+        status === "ok"
+          ? null
+          : (state.stopReason ??
+            (state.missing.length > 0 ? "source-missing" : "no-matches")),
       matched: state.matched,
       copied: state.matched - state.skipped.length,
       skipped: state.skipped.length,
@@ -858,13 +1097,23 @@ async function runCompressed(
   }
   push(outputKey, true, undefined, counter.bytes);
   if (input.format === "tar.zst") {
-    notes.push("tar.zst uses Node's experimental zstd: never keep a .tar.zst as the only copy (docs/files.md §15).");
+    notes.push(
+      "tar.zst uses Node's experimental zstd: never keep a .tar.zst as the only copy (docs/files.md §15).",
+    );
   }
   const { detail: d, truncated } = capDetail(detail);
-  const directStatus: RunResult["status"] = state.truncated || state.matched === 0 ? "partial" : "ok";
+  pushMissingSourceNote(notes, state);
+  const directStatus: RunResult["status"] =
+    state.truncated || state.matched === 0 || state.missing.length > 0
+      ? "partial"
+      : "ok";
   return {
     status: directStatus,
-    stopReason: directStatus === "ok" ? null : (state.stopReason ?? "no-matches"),
+    stopReason:
+      directStatus === "ok"
+        ? null
+        : (state.stopReason ??
+          (state.missing.length > 0 ? "source-missing" : "no-matches")),
     matched: state.matched,
     copied: Math.max(0, state.matched - state.skipped.length),
     skipped: state.skipped.length,
@@ -881,15 +1130,70 @@ async function runCompressed(
 }
 
 /**
- * Member/destination name for one matched source path: relative to the SOURCE
- * path when the source is a directory (so `logs/a.log` under source `logs`
- * becomes `a.log`, which is the shape of a restorable tree), and the basename
- * when the source is a single file. Never absolute, never dot-segmented:
- * `jailMemberName()`-equivalent rules are enforced by the archives writer too.
+ * Prefix stripped off every member of an archive / copy output for this
+ * selection. ONE rule shared by both modes, so a `copy` job and a `tar.gz` job
+ * over the same selection produce the same tree:
+ *
+ *   • one path   → the path itself, i.e. byte-for-byte the historical layout
+ *                  (`etc/nginx` selected ⇒ entries are `etc/nginx/…`), and
+ *   • several    → the deepest directory the whole selection shares, so
+ *                  `etc/nginx` + `etc/hosts` give `nginx/…` + `hosts`, and
+ *   • none shared (`etc/nginx` + `var/log`) → "" ⇒ entries stay root-relative.
+ *
+ * Storing the tail relative to EACH source was the tempting alternative, and it
+ * loses: `a/logs/x.log` + `b/logs/x.log` both collapse to `x.log` and overwrite
+ * each other. Anything at or above the common parent keeps its position, so two
+ * selected subtrees can never collide with each other.
  */
+export function archiveBase(sourcePaths: readonly string[]): string {
+  return commonParentDir(sourcePaths);
+}
+
+/**
+ * The deepest directory every path in `paths` sits inside (a path counts as
+ * sitting inside itself; "" = no shared parent, e.g. `etc/nginx` + `var/log`).
+ * Compared SEGMENT by segment, so `a-b/c` + `a/c` share nothing even though the
+ * strings share a prefix — a partial component is not a directory.
+ */
+export function commonParentDir(paths: readonly string[]): string {
+  if (paths.length === 0 || paths.includes("")) return "";
+  const split = paths.map((p) => p.split("/"));
+  let common = split[0]!;
+  for (const segs of split.slice(1)) {
+    let i = 0;
+    while (i < common.length && i < segs.length && common[i] === segs[i]) {
+      i += 1;
+    }
+    common = common.slice(0, i);
+    if (common.length === 0) return "";
+  }
+  return common.join("/");
+}
+
+/**
+ * Fail loudly when NONE of the selected paths resolved. Without this, moving a
+ * directory and forgetting the job produces a `partial` run every night, which
+ * reads like a warning rather than a broken backup; a run where every path is
+ * gone has no ambiguous reading, so it is a hard failure with the paths named.
+ */
+export function assertAnySourceResolved(
+  state: EnumState,
+  sourcePaths: readonly string[],
+): void {
+  if (state.matched > 0 || state.missing.length < sourcePaths.length) return;
+  throw Object.assign(
+    new Error(
+      `None of the ${sourcePaths.length} selected source path(s) exist: ${state.missing.map((m) => m.path).join(", ")}`,
+    ),
+    { code: "VFS_NOT_FOUND", sourceMissing: state.missing.map((m) => m.path) },
+  );
+}
+
 export function stripSourcePrefix(pathKey: string, sourcePath: string): string {
-  if (sourcePath !== "" && pathKey.startsWith(`${sourcePath}/`)) return pathKey.slice(sourcePath.length + 1);
-  if (sourcePath !== "" && pathKey === sourcePath) return pathKey.slice(pathKey.lastIndexOf("/") + 1);
+  if (sourcePath !== "" && pathKey.startsWith(`${sourcePath}/`))
+    return pathKey.slice(sourcePath.length + 1);
+  if (sourcePath !== "" && pathKey === sourcePath)
+    return pathKey.slice(pathKey.lastIndexOf("/") + 1);
   return pathKey;
 }
 
@@ -922,17 +1226,27 @@ export interface RotationResult {
  */
 function assertInsideRunDir(key: string, dir: string): void {
   if (key.split("/").includes(".") || key.split("/").includes("..")) {
-    throw new VfsConflictError(`Rotation key "${key}" contains a dot segment and is refused.`);
+    throw new VfsConflictError(
+      `Rotation key "${key}" contains a dot segment and is refused.`,
+    );
   }
   if (!(key === dir || key.startsWith(`${dir}/`))) {
-    throw new VfsConflictError(`Rotation key "${key}" escaped its own run directory "${dir}" — refused.`);
+    throw new VfsConflictError(
+      `Rotation key "${key}" escaped its own run directory "${dir}" — refused.`,
+    );
   }
   if (!key.startsWith(dir)) {
-    throw new VfsConflictError(`Rotation key "${key}" is not below "${dir}" — refused.`);
+    throw new VfsConflictError(
+      `Rotation key "${key}" is not below "${dir}" — refused.`,
+    );
   }
 }
 
-async function removeTreeBelow(vfs: Vfs, dir: string, signal?: AbortSignal): Promise<void> {
+async function removeTreeBelow(
+  vfs: Vfs,
+  dir: string,
+  signal?: AbortSignal,
+): Promise<void> {
   if (!vfs.remove) throw new VfsConflictError("backend cannot delete");
   // The parent key already passed `assertJobPrunableKey`; everything below it is
   // in scope by construction (copy mode writes arbitrary file names under the
@@ -941,9 +1255,17 @@ async function removeTreeBelow(vfs: Vfs, dir: string, signal?: AbortSignal): Pro
   // outside the run directory.
   let token: string | null = null;
   do {
-    const page = await vfs.list(dir, { token, limit: 1000, includeHidden: true, signal });
+    const page = await vfs.list(dir, {
+      token,
+      limit: 1000,
+      includeHidden: true,
+      signal,
+    });
     for (const e of page.entries) {
-      if (e.symlink) throw new VfsConflictError(`Symbolic links must be emptied manually: ${e.path}`);
+      if (e.symlink)
+        throw new VfsConflictError(
+          `Symbolic links must be emptied manually: ${e.path}`,
+        );
       assertInsideRunDir(e.path, dir);
       if (e.type === "dir") {
         await removeTreeBelow(vfs, e.path, signal);
@@ -965,28 +1287,54 @@ export async function rotateJobOutputs(opts: {
   signal?: AbortSignal;
 }): Promise<RotationResult> {
   const { vfs, destPath, stem, keep, mode } = opts;
-  if (keep <= 0) return { deleted: [], failed: [], kept: 0, skippedReason: null };
+  if (keep <= 0)
+    return { deleted: [], failed: [], kept: 0, skippedReason: null };
   if (destPath === "") {
-    return { deleted: [], failed: [], kept: 0, skippedReason: "destination is the root itself (never rotated)" };
+    return {
+      deleted: [],
+      failed: [],
+      kept: 0,
+      skippedReason: "destination is the root itself (never rotated)",
+    };
   }
-  if (!vfs.remove) return { deleted: [], failed: [], kept: 0, skippedReason: "backend cannot delete" };
+  if (!vfs.remove)
+    return {
+      deleted: [],
+      failed: [],
+      kept: 0,
+      skippedReason: "backend cannot delete",
+    };
   const mine: Array<{ key: string; mtimeMs: number; isDir: boolean }> = [];
   let token: string | null = null;
   try {
     do {
-      const page = await vfs.list(destPath, { token, limit: Math.min(1000, env.FILES_MAX_LIST), includeHidden: true, signal: opts.signal });
+      const page = await vfs.list(destPath, {
+        token,
+        limit: Math.min(1000, env.FILES_MAX_LIST),
+        includeHidden: true,
+        signal: opts.signal,
+      });
       for (const e of page.entries) {
         const leaf = e.path.slice(e.path.lastIndexOf("/") + 1);
         if (!leaf.startsWith(`${stem}-`)) continue;
         const dirShape = mode === "copy" && e.type === "dir";
         const fileShape = mode === "compressed" && e.type === "file";
         if (!dirShape && !fileShape) continue;
-        mine.push({ key: e.path, mtimeMs: e.mtime ? Date.parse(e.mtime) || 0 : 0, isDir: e.type === "dir" });
+        mine.push({
+          key: e.path,
+          mtimeMs: e.mtime ? Date.parse(e.mtime) || 0 : 0,
+          isDir: e.type === "dir",
+        });
       }
       token = page.nextToken;
     } while (token);
   } catch (err) {
-    return { deleted: [], failed: [], kept: 0, skippedReason: `destination listing failed: ${safeErrorDetail(err)}` };
+    return {
+      deleted: [],
+      failed: [],
+      kept: 0,
+      skippedReason: `destination listing failed: ${safeErrorDetail(err)}`,
+    };
   }
   // Newest first by name (stamps are fixed-width UTC, so lexical == temporal and
   // survives an mtime that a backend did not report) with mtime as a tiebreak.
@@ -1012,13 +1360,21 @@ export async function rotateJobOutputs(opts: {
         // then dirs bottom-up; every nested key still passes the guard.
         await removeTreeBelow(vfs, item.key, opts.signal);
       }
-      await vfs.remove(item.key, { recursive: item.isDir, signal: opts.signal });
+      await vfs.remove(item.key, {
+        recursive: item.isDir,
+        signal: opts.signal,
+      });
       deleted.push(item.key);
     } catch (err) {
       failed.push({ key: item.key, error: safeErrorDetail(err) });
     }
   }
-  return { deleted, failed, kept: Math.min(keep, mine.length), skippedReason: null };
+  return {
+    deleted,
+    failed,
+    kept: Math.min(keep, mine.length),
+    skippedReason: null,
+  };
 }
 
 /* ── temp scratch path (compressed runs) ───────────────────────────────────── */
@@ -1031,6 +1387,9 @@ export function jobTempFile(dir: string, stem: string, at: Date): string {
   // input) and the name from a DB row, and neither may escape the scratch root.
   const base = path.resolve(dir);
   const abs = path.resolve(base, name);
-  if (!abs.startsWith(base + path.sep)) throw new VfsConflictError("Scratch file path escaped FILES_BACKUP_TEMP_DIR.");
+  if (!abs.startsWith(base + path.sep))
+    throw new VfsConflictError(
+      "Scratch file path escaped FILES_BACKUP_TEMP_DIR.",
+    );
   return abs;
 }

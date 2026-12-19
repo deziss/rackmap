@@ -785,8 +785,8 @@ command itself). Env vars for this wave are in
 
 ## 15. Scheduled backups (wave 5 — backup jobs)
 
-A **backup job** copies one file or directory ("source": a `FileRoot` + a
-root-relative path) into another root ("destination"), on a cron schedule,
+A **backup job** copies a SET of files or directories ("sources": a `FileRoot`
++ one or more root-relative paths) into another root ("destination"), on a cron schedule,
 through a filter spec — either as a single compressed archive (`tar`,
 `tar.gz`, `tar.zst`, `zip`) or as a direct per-file copy into a per-run
 directory. Jobs are `FileBackupJob` rows with `FileBackupRun` history, admin-
@@ -812,9 +812,9 @@ drawer).
 The preview route is a read (`file.read`): it lists, it does not write, which
 is what `file.read` authorises everywhere else in this module. A live form
 therefore shows the job's own verdict — count, total bytes, sample paths,
-`truncated`, `dirsPruned`, stopReason, and `compileFilter.describe()` verbatim
-(including the secret-material warning when a preset like `config` or `certs`
-pulls in `.env*` or private keys).
+`truncated`, `dirsPruned`, stopReason, `missing[]`, and `compileFilter.describe()`
+verbatim (including the secret-material warning when a preset like `config` or
+`certs` pulls in `.env*` or private keys).
 
 ### 15.2 Compressed vs direct; how `ok` is earned
 
@@ -914,6 +914,49 @@ Honest limits, in order of how much they should shape your setup:
 - Copy mode has no per-directory transaction and no metadata preservation
   (§15.2) — bytes arrive, attributes do not. If modes/mtimes matter, ship
   archives: the tar header carries them (§13.2).
+
+### 15.6 Selections: many paths, one job
+
+A job's `sourcePaths` is a list — one path is the ordinary case, several is the
+point. It exists because a backup in the head of a sysadmin is never one path:
+"`/etc/nginx`, `/etc/hosts`, `/var/log/nginx`" is ONE thing to back up, and
+three jobs would mean three schedules to keep in sync, three retention windows,
+and three archives to unpack together on the restore. So:
+
+- **The API** takes `sourcePaths: string[]` on create and PATCH (PATCH replaces
+  the whole list). `sourcePath` is still accepted and still returned — it
+  mirrors `sourcePaths[0]` for one release. `MAX_SOURCE_PATHS` is 200.
+  `cleanBackupPaths()` rejects an empty list, duplicates, `.`/`..` leakage, and
+  a selection where one path is inside another (`etc` + `etc/nginx` would
+  archive `etc/nginx` twice, which is a mistake, not a choice).
+- **Layout**: the archive's top level is the selected paths' **common parent**
+  (`commonParentDir()`, compared segment-wise, so `etc/nginx-b` and `etc/nginx`
+  share `etc`, not `etc/nginx`). `["etc/nginx"]` therefore archives exactly what
+  it always did. `["etc/nginx","var/log"]` shares no parent, so the members are
+  stored root-relative (`etc/nginx/…`, `var/log/…`). Copy mode uses the same
+  base, which is what keeps two selected `logs/` directories from landing on
+  each other.
+- **A path that is gone** is reported, never hidden. All selected paths missing
+  ⇒ the run `failed` before a byte is written (`None of the N selected source
+  path(s) exist`). One missing ⇒ the rest still archives, the run is `partial`
+  with `stopReason: "source-missing"`, and `notes` on the run row carries
+  `missing-source(<paths>) — …`, which the runs drawer prints in amber. The form
+  shows the same thing from the preview's `missing[]` before you save.
+- **Where it lands** is a destination `FileRoot`, which is the whole point of
+  routing backups through the VFS rather than `tar | scp`: the same job can
+  write to a **local S3 root** (the MinIO/rustfs container — the default, and
+  the only option that survives the loss of the box), to **a path on this same
+  server** (a `local` root over a second disk), or to **another server** (an
+  `ssh` root — SFTP, which beats shelling out to `scp`: it is authenticated by
+  the credential store, jailed to the root's base path, and gets the same
+  write-verify as every other destination). Rotation, self-rotation guard,
+  symlink refusal and caps behave identically in all three.
+- **From the browser**: tick anything in any root and hit **Backup these…** in
+  the selection bar. It opens the same `JobFormDialog` the Backups page uses,
+  prefilled with this root and exactly those paths (destination preselected to
+  a writable local-S3 root when one exists). There is no second form and no
+  second preview path, so a job made from a selection and one made by hand
+  cannot mean different things.
 
 Env vars: [CONFIGURATION.md](CONFIGURATION.md) `FILES_BACKUP_*`. Route list:
 [api.md](api.md) Files section. UI: Files → Backup jobs (nav entry only appears

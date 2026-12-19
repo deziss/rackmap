@@ -3687,10 +3687,16 @@ model FileBackupJob {
 
   sourceRootId Int
   sourceRoot   FileRoot @relation("FileBackupJobSource", fields: [sourceRootId], references: [id], onDelete: Restrict)
-  /// Root-relative dir or file ("" = the root itself). Validated by
-  /// `sanitizeRelativePath` on the way in and RE-validated at every run: a root's
-  /// config can change under a job.
-  sourcePath   String
+  /// Every path this job reads, root-relative ("" = the root itself), in the
+  /// order the archive walks them. A job backs up a SET because that is what a
+  /// selection in the Files browser *is*: /etc/nginx + /etc/hosts in one named,
+  /// scheduled, rotated archive. Validated by `sanitizeRelativePath` on the way
+  /// in and RE-validated at every run: a root's config can change under a job.
+  sourcePaths Json   @default("[]")
+  /// Deprecated mirror of `sourcePaths[0]`, kept in sync on every save for one
+  /// release so readers predating `sourcePaths` still see a path. New code must
+  /// read the array.
+  sourcePath  String
 
   destRootId Int
   destRoot   FileRoot @relation("FileBackupJobDest", fields: [destRootId], references: [id], onDelete: Restrict)
@@ -3799,6 +3805,9 @@ model FileBackupRun {
   detailJson Json?
   /// True when `detailJson` holds only the first slice of the per-item results.
   detailTruncated Boolean @default(false)
+  /// Non-fatal warnings that explain the status — e.g. a selected source path
+  /// that no longer exists, which turns a run `partial` without setting `error`.
+  notes Json @default("[]")
 
   @@index([jobId, startedAt])
   @@map("file_backup_run")
