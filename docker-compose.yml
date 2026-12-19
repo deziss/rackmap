@@ -214,6 +214,46 @@ services:
       FILES_BACKUP_RUN_KEEP:
       FILES_BACKUP_TEMP_DIR:
       FILES_BACKUP_RECONCILE_INTERVAL_MS:
+      # ── Version store: where the Files editor's content blobs live ─────────
+      # FILES_VERSION_STORE=local (the default) keeps them on the API's own disk
+      # under FILES_PRIVATE_DIR — nothing changes for an existing install.
+      # =s3 puts the same sha256-addressed, read-verified objects into a
+      # self-hosted S3 endpoint (the optional `rustfs` service below, or your
+      # own MinIO/RustFS/Ceph). docs/files.md §12 + docs/CONFIGURATION.md.
+      #
+      # It is NOT a migration: switching to s3 leaves existing local blobs on
+      # disk and unreachable (their versions report blobPresent: false) until
+      # you copy them across out of band. See docs/files.md §12.
+      #
+      # Defaults are written out here (not bare keys) so the whole opt-in is a
+      # commented block in .env rather than a guess. `local` needs no other var.
+      FILES_VERSION_STORE: ${FILES_VERSION_STORE:-local}
+      # Only used when FILES_VERSION_STORE=s3. All five are then REQUIRED (the
+      # API refuses to start without them, naming each one).
+      FILES_VERSION_S3_ENDPOINT: ${FILES_VERSION_S3_ENDPOINT:-http://rustfs:9000}
+      FILES_VERSION_S3_BUCKET: ${FILES_VERSION_S3_BUCKET:-rackmap-versions}
+      FILES_VERSION_S3_REGION: ${FILES_VERSION_S3_REGION:-us-east-1}
+      FILES_VERSION_S3_ACCESS_KEY_ID: ${FILES_VERSION_S3_ACCESS_KEY_ID:-}
+      FILES_VERSION_S3_SECRET_ACCESS_KEY: ${FILES_VERSION_S3_SECRET_ACCESS_KEY:-}
+      # Path style (endpoint/bucket/key) is what RustFS/MinIO/Ceph speak and is
+      # the only style that works for an IP-literal endpoint.
+      FILES_VERSION_S3_FORCE_PATH_STYLE: ${FILES_VERSION_S3_FORCE_PATH_STYLE:-true}
+      # Key prefix inside the bucket; defaults to `versions`. Set it if the
+      # bucket is shared — the GC sweep then only ever sees RackMap's own keys.
+      FILES_VERSION_S3_PREFIX: ${FILES_VERSION_S3_PREFIX:-}
+      # The API reaches the endpoint through the `objectstore` SSRF rule
+      # (lib/outbound-http.ts), and the hostname alone is what unlocks it: a
+      # host on OBJECTSTORE_OUTBOUND_ALLOWLIST is exempt from BOTH the
+      # https-only and the private-address rules, so listing `rustfs` is enough
+      # for http://rustfs:9000 on the internal network and neither
+      # ..._ALLOW_PRIVATE nor ..._ALLOW_HTTP has to be opened (they are shared
+      # with the T3-B backup/artifact store — leave them false).
+      #
+      # Compose cannot append to a value, so the default below IS the working
+      # value: if you set OBJECTSTORE_OUTBOUND_ALLOWLIST yourself, keep `rustfs`
+      # (or your endpoint's hostname) in it, or version reads fail with
+      # OBJECTSTORE_BLOCKED naming this variable.
+      OBJECTSTORE_OUTBOUND_ALLOWLIST: ${OBJECTSTORE_OUTBOUND_ALLOWLIST:-rustfs}
     volumes:
       # /data holds SSH keys (and, on installs upgraded from SQLite, the old
       # inventory.db). The volume keeps its historical name so an upgrade does
@@ -223,6 +263,16 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # `required: false` is what lets the version store stay opt-in: the
+      # service below carries a profile, so by default it is simply not part of
+      # the project and this dependency is skipped (compose refuses an
+      # unconditional depends_on for an inactive service). Start RustFS with
+      #   COMPOSE_PROFILES=versionstore make up   (or the env line in .env)
+      # and the API then waits for it to be healthy, exactly as it does for
+      # Postgres. With FILES_VERSION_STORE=local nothing about the API changes.
+      rustfs:
+        condition: service_healthy
+        required: false
     networks:
       - internal
     healthcheck:
@@ -272,6 +322,71 @@ services:
       driver: "json-file"
       options: { max-size: "10m", max-file: "3" }
 
+  # ── Optional: the S3 backend for the Files version store ──────────────────
+  # RustFS, single node, started only when the `versionstore` profile is on:
+  #   COMPOSE_PROFILES=versionstore make up
+  # It is the storage BEHIND the editor's version history (docs/files.md §12),
+  # not a FileRoot: RackMap talks to it with its own SigV4 client through the
+  # `objectstore` SSRF rule (see the api env block above).
+  #
+  # Tag pinned deliberately — `latest` is what the RustFS docs show, and a
+  # moving tag in a stack that stores your only copy of file history is a
+  # restart hazard. 1.1.0 is the current stable on Docker Hub (verified there,
+  # and this exact image was run against the version-store code before it was
+  # shipped: bucket creation, SigV4, ListObjectsV2 paging, deletes).
+  rustfs:
+    image: rustfs/rustfs:1.1.0
+    profiles: ["versionstore"]
+    restart: unless-stopped
+    # Single-node: one argument, the data directory. The entrypoint creates it
+    # and drops to uid 10001; the NAMED volume below is chowned automatically
+    # (a bind mount would need `chown 10001:10001` on the host first).
+    command: ["/data"]
+    environment:
+      # RustFS's own variable names — NOT MinIO's MINIO_ROOT_USER/PASSWORD.
+      #
+      # These carry defaults for a mechanical reason, not a lazy one: compose
+      # interpolates EVERY service, including ones whose profile is inactive,
+      # so a `${VAR:?…}` here would make the default `make up` (version store
+      # off, RustFS not even in the project) refuse to start. The defaults are
+      # therefore published in this repository, exactly like the demo accounts,
+      # and they are NOT the vendor default pair the RustFS docs warn about.
+      # SET BOTH IN .env for anything that holds real history:
+      #   RUSTFS_ROOT_USER=$(openssl rand -hex 8)
+      #   RUSTFS_ROOT_PASSWORD=$(openssl rand -hex 24)
+      # and give FILES_VERSION_S3_ACCESS_KEY_ID/SECRET_ACCESS_KEY the same pair.
+      # The published pair is only reachable from the internal network and from
+      # the loopback address this file publishes it on.
+      RUSTFS_ACCESS_KEY: "${RUSTFS_ROOT_USER:-rackmap-versions}"
+      RUSTFS_SECRET_KEY: "${RUSTFS_ROOT_PASSWORD:-changeme-rustfs-versions-store}"
+      # Both listeners bind inside the network; only the S3 API is published,
+      # and only on loopback by default (the same reasoning as Postgres below).
+      # The console (9001) is reachable from this host's browser only.
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: "error"
+    volumes:
+      - rustfs_data:/data
+    ports:
+      - "${RUSTFS_BIND:-127.0.0.1}:${RUSTFS_HOST_PORT:-9000}:9000"
+      - "${RUSTFS_CONSOLE_BIND:-127.0.0.1}:${RUSTFS_CONSOLE_HOST_PORT:-9001}:9001"
+    networks:
+      - internal
+    healthcheck:
+      # Documented readiness probe (docs.rustfs.com → Operations → Status
+      # Check): 200 only when storage/IAM/lock are ready, 503 while degraded —
+      # which is exactly what `depends_on: service_healthy` should gate on.
+      # 127.0.0.1 rather than localhost, matching the `web` note above.
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options: { max-size: "10m", max-file: "3" }
+
   web:
     build:
       context: .
@@ -303,6 +418,9 @@ volumes:
   sqlite_data:
   pgdata:
   backups:
+  # RustFS data. Named (not a bind mount) so the image's entrypoint, which runs
+  # as uid 10001, owns the directory without a host-side chown.
+  rustfs_data:
 
 networks:
   internal:

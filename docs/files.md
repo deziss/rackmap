@@ -359,18 +359,22 @@ importing anything else. Rules wave 2 may not break:
 
 Editing a file through `/files` never overwrites history. Every accepted write
 becomes an immutable **version row** (`FileVersion`) plus a **content-addressed
-blob** under `FILES_PRIVATE_DIR/versions/blobs/ab/cd/<sha256>` (sha256 of the
-content is the address; two files with identical bytes share one blob,
-`O_EXCL` makes
-racing writers collide, and `readBlob` re-verifies the hash on every read —
-one flipped byte is a `BlobIntegrityError`, not a silently-altered "version").
+blob** under `FILES_PRIVATE_DIR/versions/blobs/ab/cd/<sha256>` (or, if you
+opted in, the same objects in an S3-compatible bucket — §12.1). sha256 of the
+content is the address; two files with identical bytes share one blob; racing
+writers collide instead of corrupting; and `readBlob` re-verifies the hash on
+every read, so one flipped byte is a `BlobIntegrityError`, never a
+silently-altered "version".
 
 **Why local blobs when the root may be S3 or SSH?** The requirement was
 "version store in local storage, not on the server": RackMap's history is
 RackMap's own data, one code path for all three backends, and it survives a
 bucket/prefix that gets repointed or a host that gets decommissioned (as long
 as the rows exist — see limits). The backing store still holds exactly one
-current copy per file; we never dirty it with version traffic.
+current copy per file; we never dirty it with version traffic — a FileRoot's
+bucket is not where RackMap keeps its own history. `local` remains the default;
+`FILES_VERSION_STORE=s3` (§12.1) is for installs whose reason for wanting
+history off the container's disk is exactly the disk it would otherwise sit on.
 
 **The S3 mapping is deliberate** — if you know bucket versioning you already
 know this store:
@@ -423,6 +427,82 @@ un-referenced **blobs** are garbage-collected, and only after the grace window
 about bytes that are gone. `FILES_STORE_MAX_BYTES` is the last-resort budget:
 when the store exceeds it, the sweeper drops oldest-protected-exempt versions
 until it fits (current versions and pins are never touched).
+
+### 12.1 Where the blobs live: `FILES_VERSION_STORE=local|s3`
+
+The store above can sit on the API's disk (the default, `local`, and the only
+behaviour until this switch existed) or in a **self-hosted S3-compatible
+endpoint** — a bucket behind RustFS, MinIO or Ceph RGW. `lib/version-store.ts`
+is the seam every version service imports; it dispatches on the variable and
+nothing above it knows which medium is live.
+
+**What does not change under `s3`:** the layout is
+`<prefix=versions>/<hash[0:2]>/<hash>` with raw bytes as the object, sha256 is
+still the address, `putBlob` still reports a re-save of identical bytes as
+`deduped` without rewriting (so a dedup hit never buys a blob a fresh GC grace
+window), **`readBlob` re-hashes what the endpoint returned and raises
+`BlobIntegrityError` on a mismatch**, a HEAD miss is the same
+`{present: false, bytes: null, mtimeMs: null}` as a stat miss, `deleteBlob`
+still answers `false` when there was nothing to delete, and the GC grace window
+is measured from `Last-Modified`. A refusal or an unreachable endpoint is
+deliberately **not** reported as "this blob is gone" — a GC sweep reading a
+transient 403 as an absent object is how you lose history.
+
+One honest difference: `blobStream` **buffers** over S3 instead of streaming. A
+version blob is capped at `FILES_VERSION_MAX_BYTES` and the editor refuses
+`FILES_TEXT_MAX_BYTES` (2 MB default), so the object is fetched once, verified,
+and then handed out as a readable over the verified buffer. That is stricter
+than mid-air verification — no byte that failed the hash is ever exposed.
+`blobStream` is therefore `async` in the seam (the disk original is sync); it
+has no production caller today.
+
+**What switching is NOT: a migration.** Existing local blobs stay on disk and
+become unreachable while `s3` is in effect — their version rows keep listing in
+history and honestly report `blobPresent: false`, and `GET …/raw` fails the way
+it does for any collected blob. Going back to `local` restores them. Copying the
+history across is an out-of-band operation with your own S3 client, done while
+RackMap is stopped, because the layouts differ by one level: the disk store uses
+`blobs/ab/cd/<hash>` and the bucket uses `<prefix>/ab/<hash>`. There is no
+built-in copy command and no `sync` one-liner that does it in one step — a plain
+`aws s3 sync` of `blobs/` into `versions/` lands the objects at
+`versions/ab/cd/<hash>`, which is a layout only `putBlob` writes and nothing
+reads. Copy with a short script that renames each path as it uploads (two
+segment levels in, one out), then verify the count and total size against the
+source directory (`storeUsage()`/`listBlobs()` in `lib/version-store.ts` are what
+the GC sweep uses, and a prune run reports the blob count it can see). If you
+would rather not write that script, the honest option is to accept that
+pre-switch history is unreachable and start the new store fresh.
+
+**The env contract** (all of it is in `docs/CONFIGURATION.md`):
+`FILES_VERSION_STORE`, and when it is `s3` the five required
+`FILES_VERSION_S3_{ENDPOINT,BUCKET,REGION,ACCESS_KEY_ID,SECRET_ACCESS_KEY}`
+plus optional `FILES_VERSION_S3_FORCE_PATH_STYLE` (default true) and
+`FILES_VERSION_S3_PREFIX` (default `versions`, never empty — a shared bucket
+stays scoped, so the GC sweep cannot see objects that are not ours). This is
+**env-only infra config on purpose**: unlike the T3-B backup/artifact object
+store, which is a Settings-managed DB row with a sealed secret, the version
+store has to be resolvable at module load with no database round trip, because
+it sits under every version read.
+
+**Reaching it** is RackMap's own SigV4 client (`services/object-store/s3.ts`,
+no AWS SDK) through the `objectstore` SSRF rule. List the endpoint's hostname on
+`OBJECTSTORE_OUTBOUND_ALLOWLIST` — an allowlisted host is exempt from the
+https-only and private-address rules, so `http://rustfs:9000` on the compose
+network works without opening `OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE`/`_ALLOW_HTTP`
+(which are shared with the T3-B store — leave them false). The compose file
+defaults the allowlist to `rustfs`; if you set it yourself, keep that name in.
+
+**RustFS notes** (the bundled optional service, verified against 1.1.0 before
+shipping): image pinned `rustfs/rustfs:1.1.0`; single node takes one argument,
+`/data`; S3 API 9000, console 9001; its credential variables are
+`RUSTFS_ACCESS_KEY`/`RUSTFS_SECRET_KEY` (not MinIO's `MINIO_ROOT_*`), and the
+docs warn against the built-in `rustfsadmin` pair; it runs as uid 10001, so a
+**named volume** at `/data` is what avoids a host-side chown; readiness is
+`GET :9000/health/ready` (which is what the compose healthcheck and
+`depends_on: service_healthy` use). **RustFS does not create a bucket on the
+first PUT** — a write against a missing bucket fails with "the bucket does not
+exist", so create `rackmap-versions` from the console (`:9001`) or with any S3
+client before opting in.
 
 **Honest limits.**
 - Versioning is **per file**, not a snapshot: a rename on disk (or through the

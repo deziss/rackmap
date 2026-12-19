@@ -1075,6 +1075,58 @@ export const EnvSchema = z.object({
    */
   FILES_VERSION_MIN_INTERVAL_SEC: z.coerce.number().int().min(0).max(86_400).default(0),
 
+  // ── T5-FM-EDIT: WHERE version blobs live (lib/version-store.ts) ───────────
+  /**
+   * The version store's backing medium. `local` (the default, and the only
+   * behaviour before this switch existed) keeps content-addressed blobs on the
+   * API's own disk under `FILES_PRIVATE_DIR/versions/`; `s3` puts the same
+   * objects — same sha256 addressing, same read-time verification — into a
+   * self-hosted S3-compatible endpoint (RustFS, MinIO, …).
+   *
+   * Env-only infra config on purpose: unlike the T3-B backup/artifact object
+   * store, which is a DB row edited in Settings with a sealed secret, this one
+   * must be resolvable at module load with no database round trip and no
+   * per-request config lookup, because it sits under every version read.
+   *
+   * It is NOT a migration: flipping this on makes existing local blobs
+   * unreachable (their rows report `blobPresent: false`) until they are copied
+   * across out of band. docs/files.md §12 says so plainly.
+   *
+   * The completeness of the `s3` settings is checked after the parse
+   * (`versionStoreProblem`) rather than on this field — a zod field refinement
+   * cannot see its sibling keys.
+   */
+  FILES_VERSION_STORE: z.enum(["local", "s3"]).default("local"),
+  /** S3 endpoint, e.g. http://rustfs:9000. Required when FILES_VERSION_STORE=s3. */
+  FILES_VERSION_S3_ENDPOINT: z.string().default(""),
+  /** Bucket holding the version objects. Created by the operator, never by us. */
+  FILES_VERSION_S3_BUCKET: z.string().default(""),
+  /** SigV4 region. RustFS/MinIO accept any non-empty value; keep it truthful. */
+  FILES_VERSION_S3_REGION: z.string().default(""),
+  FILES_VERSION_S3_ACCESS_KEY_ID: z.string().default(""),
+  /**
+   * Deliberately no secret-reading here beyond the env: the version store is
+   * infra config, so its credential is an env var like every other, sealed
+   * nowhere (an operator who wants it in the DB should use the T3-B store).
+   */
+  FILES_VERSION_S3_SECRET_ACCESS_KEY: z.string().default(""),
+  /**
+   * `endpoint/bucket/key` (true, the default — what RustFS, MinIO and Ceph
+   * expect) vs `bucket.endpoint/key`. Path style also works for an IP-literal
+   * endpoint, which virtual-hosted cannot form a hostname from.
+   */
+  FILES_VERSION_S3_FORCE_PATH_STYLE: z
+    .string()
+    .default("true")
+    .transform((v) => v === "true"),
+  /**
+   * Key prefix for version objects; defaults to `versions`, giving
+   * `versions/<h[0:2]>/<h>`. Set it to share a bucket with other data. Never
+   * empty after defaulting: an unscoped bucket is a maintenance hazard, and a
+   * GC sweep that lists the bucket root could see objects that are not ours.
+   */
+  FILES_VERSION_S3_PREFIX: z.string().default(""),
+
   // ── T5-FM-OPS: mutations, uploads, archives (lib/files/archives.ts) ───────
   /**
    * Per-file AND per-request-upload ceiling for POST /upload. Enforced while
@@ -1225,7 +1277,54 @@ export const EnvSchema = z.object({
     message: "Either APP_ENCRYPTION_KEY or APP_ENCRYPTION_PASSPHRASE must be provided (at least 8 characters or 32-byte base64)",
     path: ["APP_ENCRYPTION_KEY"],
   }
+)
+// FILES_VERSION_STORE=s3 is only meaningful with a complete destination. A
+// field-level refinement cannot see its siblings, so this object-level one
+// names every missing variable at once rather than making the operator run the
+// API five times to discover them one at a time.
+.refine(
+  (data) => versionStoreProblem(data) === null,
+  {
+    message:
+      "FILES_VERSION_STORE=s3 requires FILES_VERSION_S3_ENDPOINT, FILES_VERSION_S3_BUCKET, FILES_VERSION_S3_REGION, FILES_VERSION_S3_ACCESS_KEY_ID and FILES_VERSION_S3_SECRET_ACCESS_KEY to all be set. Provide them, or set FILES_VERSION_STORE=local to keep version blobs on disk.",
+    path: ["FILES_VERSION_STORE"],
+  }
 );
+
+/**
+ * Cross-field check for the S3 version store (docs/files.md §12).
+ *
+ * It has to live here rather than on `FILES_VERSION_STORE` itself: a zod field
+ * refinement only sees its own value, and "store=s3 requires these five" is a
+ * statement about siblings. Returns null when the combination is usable.
+ */
+export function versionStoreProblem(data: {
+  FILES_VERSION_STORE: "local" | "s3";
+  FILES_VERSION_S3_ENDPOINT: string;
+  FILES_VERSION_S3_BUCKET: string;
+  FILES_VERSION_S3_REGION: string;
+  FILES_VERSION_S3_ACCESS_KEY_ID: string;
+  FILES_VERSION_S3_SECRET_ACCESS_KEY: string;
+}): string | null {
+  if (data.FILES_VERSION_STORE !== "s3") return null;
+  const missing = (
+    [
+      ["FILES_VERSION_S3_ENDPOINT", data.FILES_VERSION_S3_ENDPOINT],
+      ["FILES_VERSION_S3_BUCKET", data.FILES_VERSION_S3_BUCKET],
+      ["FILES_VERSION_S3_REGION", data.FILES_VERSION_S3_REGION],
+      ["FILES_VERSION_S3_ACCESS_KEY_ID", data.FILES_VERSION_S3_ACCESS_KEY_ID],
+      ["FILES_VERSION_S3_SECRET_ACCESS_KEY", data.FILES_VERSION_S3_SECRET_ACCESS_KEY],
+    ] as const
+  )
+    .filter(([, v]) => !v || !v.trim())
+    .map(([k]) => k);
+  if (missing.length === 0) return null;
+  return (
+    `FILES_VERSION_STORE=s3 requires ${missing.join(", ")} to be set. Either provide ` +
+    `them (docs/CONFIGURATION.md, "Files version store") or set FILES_VERSION_STORE=local ` +
+    `to keep version blobs on disk.`
+  );
+}
 
 const parsed = EnvSchema.safeParse(process.env);
 if (!parsed.success) {

@@ -1789,7 +1789,126 @@ FILES_PRUNE_CRON="15 4 * * *"
 # window is dropped before hashing. 0 = off, the default; a manual editor save
 # is never debounced. 0..86400 seconds
 FILES_VERSION_MIN_INTERVAL_SEC=0
+```
 
+#### Where the version blobs live: `FILES_VERSION_STORE` (optional S3 / RustFS)
+
+The version store's **medium**, not its rules ([files.md §12.1](files.md)).
+`local` (the default) is the disk store under `FILES_PRIVATE_DIR` that every
+install has always used; `s3` puts the same content-addressed objects in a
+self-hosted S3-compatible endpoint — the optional `rustfs` service in
+`docker-compose.yml`, or your own RustFS/MinIO/Ceph RGW.
+
+```ini
+# local (default) | s3. local needs nothing else set, and is what runs when this
+# variable is absent — an upgrade changes nothing.
+FILES_VERSION_STORE=local
+
+# --- Required when FILES_VERSION_STORE=s3 (the API refuses to start and names
+# each one that is missing; there are no defaults for these on purpose, a
+# half-configured version store would silently lose history) ---
+
+# The endpoint, path-style. Inside the compose stack: http://rustfs:9000
+# FILES_VERSION_S3_ENDPOINT=http://rustfs:9000
+# The bucket. IT MUST ALREADY EXIST: RackMap never creates a bucket, and RustFS
+# does not create one on the first PUT either — a write against a missing bucket
+# fails with "the bucket does not exist". Create it once, from the RustFS console
+# on :9001 or with any S3 client.
+# FILES_VERSION_S3_BUCKET=rackmap-versions
+# SigV4 region. RustFS/MinIO accept any non-empty value; keep it truthful.
+# FILES_VERSION_S3_REGION=us-east-1
+# FILES_VERSION_S3_ACCESS_KEY_ID=
+# FILES_VERSION_S3_SECRET_ACCESS_KEY=
+
+# --- Optional ---
+# Path style endpoint/bucket/key (default true) — what RustFS, MinIO and Ceph
+# speak, and the only style that works for an IP-literal endpoint.
+# FILES_VERSION_S3_FORCE_PATH_STYLE=true
+# Key prefix inside the bucket; default `versions` when unset. Never empty in
+# practice, so a shared bucket stays scoped and the GC sweep can only ever see
+# RackMap's own keys. Keys look like versions/<hash[0:2]>/<hash>, raw bytes.
+# FILES_VERSION_S3_PREFIX=versions
+```
+
+**Integrity does not become configurable.** sha256 is still the address,
+`readBlob` still re-hashes whatever the endpoint returned and raises
+`BlobIntegrityError` on a mismatch, a HEAD miss is still reported exactly like a
+stat miss, and a refusal or an unreachable endpoint is deliberately NOT reported
+as a missing blob — otherwise one transient 403 would teach the GC sweep that
+your history is gone. A write is additionally confirmed by a HEAD (a PUT whose
+object cannot be read back fails the commit instead of leaving a row pointing at
+nothing). `x-amz-content-sha256` rides on every request, so the endpoint
+verifies the body too.
+
+**Switching media is not a migration.** Existing local blobs stay on disk,
+unreachable while `s3` is in effect: their versions still list in history,
+report `blobPresent: false`, and their bytes come back if you set
+`FILES_VERSION_STORE=local` again. Copying across is out of band and not a
+one-command `sync`, because the disk layout is `blobs/ab/cd/<hash>` and the
+bucket layout is `<prefix>/ab/<hash>` — see files.md §12.1, which also says what
+to verify afterwards. There is no UI for the store's totals: `storeUsage()` and
+`listBlobs()` exist in code (the GC sweep and the prune report use them).
+
+**Env-only by design.** Unlike Settings → Object Storage (the T3-B
+backup/artifact copies, a DB row with a sealed secret), the version store is
+infrastructure the process needs at module load: it sits under every version
+read, so it is not a per-request config lookup and not editable in the UI. This
+credential therefore lives in the environment like `POSTGRES_PASSWORD` does —
+protect `.env` accordingly.
+
+**The endpoint must be reachable through the SSRF guard** (the `objectstore`
+rule, [Object storage — off-volume backup copies](#object-storage--off-volume-backup-copies-t3-b)). A hostname
+on `OBJECTSTORE_OUTBOUND_ALLOWLIST` is exempt from BOTH the https-only and the
+private-address rules, so that single entry is what makes `http://rustfs:9000`
+on the compose network work — you do NOT need to open
+`OBJECTSTORE_OUTBOUND_ALLOW_PRIVATE` or `..._ALLOW_HTTP`, which are shared with
+the backup-copy feature and should stay false. `docker-compose.yml` defaults
+that variable to `rustfs`; if you set it yourself, keep the endpoint's hostname
+in it or version reads fail with `OBJECTSTORE_BLOCKED` naming the variable. Note
+what that default means: RackMap will speak plaintext http to a host named
+`rustfs` on the internal network. If you do not use the bundled service, set
+`OBJECTSTORE_OUTBOUND_ALLOWLIST=` (empty) or your own host list.
+
+```yaml
+# docker-compose.yml, in one line: opt in, and the stack gains the service.
+# `depends_on: rustfs: {condition: service_healthy, required: false}` is why
+# this works both ways — with the profile off, RustFS is not in the project at
+# all and the default stack is unchanged.
+COMPOSE_PROFILES=versionstore
+```
+
+The bundled service is pinned `rustfs/rustfs:1.1.0` (the docs show `latest`;
+a moving tag on the thing holding your only copy of file history is a restart
+hazard), single-node with `/data` as its only argument, S3 API on 9000 and the
+console on 9001 — both published on `127.0.0.1` only, overridable with
+`RUSTFS_BIND`/`RUSTFS_HOST_PORT`/`RUSTFS_CONSOLE_BIND`/`RUSTFS_CONSOLE_HOST_PORT`.
+Data lives in the named volume `rustfs_data`: the container runs as uid 10001
+and a named volume is chowned by the image's entrypoint, which a bind mount is
+not. Its credential variables are RustFS's own `RUSTFS_ACCESS_KEY` /
+`RUSTFS_SECRET_KEY` (not MinIO's `MINIO_ROOT_*`), fed from compose
+interpolation:
+
+```ini
+# Set BOTH for anything holding real history — the compose file carries a
+# published placeholder pair (same public-in-the-repo status as the demo
+# accounts) because compose interpolates every service even when a profile is
+# off, so a `${VAR:?…}` there would break the default `make up`.
+#   RUSTFS_ROOT_USER=$(openssl rand -hex 8)      # >=8 chars
+#   RUSTFS_ROOT_PASSWORD=$(openssl rand -hex 24) # >=8 chars
+RUSTFS_ROOT_USER=
+RUSTFS_ROOT_PASSWORD=
+# Give FILES_VERSION_S3_ACCESS_KEY_ID / _SECRET_ACCESS_KEY the same pair.
+```
+
+Readiness is RustFS's documented `GET :9000/health/ready` (200 only when
+storage/IAM/lock are ready), which is what the healthcheck and the API's
+`service_healthy` dependency use. Verified against RustFS 1.1.0: image tag and
+manifest on Docker Hub, both listeners, the credential variable names, `/data`
+as the single-node argument, named-volume ownership under uid 10001, the health
+endpoints, and a full put → stat → read → dedup → list → delete round trip
+through this exact code path.
+
+```ini
 # --- Transfer UI (T5 wave 4). Generates rsync/scp/tar/rclone/aws commands and
 # the short pull token; RackMap never runs the commands itself. ---
 

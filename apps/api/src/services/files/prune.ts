@@ -40,7 +40,7 @@ import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { withJobLock } from "../job-lock.service.js";
 import { emitAlert } from "../alerting/emit.js";
-import { listBlobs, deleteBlob } from "../../lib/file-blobs.js";
+import { listBlobs, deleteBlob } from "../../lib/version-store.js";
 
 export interface VersionRowLite {
   id: number;

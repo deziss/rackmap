@@ -25,7 +25,7 @@ import { structuredPatch } from "diff";
 import { env } from "../../env.js";
 import { AppError } from "../../lib/errors.js";
 import { prisma } from "../../db.js";
-import { pathKey } from "../../lib/file-blobs.js";
+import { pathKey } from "../../lib/version-store.js";
 import { writeAuditDirect } from "../../lib/audit.js";
 import type { AuditCtx } from "../../lib/audit.js";
 import { VfsConflictError, VfsNotFoundError } from "../../lib/files/types.js";

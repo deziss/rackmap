@@ -23,6 +23,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   open file is part of the URL (reload reopens the editor), and a
   listing-plus-filters link is shareable. Junk query values are rejected by a
   strict allowlist in the route.
+- **The version store can live in a self-hosted S3 bucket (optional, off by
+  default).** `FILES_VERSION_STORE=local|s3` chooses the medium behind the
+  editor's version history: `local` remains the default and is unchanged
+  behaviour, `s3` puts the same content-addressed objects
+  (`<prefix=versions>/<hash[0:2]>/<hash>`, raw bytes) in any S3-compatible
+  endpoint using RackMap's own SigV4 client and the `objectstore` SSRF rule —
+  no AWS SDK, and no new DB config row (this is env-only infra config).
+  Integrity semantics are identical, not configurable: `readBlob` re-hashes
+  what the endpoint returned (`BlobIntegrityError` on a mismatch), a HEAD miss
+  answers exactly like a stat miss, and a refusal or unreachable endpoint is
+  never reported as a missing blob. New `lib/version-store.ts` is the seam the
+  version services import; `lib/file-blobs.ts` is untouched as the local
+  implementation. `docker-compose.yml` gained an optional profile-gated
+  `rustfs` service (`rustfs/rustfs:1.1.0`, named volume, readiness on
+  `/health/ready`, `depends_on` + `service_healthy` with `required: false` so
+  the default stack is unchanged). **Switching is not a migration** — local
+  blobs stay on disk and unreachable while `s3` is active (`files.md` §12.1
+  says how to move them). Env contract in `docs/CONFIGURATION.md`.
 
 ### Fixed
 - **Closing the file editor no longer drops you at the root.** The listing

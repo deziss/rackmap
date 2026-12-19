@@ -40,7 +40,7 @@ import { env } from "../../env.js";
 import { writeAuditDirect } from "../../lib/audit.js";
 import type { AuditCtx } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
-import { pathKey, putBlob, readBlob, deleteBlob, sha256Hex } from "../../lib/file-blobs.js";
+import { pathKey, putBlob, readBlob, deleteBlob, sha256Hex } from "../../lib/version-store.js";
 import { sanitizeRelativePath } from "../../lib/files/paths.js";
 import { VfsConflictError, VfsNotSupportedError, VfsNotFoundError } from "../../lib/files/types.js";
 import type { Vfs } from "../../lib/files/types.js";

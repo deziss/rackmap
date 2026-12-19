@@ -51,7 +51,7 @@ import {
 import type { CommitActor, CommitResult } from "../../services/files/versions.js";
 import { diffVersions } from "../../services/files/diff.js";
 import { runPruneAndGc } from "../../services/files/prune.js";
-import { statBlob, pathKey } from "../../lib/file-blobs.js";
+import { statBlob, pathKey } from "../../lib/version-store.js";
 import { failFiles, filesOff, isFilesEnabled, scopedTenantId } from "./shared.js";
 
 const identZ = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9_-]+$/, "id or slug");
