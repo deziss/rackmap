@@ -196,6 +196,53 @@ describe("GET download — bytes, ranges, caps", () => {
   });
 });
 
+describe("GET search", () => {
+  it("matches names across the subtree; viewer may search", async () => {
+    const body = await jsonOf(await get(`/api/v1/files/r/${slug}/search?q=deep`));
+    expect(body.root.slug).toBe(slug);
+    expect(body.entries.map((e: { path: string }) => e.path)).toEqual(["sub/deep.txt"]);
+    expect(body.query).toBe("deep");
+    expect(body.nextCursor).toBeNull(); // tiny tree: completes in one page
+    expect(body.budgetStopped).toBe(false);
+    expect(body.dirsScanned).toBeGreaterThanOrEqual(2); // root + sub
+  });
+  it("filters compose: ext + type + hidden (dotfile visible only with hidden=true)", async () => {
+    const body = await jsonOf(await get(`/api/v1/files/r/${slug}/search?q=&ext=md&limit=50`));
+    expect(body.entries.map((e: { name: string }) => e.name).sort()).toEqual(["a.md", "b.md"]);
+    const h = await jsonOf(await get(`/api/v1/files/r/${slug}/search?q=dot`));
+    expect(h.entries.length).toBe(0);
+    const hh = await jsonOf(await get(`/api/v1/files/r/${slug}/search?q=dot&hidden=true`));
+    expect(hh.entries.map((e: { name: string }) => e.name)).toEqual([".dot"]);
+  });
+  it("a garbage cursor is a clean 400 (told to restart), not a 500", async () => {
+    const res = await get(`/api/v1/files/r/${slug}/search?q=a&cursor=zzz!!`);
+    expect(res.status).toBe(400);
+    expect((await jsonOf(res)).error.code).toBe("VALIDATION_ERROR");
+  });
+  it("hostile query params are refused by the schema", async () => {
+    expect((await get(`/api/v1/files/r/${slug}/search?q=a&limit=99999`)).status).toBe(400);
+    expect((await get(`/api/v1/files/r/${slug}/search?q=a&sort=nope`)).status).toBe(400);
+    expect((await get(`/api/v1/files/r/${slug}/search?q=a&bogus=1`)).status).toBe(400); // strict
+    // No q at all is LEGAL: empty query with a filter is the "browse with
+    // filters" mode (the UI uses it for ext/type filtering without a term).
+    expect((await get(`/api/v1/files/r/${slug}/search`)).status).toBe(200);
+  });
+  it("paging: a tiny limit yields a cursor that resumes without repeats", async () => {
+    const p1 = await jsonOf(await get(`/api/v1/files/r/${slug}/search?q=&type=files&limit=1&sort=path`));
+    expect(p1.entries.length).toBeGreaterThanOrEqual(1);
+    if (p1.nextCursor) {
+      const p2 = await jsonOf(await get(`/api/v1/files/r/${slug}/search?q=&type=files&limit=100&sort=path&cursor=${encodeURIComponent(p1.nextCursor)}`));
+      const all = [...p1.entries, ...p2.entries].map((e: { path: string }) => e.path);
+      expect(new Set(all).size).toBe(all.length);
+      expect(all.some((p: string) => p === "sub/deep.txt")).toBe(true);
+    }
+  });
+  it("401 without a token; 404 for a foreign root", async () => {
+    expect((await app.request(`/api/v1/files/r/${slug}/search?q=a`)).status).toBe(401);
+    expect((await get(`/api/v1/files/r/nope-not-here/search?q=a`)).status).toBe(404);
+  });
+});
+
 describe("parseRangeHeader (pure)", () => {
   const cases: Array<[string | undefined, number, ReturnType<typeof parseRangeHeader>]> = [
     [undefined, 10, null],

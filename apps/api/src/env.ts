@@ -1014,6 +1014,23 @@ export const EnvSchema = z.object({
   /** Per-operation (list/stat/read) timeout against an ssh root. */
   FILES_READ_DIR_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
 
+  // ── T5-FM-SEARCH: bounded name search + filters ───────────────────────────
+  /**
+   * The search walk budgets. Search is a LIVE VFS walk (no index — a FileRoot
+   * points at storage that changes without us), so these cap what ONE query
+   * may cost, and the walk answers honestly when a budget stops it rather
+   * than pretending the tree ended. Server-owned, never client-tunable: the
+   * same reasoning that hard-codes /tree's caps (docs/files.md).
+   */
+  /** Directories a single search (across its pages) may list. */
+  FILES_SEARCH_MAX_DIRS: z.coerce.number().int().min(1).max(100_000).default(5_000),
+  /** Entries a single search may read across all its dir listings. */
+  FILES_SEARCH_MAX_ENTRIES: z.coerce.number().int().min(1).max(2_000_000).default(300_000),
+  /** Wall-clock slice one search REQUEST gets before it returns what it has (marked partial). */
+  FILES_SEARCH_TIME_BUDGET_MS: z.coerce.number().int().min(500).max(120_000).default(8_000),
+  /** Matches returned per page; the server clamps `?limit=` to this ceiling. */
+  FILES_SEARCH_PAGE_SIZE: z.coerce.number().int().min(1).max(500).default(100),
+
   // ── T5-FM-EDIT: the text editor + local version store ─────────────────────
   /**
    * Editor/versioning sub-switch. Unset (or "auto") = follow FILES_ENABLED;

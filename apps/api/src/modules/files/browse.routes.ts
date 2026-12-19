@@ -6,6 +6,7 @@
  *   GET /r/:ident/list     file:read     one directory level + continuation token
  *   GET /r/:ident/stat     file:read     one entry (path omitted = the root itself)
  *   GET /r/:ident/tree     file:read     bounded DFS (file-map sidebar), hard caps
+ *   GET /r/:ident/search   file:read     bounded name search + filters (services/files/search.service.ts)
  *   GET /r/:ident/download file:download streamed bytes, single Range, size cap
  *
  * ── Response shapes (the wave-2 contract; see also lib/files/types.ts) ─────
@@ -31,14 +32,14 @@ import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
 import { env } from "../../env.js";
 import { archiveDownloadResponse } from "./mutate.routes.js";
-import { AppError } from "../../lib/errors.js";
+import { AppError, validationError } from "../../lib/errors.js";
 import { guessMimeType } from "../../lib/files/mappers.js";
 import { safeDownloadName } from "../../lib/files/paths.js";
 import { VfsDeniedError, safeErrorDetail } from "../../lib/files/types.js";
 import type { VfsEntry } from "../../lib/files/types.js";
 import { openVfs, resolveRoot } from "../../services/files.service.js";
+import { searchVfs, searchQuerySchema, SearchCursorError } from "../../services/files/search.service.js";
 import { failFiles, filesOff, isFilesEnabled, scopedTenantId } from "./shared.js";
-
 const identZ = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9_-]+$/, "id or slug");
 const pathZ = z.string().max(4096).default("");
 /** "false" must be false: z.coerce.boolean() would turn it into true. */
@@ -171,6 +172,32 @@ export const browseRoutes = new Hono()
       return failFiles(c, err, "browse tree");
     }
   })
+
+  // Bounded name search + structured filters across a (sub)tree. A LIVE walk,
+  // never an index — budgets are env-owned (FILES_SEARCH_*), a budget stop is
+  // reported as budgetStopped rather than masquerading as "no more results",
+  // and filters run server-side while walking so paging counts stay honest.
+  // `?cursor=` resumes the exact frontier (see search.service.ts header).
+  .get(
+    "/r/:ident/search",
+    requirePermission({ file: ["read"] }),
+    zValidator("param", z.object({ ident: identZ })),
+    zValidator("query", searchQuerySchema),
+    async (c) => {
+      if (!isFilesEnabled()) return filesOff(c);
+      try {
+        const { row, vfs } = await openForRead(c);
+        const q = c.req.valid("query");
+        const res = await searchVfs(vfs, q, c.req.raw.signal);
+        return c.json({ ...res, root: rootSummary(row) });
+      } catch (err) {
+        if (err instanceof SearchCursorError) {
+          throw validationError("search cursor was rejected; start a fresh search");
+        }
+        return failFiles(c, err, "browse search");
+      }
+    },
+  )
 
   .get("/r/:ident/download", requirePermission({ file: ["download"] }), zValidator("param", z.object({ ident: identZ })), zValidator("query", z.object({ path: pathZ })), async (c) => {
     if (!isFilesEnabled()) return filesOff(c);
