@@ -146,6 +146,35 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
 
   const crumbs = dir === "" ? [] : dir.split("/");
 
+  // MUST stay above the early returns below: a `useMemo` after
+  // `if (first.isPending) return …` runs more hooks in the loaded render than
+  // in the pending render, which is React error #310 ("rendered more hooks
+  // than during the previous render") the moment a cold directory resolves.
+  // It reads no `entries`, so nothing about it needs to be after the returns.
+  // The snapshot stays FROZEN while the dialog is open: a refetch dropping a
+  // row changes nothing mid-flight. `dir` still flows live, so navigating
+  // before pressing Paste moves the frozen paths into the visible directory.
+  const mutateCtx: MutateCtx | null = useMemo(
+    () =>
+      frozen
+        ? {
+            root,
+            dir,
+            entries: frozen.entries,
+            selection: selectionOf(frozen.paths),
+            onSelectionClear: () => setSelection(emptySelection()),
+            clipboard,
+            onClipboard: setClipboard,
+            onDone: () => {
+              setDialog(null);
+              setFrozen(null);
+            },
+          }
+        : null,
+    // frozen.paths identity changes on every freeze; dir/clipboard changes must rebuild the ctx too.
+    [frozen, root, dir, clipboard],
+  );
+
   function openDir(path: string) {
     setDir(path);
   }
@@ -195,29 +224,6 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
   }
   /** Row-icon adapter: a per-entry button opens `kind` for exactly that row. */
   const entryToDialog = (kind: MutateDialogKind) => (e: VfsEntry) => openDialog(kind, [e.path]);
-  // The snapshot stays FROZEN while the dialog is open: a refetch dropping a
-  // row changes nothing mid-flight. `dir` still flows live, so navigating
-  // before pressing Paste moves the frozen paths into the visible directory.
-  const mutateCtx: MutateCtx | null = useMemo(
-    () =>
-      frozen
-        ? {
-            root,
-            dir,
-            entries: frozen.entries,
-            selection: selectionOf(frozen.paths),
-            onSelectionClear: () => setSelection(emptySelection()),
-            clipboard,
-            onClipboard: setClipboard,
-            onDone: () => {
-              setDialog(null);
-              setFrozen(null);
-            },
-          }
-        : null,
-    // frozen.paths identity changes on every freeze; dir/clipboard changes must rebuild the ctx too.
-    [frozen, root, dir, clipboard],
-  );
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-1 border-b border-white/10 px-4 py-2 text-sm">
