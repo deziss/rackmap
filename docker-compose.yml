@@ -167,6 +167,50 @@ services:
       OTEL_OUTBOUND_ALLOWLIST:
       OTEL_TAIL_RING_ENABLED:
       RUNBOOK_OTEL_ATTRIBUTE_PARAMS:
+      # Files feature (docs/files.md). FILES_ENABLED off => /files UI and every
+      # /api/v1/files* route are absent; FILES_ROOT_ALLOW_DIRS empty means no
+      # host directory is exposed even when the feature is on — both are
+      # deliberate-admin-by-default switches.
+      FILES_ENABLED:
+      FILES_ROOT_ALLOW_DIRS:
+      FILES_PRIVATE_DIR:
+      FILES_MAX_LIST:
+      FILES_MAX_DOWNLOAD_MB:
+      FILES_MAX_PREVIEW_MB:
+      FILES_MAX_DEPTH:
+      FILES_MAX_ENTRIES:
+      FILES_MAX_DIRS:
+      FILES_MAX_UPLOAD_MB:
+      FILES_SSH_TIMEOUT_MS:
+      FILES_READ_DIR_TIMEOUT_MS:
+      FILES_EDIT_ENABLED:
+      FILES_TEXT_MAX_BYTES:
+      FILES_VERSION_KEEP_COUNT:
+      FILES_VERSION_KEEP_DAYS:
+      FILES_VERSION_MAX_BYTES:
+      FILES_VERSION_MIN_INTERVAL_SEC:
+      FILES_STORE_MAX_BYTES:
+      FILES_GC_GRACE_MINUTES:
+      FILES_PRUNE_CRON:
+      FILES_MAX_ARCHIVE_BYTES:
+      FILES_MAX_EXTRACTED_BYTES:
+      FILES_MAX_ENTRY_RATIO:
+      FILES_MAX_MEMBER_NAME_BYTES:
+      FILES_EXTRACT_DEADLINE_SEC:
+      FILES_TRANSFER_ENABLED:
+      FILES_TRANSFER_MAX_PATHS:
+      FILES_TRANSFER_TOKEN_TTL_MIN:
+      FILES_BACKUP_ENABLED:
+      FILES_BACKUP_MAX_BYTES:
+      FILES_BACKUP_MAX_FILES:
+      FILES_BACKUP_TIMEOUT_MIN:
+      FILES_BACKUP_MIN_INTERVAL_MIN:
+      FILES_BACKUP_ALERT_AFTER_FAILURES:
+      FILES_BACKUP_PREVIEW_SCAN_MAX:
+      FILES_BACKUP_DETAIL_MAX_ITEMS:
+      FILES_BACKUP_RUN_KEEP:
+      FILES_BACKUP_TEMP_DIR:
+      FILES_BACKUP_RECONCILE_INTERVAL_MS:
     volumes:
       # /data holds SSH keys (and, on installs upgraded from SQLite, the old
       # inventory.db). The volume keeps its historical name so an upgrade does
