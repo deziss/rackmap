@@ -696,6 +696,9 @@ export interface BackupJobDto {
   enabled: boolean;
   sourceRootId: number;
   sourceRootName: string | null;
+  /** Every selected path, in the order the operator picked them. */
+  sourcePaths: string[];
+  /** @deprecated Mirrors `sourcePaths[0]`; the API still returns it for one release. */
   sourcePath: string;
   destRootId: number;
   destRootName: string | null;
@@ -734,6 +737,8 @@ export interface BackupRunDto {
   archiveKey: string | null;
   error: string | null;
   stopReason: string | null;
+  /** Non-fatal warnings that explain the status, e.g. a source path that vanished. */
+  notes: string[];
   filtersSnapshot: unknown;
 }
 
@@ -763,7 +768,15 @@ export interface BackupPreviewResult {
   describe: string[];
   rootId: number;
   rootName: string;
+  sourcePaths: string[];
+  /** @deprecated Mirrors `sourcePaths[0]`. */
   sourcePath: string;
+  /**
+   * Selected paths that do not exist on the source root right now. A job can match
+   * 1,204 files and still be silently wrong if two of its four paths are gone, so
+   * the form lists these beside the totals.
+   */
+  missing: Array<{ path: string; reason: string }>;
 }
 
 /** GET /jobs/validate-schedule — croner's verdict; cronstrue runs client-side. */
@@ -796,7 +809,8 @@ export interface BackupRunSummary {
 export interface BackupJobInput {
   name: string;
   sourceRootId: number;
-  sourcePath: string;
+  /** One path or several; a PATCH replaces the whole list. */
+  sourcePaths: string[];
   destRootId: number;
   destPath: string;
   mode?: BackupMode;
@@ -849,7 +863,7 @@ export function fetchBackupRun(runId: number): Promise<{ run: BackupRunDetailDto
 export function previewBackupJob(body: {
   jobId?: number;
   sourceRootId?: number;
-  sourcePath?: string;
+  sourcePaths?: string[] | string;
   filters?: unknown;
   options?: Record<string, unknown> | null;
 }): Promise<BackupPreviewResult> {

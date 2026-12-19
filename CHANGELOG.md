@@ -22,10 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **A path that has gone missing is never hidden** — all of them gone fails the
   run before a byte is written, one gone archives the rest and marks the run
   `partial` with `stopReason: "source-missing"` plus a `notes` line now stored
-  on the run row, and the preview reports `missing[]` so a form can warn before
-  saving. Nothing about the destination changed, which is the point: local S3,
-  a path on this server, or another server over SFTP all take the same job
-  (`files.md` §15.6).
+  on the run row and shown in the runs drawer; the new-job form shows the
+  preview's `missing[]` before you save. New **Backup these…** button in the
+  Files selection bar opens the Backups page's own form prefilled with the
+  current root and the ticked paths, with a writable local-S3 root preselected
+  as the destination. Nothing about the destination changed, which is the
+  point: local S3, a path on this server, or another server over SFTP all take
+  the same job (`files.md` §15.6).
 - **Recursive search with filters in the Files browser.** A search box in the
   toolbar sweeps a whole root (or just the current folder — "Where" filter)
   server-side: new `GET /api/v1/files/r/:ident/search` walks the tree with

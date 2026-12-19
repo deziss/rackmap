@@ -106,6 +106,9 @@ function FilesPage() {
   // depending on direction; the dialog itself re-checks per tab).
   const canDownload = !!me?.can?.["file.download"];
   const canCommand = !!me?.can?.["file.command"];
+  // Same philosophy: this only hides the "Backup these…" button that the API
+  // would gate again with file.backup.
+  const canBackup = !!me?.can?.["file.backup"];
 
   if (!filesEnabled) {
     return (
@@ -158,6 +161,7 @@ function FilesPage() {
             canWrite={canWrite}
             canDownload={canDownload}
             canCommand={canCommand}
+            canBackup={canBackup}
             onSelectRoot={(slug) => void navigate({ to: "/files", search: (prev) => ({ ...prev, root: slug, dir: undefined, file: undefined }) })}
           />
         )}

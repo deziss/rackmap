@@ -19,6 +19,7 @@ import {
   FileArchive,
   TextCursorInput,
   TerminalSquare,
+  Save,
   ArrowLeft,
   ArrowRight,
   Search,
@@ -42,6 +43,7 @@ import {
   browseDownloadUrl,
   browseDownloadArchivedUrl,
   filesKeys,
+  fetchFileRoots,
   type FileRootDto,
   type VfsEntry,
 } from "@/lib/files-api";
@@ -58,6 +60,7 @@ import {
   type SearchDraft,
 } from "./search-core";
 import { kindOf } from "./kinds";
+import { JobFormDialog } from "./job-form";
 import { Gallery } from "./gallery";
 import { Lightbox } from "./lightbox";
 import { MountsView } from "./mounts-view";
@@ -98,6 +101,7 @@ export function Browser({
   canWrite = false,
   canDownload = false,
   canCommand = false,
+  canBackup = false,
   onSelectRoot,
 }: {
   root: FileRootDto;
@@ -105,6 +109,7 @@ export function Browser({
   canWrite?: boolean;
   canDownload?: boolean;
   canCommand?: boolean;
+  canBackup?: boolean;
   onSelectRoot?: (slug: string) => void;
 }) {
   const navigate = useNavigate();
@@ -125,7 +130,7 @@ export function Browser({
           round trip, so closing it lands on the same directory and scroll
           context instead of the root. */}
       <div className={cn("min-h-0 flex-1 flex-col", openFile ? "hidden" : "flex")}>
-        <ListPane root={root} search={search} canWrite={canWrite} canCommand={canCommand} onSelectRoot={onSelectRoot} onTransfer={setTransferPaths} />
+        <ListPane root={root} search={search} canWrite={canWrite} canCommand={canCommand} canBackup={canBackup} onSelectRoot={onSelectRoot} onTransfer={setTransferPaths} />
       </div>
       {openFile && (
         <EditorPane
@@ -164,6 +169,7 @@ function ListPane({
   search,
   canWrite,
   canCommand,
+  canBackup,
   onSelectRoot,
   onTransfer,
 }: {
@@ -171,6 +177,7 @@ function ListPane({
   search: FilesSearch;
   canWrite: boolean;
   canCommand: boolean;
+  canBackup: boolean;
   onSelectRoot?: (slug: string) => void;
   onTransfer: (paths: string[]) => void;
 }) {
@@ -179,6 +186,10 @@ function ListPane({
   const router = useRouter();
   const locale = getActiveLocale();
   const dir = search.dir ?? "";
+  // "Backup these…": the ticked selection becomes a scheduled job. Only the prefill lives
+  // here — the form, the preview and the schedule check are the Backups page's own
+  // component, so a job made from a selection and one made by hand cannot drift apart.
+  const [backupPaths, setBackupPaths] = useState<string[] | null>(null);
 
   /** Write location/search state into the URL. push = walkable history entry; replace never grows the stack. */
   const pushUrl = useCallback(
@@ -695,6 +706,11 @@ const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferen
               <TerminalSquare className="h-3.5 w-3.5" /> {t("files.transfer_open")}
             </Button>
           )}
+          {canBackup && (
+            <Button size="sm" variant="outline" onClick={() => setBackupPaths(selection.paths)} title={t("files.jobs_backup_these_tip")}>
+              <Save className="h-3.5 w-3.5" /> {t("files.jobs_backup_these")}
+            </Button>
+          )}
           <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => setSelection(emptySelection())}>
             ✕
           </button>
@@ -708,9 +724,16 @@ const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferen
         </div>
       )}
       {dialog && mutateCtx && <MutateDialog ctx={mutateCtx} kind={dialog} />}
+      {backupPaths && <BackupPresetDialog root={root} paths={backupPaths} onClose={() => setBackupPaths(null)} />}
       <Lightbox root={root} entries={entries} openPath={openPath} onOpenPath={setOpenPath} canCommand={canCommand} onTransfer={(p) => onTransfer([p])} />
     </div>
   );
+}
+
+/** The selection→job bridge: fetch the roots the job form needs to offer a destination. */
+function BackupPresetDialog({ root, paths, onClose }: { root: FileRootDto; paths: string[]; onClose: () => void }) {
+  const roots = useQuery({ queryKey: filesKeys.roots(), queryFn: fetchFileRoots, staleTime: 15_000 });
+  return <JobFormDialog job={null} roots={roots.data?.roots ?? []} preset={{ sourceRootId: root.id, sourcePaths: paths }} onClose={onClose} />;
 }
 
 function FilterSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][] }) {

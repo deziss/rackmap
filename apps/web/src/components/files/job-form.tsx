@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { RefreshCw } from "lucide-react";
+import { Plus, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -48,7 +48,13 @@ const DEBOUNCE_MS = 900;
 interface FormState {
   name: string;
   sourceRootId: string;
-  sourcePath: string;
+  /**
+   * The selected paths, in pick order. One is the ordinary case; several is the reason
+   * this screen exists: a selection in the Files browser is a SET, and the engine archives
+   * that set as ONE tree rooted at the paths' common parent (paths that share no parent
+   * are stored root-relative instead).
+   */
+  sourcePaths: string[];
   destRootId: string;
   destPath: string;
   mode: "compressed" | "copy";
@@ -66,7 +72,7 @@ function jobToForm(job: BackupJobDto): FormState {
   return {
     name: job.name,
     sourceRootId: String(job.sourceRootId),
-    sourcePath: job.sourcePath,
+    sourcePaths: job.sourcePaths.length ? [...job.sourcePaths] : [job.sourcePath],
     destRootId: String(job.destRootId),
     destPath: job.destPath,
     mode: job.mode,
@@ -84,9 +90,14 @@ interface Props {
   job: BackupJobDto | null;
   roots: FileRootDto[];
   onClose: () => void;
+  /**
+   * "Backup these…": open the New-Job form already pointed at a root and the paths the
+   * operator just ticked in the browser. Ignored while editing a job.
+   */
+  preset?: { sourceRootId: number; sourcePaths: string[] } | null;
 }
 
-export function JobFormDialog({ job, roots, onClose }: Props) {
+export function JobFormDialog({ job, roots, onClose, preset }: Props) {
   const t = useT();
   const locale = getActiveLocale();
   const qc = useQueryClient();
@@ -98,10 +109,12 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
       ? jobToForm(job)
       : {
           name: "",
-          sourceRootId: String(readable[0]?.id ?? ""),
-          sourcePath: "",
-          destRootId: String(writable[0]?.id ?? ""),
-          destPath: "",
+          sourceRootId: String(preset?.sourceRootId ?? readable[0]?.id ?? ""),
+          sourcePaths: preset?.sourcePaths?.length ? [...preset.sourcePaths] : [""],
+          // Local S3 first when one exists: unlike a path on this same box, it survives
+          // the loss of the box, which is the entire point of a backup.
+          destRootId: String(writable.find((r) => r.kind === "s3")?.id ?? writable[0]?.id ?? ""),
+          destPath: "backups",
           mode: "compressed",
           format: "tar.gz",
           keep: "14",
@@ -113,6 +126,9 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
         },
   );
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setF((prev) => ({ ...prev, [k]: v }));
+  const setPathAt = (idx: number, v: string) => setF((prev) => ({ ...prev, sourcePaths: prev.sourcePaths.map((p, i) => (i === idx ? v : p)) }));
+  const removePathAt = (idx: number) => setF((prev) => ({ ...prev, sourcePaths: prev.sourcePaths.filter((_, i) => i !== idx) }));
+  const addPath = () => setF((prev) => ({ ...prev, sourcePaths: [...prev.sourcePaths, ""] }));
 
   const [draft, setDraft] = useState<FilterDraft>(() => (job ? specToDraft(job.filters).draft : emptyDraft()));
   const [lossy, setLossy] = useState(() => (job ? specToDraft(job.filters).lossy : false));
@@ -124,6 +140,8 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
   const seq = useRef(0);
 
   const sourceRootId = Number(f.sourceRootId);
+  /** Trimmed, blanks dropped: an empty row is an unfinished row, not a path. */
+  const paths = useMemo(() => f.sourcePaths.map((p) => p.trim()).filter((p) => p !== ""), [f.sourcePaths]);
   const spec = useMemo(() => buildSpec(draft), [draft]);
   const baseOptions = useMemo(
     () => ({ includeHidden: f.includeHidden, onConflict: f.onConflict }),
@@ -136,7 +154,7 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
     setPreviewBusy(true);
     setPreviewErr(null);
     try {
-      const res = await previewBackupJob({ sourceRootId, sourcePath: f.sourcePath, filters: spec, options: baseOptions });
+      const res = await previewBackupJob({ sourceRootId, sourcePaths: paths, filters: spec, options: baseOptions });
       if (my === seq.current) setPreview(res); // a late answer for an old glob never overwrites a new one
     } catch (err) {
       if (my === seq.current) {
@@ -146,7 +164,7 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
     } finally {
       if (my === seq.current) setPreviewBusy(false);
     }
-  }, [sourceRootId, f.sourcePath, spec, baseOptions]);
+  }, [sourceRootId, paths, spec, baseOptions]);
 
   useEffect(() => {
     const h = setTimeout(() => void doPreview(), DEBOUNCE_MS);
@@ -170,7 +188,7 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
     return {
       name: f.name.trim(),
       sourceRootId,
-      sourcePath: f.sourcePath,
+      sourcePaths: paths,
       destRootId: Number(f.destRootId),
       destPath: f.destPath,
       mode: f.mode,
@@ -197,7 +215,7 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
   });
 
   const nameOk = f.name.trim().length > 0;
-  const rootsOk = sourceRootId > 0 && Number(f.destRootId) > 0;
+  const rootsOk = sourceRootId > 0 && Number(f.destRootId) > 0 && paths.length > 0;
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -232,10 +250,29 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
               </SelectContent>
             </Select>
           </label>
-          <label className="grid gap-1">
-            <span className="text-xs font-semibold">{t("files.jobs_form_source_path")}</span>
-            <Input dir="ltr" className="font-mono" value={f.sourcePath} onChange={(e) => set("sourcePath", e.target.value)} placeholder="etc" />
-          </label>
+          {/* One row per selected path, all relative to the source root — the same
+              language the browser uses, so "etc/nginx" here is that folder there. */}
+          <div className="grid gap-1 md:col-span-2">
+            <span className="text-xs font-semibold">{t("files.jobs_form_source_paths")}</span>
+            <div className="grid gap-1.5">
+              {f.sourcePaths.map((p, i) => (
+                <div key={i} className="flex items-center gap-1.5">
+                  <Input dir="ltr" className="h-9 font-mono" value={p} onChange={(e) => setPathAt(i, e.target.value)} placeholder={i === 0 ? "etc/nginx" : "var/log/nginx"} aria-label={t("files.jobs_form_source_paths")} />
+                  {f.sourcePaths.length > 1 && (
+                    <button type="button" className="shrink-0 rounded p-1.5 text-muted-foreground hover:bg-white/10 hover:text-foreground" onClick={() => removePathAt(i)} aria-label={t("files.jobs_path_remove")}>
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button type="button" className="inline-flex items-center gap-1 text-xs text-primary hover:underline" onClick={addPath}>
+                <Plus className="h-3.5 w-3.5" /> {t("files.jobs_path_add")}
+              </button>
+              <span className="text-[11px] text-muted-foreground">{t("files.jobs_paths_note")}</span>
+            </div>
+          </div>
           <label className="grid gap-1">
             <span className="text-xs font-semibold">{t("files.jobs_filter_dest")}</span>
             <Select value={f.destRootId} onValueChange={(v) => set("destRootId", v)}>
@@ -338,6 +375,16 @@ export function JobFormDialog({ job, roots, onClose }: Props) {
                 {preview.truncated ? ` · ${t("files.jobs_preview_truncated")}` : ""}
                 {preview.stopReason ? ` · ${stopReasonLabel(t, preview.stopReason)}` : ""}
               </p>
+              {/* A run over a selection whose paths have since gone away ends `partial`
+                  with no error text, so the form says it here, before the save. */}
+              {preview.missing?.length ? (
+                <p className="mt-1 text-amber-400">
+                  {t("files.jobs_preview_missing", { vars: { count: fmtNumber(locale, preview.missing.length) } })}
+                  <span className="mt-0.5 block whitespace-pre-line font-mono text-[11px]" dir="ltr">
+                    {preview.missing.map((m) => `${m.path || "/"} — ${m.reason}`).join("\n")}
+                  </span>
+                </p>
+              ) : null}
               <p className="mt-0.5 text-[11px] text-muted-foreground">
                 {t("files.jobs_preview_scanned", { vars: { scanned: fmtNumber(locale, preview.scanned), pruned: fmtNumber(locale, preview.dirsPruned) } })}
               </p>

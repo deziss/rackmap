@@ -147,8 +147,10 @@ export function JobsTable({ jobs, loading, fetching, canManage, onEdit, onRefres
                   </div>
                 </td>
                 <td className="px-3 py-2">
-                  <div className="font-mono text-xs" dir="ltr" title={j.sourcePath}>
-                    {j.sourceRootName ?? `#${j.sourceRootId}`}:{j.sourcePath || "/"}
+                  {/* Several selected paths is the normal case now; the cell
+                      shows the first and sayss how many more there are. */}
+                  <div className="font-mono text-xs" dir="ltr" title={sourceList(j)}>
+                    {j.sourceRootName ?? `#${j.sourceRootId}`}:{(j.sourcePaths[0] || "/") + (j.sourcePaths.length > 1 ? ` +${j.sourcePaths.length - 1}` : "")}
                   </div>
                   <div className="max-w-[16rem] truncate text-[11px] text-muted-foreground" title={describeDraft(specToDraft(j.filters).draft)}>
                     {describeDraft(specToDraft(j.filters).draft)}
@@ -230,7 +232,7 @@ export function JobsTable({ jobs, loading, fetching, canManage, onEdit, onRefres
               <DialogDescription>
                 {t("files.jobs_run_confirm_body", {
                   vars: {
-                    source: `${confirmRun.sourceRootName ?? confirmRun.sourceRootId}:${confirmRun.sourcePath || "/"}`,
+                    source: sourceList(confirmRun),
                     dest: `${confirmRun.destRootName ?? confirmRun.destRootId}:${confirmRun.destPath || "/"}`,
                   },
                 })}
@@ -276,6 +278,12 @@ export function JobsTable({ jobs, loading, fetching, canManage, onEdit, onRefres
 /* ── runs drawer ─────────────────────────────────────────────────────────── */
 
 const PAGE = 25;
+
+/** `name:/a, /b, /c` — the source column and the run-confirm dialog share it. */
+function sourceList(j: BackupJobDto): string {
+  const paths = j.sourcePaths.length ? j.sourcePaths : [j.sourcePath];
+  return `${j.sourceRootName ?? `#${j.sourceRootId}`}:${paths.map((p) => p || "/").join(", ")}`;
+}
 
 function RunsDrawer({ job, onClose }: { job: BackupJobDto; onClose: () => void }) {
   const t = useT();
@@ -395,6 +403,11 @@ function RunsDrawer({ job, onClose }: { job: BackupJobDto; onClose: () => void }
                       {secs !== null && <span className="text-muted-foreground">{secs}s</span>}
                     </div>
                     {r.error && <p className="text-red-400">{r.error}</p>}
+                    {r.notes?.map((n, i) => (
+                      <p key={i} className="text-amber-400">
+                        {n}
+                      </p>
+                    ))}
                     <p className="font-semibold">{t("files.jobs_run_filters_snapshot")}</p>
                     <pre className="max-h-28 overflow-auto rounded bg-black/30 p-2 text-[10px]">{JSON.stringify(r.filtersSnapshot, null, 1)}</pre>
                     {items.length > 0 ? (
