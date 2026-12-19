@@ -64,3 +64,8 @@ docs/superpowers/
 Thumbs.db
 graphify-out/
 .rm-env
+
+# Impeccable: machine-specific project skill links (absolute-path symlinks);
+# the hook manifests and .impeccable/config.json ARE committed on purpose.
+.agents/skills/impeccable
+.github/skills/impeccable
