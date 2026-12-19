@@ -523,7 +523,17 @@ async function* compressBlocks(
   const HWM = 4 * 1024 * 1024;
   const queue: Uint8Array[] = [];
   let queued = 0;
-  let ended = false;
+  // `pipelineDone` is Node's own "the writable side took everything" signal, and
+  // `codecDrained` is the codec's "the readable side delivered everything". They
+  // are NOT the same event: the pipeline callback can fire a tick or two before the
+  // last flushed bytes arrive, and ending the pump on that alone loses the tail of
+  // the archive — observed as a tar.gz containing nothing but its 10-byte gzip
+  // header whenever a member source awaited after its final yield (a slow final
+  // stat, or a selected path turning out to be missing). `end` means every pushed
+  // chunk was delivered; `close` is honoured too because a stream that errors or is
+  // destroyed emits it without `end`.
+  let pipelineDone = false;
+  let codecDrained = false;
   let failure: unknown = null;
   let wake: (() => void) | null = null;
   const notify = () => {
@@ -539,16 +549,16 @@ async function* compressBlocks(
     notify();
   });
   codec.on("end", () => {
-    ended = true;
+    codecDrained = true;
     notify();
   });
   codec.on("close", () => {
-    ended = true;
+    codecDrained = true;
     notify();
   });
   codec.on("error", (err: unknown) => {
     failure ??= err;
-    ended = true;
+    codecDrained = true;
     notify();
   });
   const source = Readable.from(
@@ -561,7 +571,7 @@ async function* compressBlocks(
   });
   pipeline(source, codec, (err: Error | null) => {
     if (err) failure ??= err;
-    ended = true;
+    pipelineDone = true;
     notify();
   });
 
@@ -575,7 +585,7 @@ async function* compressBlocks(
         if (chunk.length > 0) yield chunk;
       }
       if (failure) throw failure;
-      if (ended) return;
+      if (pipelineDone && codecDrained) return;
       await new Promise<void>((resolve) => {
         wake = resolve;
       });

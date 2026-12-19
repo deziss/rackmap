@@ -43,6 +43,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says how to move them). Env contract in `docs/CONFIGURATION.md`.
 
 ### Fixed
+- **A `tar.gz` could silently be written as nothing but its own 10-byte header.**
+  `compressBlocks()` ended its pump on `stream.pipeline`'s callback, which fires
+  when the codec's *writable* side finishes — a tick or two before the last
+  compressed bytes reached its *readable* side, while they were still queued.
+  Any member source that awaited after its final `yield` (a slow final `stat`,
+  or a selected path turning out to be missing) lost everything after the
+  header, and the destination was then "verified" against the truncated
+  archive's own size, so the run reported success. Every `tar.gz` consumer was
+  affected: backups, bundle downloads and exports. `zip` and uncompressed `tar`
+  were never affected (their encoders push synchronously). The pump now waits
+  for both the pipeline *and* the codec's own `end`/`close`.
 - **Every file *write* on an SSH root hung until the request timed out.** Saving
   a file, restoring a version, deleting, touching or copying out there produced
   no response at all — nginx logged 499/504 after its read timeout, the browser

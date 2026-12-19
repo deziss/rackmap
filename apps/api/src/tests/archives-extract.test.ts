@@ -43,10 +43,19 @@ function sent(): Uint8Array {
 }
 function tf(name: string, data: string | Uint8Array, mode = 0o644): Uint8Array {
   const b = typeof data === "string" ? enc(data) : data;
-  return encodeTarMember({ name, type: "file", size: b.length, mtimeSec: 1_700_000_000, mode }, b);
+  return encodeTarMember(
+    { name, type: "file", size: b.length, mtimeSec: 1_700_000_000, mode },
+    b,
+  );
 }
 function td(name: string): Uint8Array {
-  return encodeTarHeader({ name, type: "dir", size: 0, mtimeSec: 1_700_000_000, mode: 0o755 });
+  return encodeTarHeader({
+    name,
+    type: "dir",
+    size: 0,
+    mtimeSec: 1_700_000_000,
+    mode: 0o755,
+  });
 }
 function tlink(name: string, target: string, hard = false): Uint8Array {
   return encodeTarHeader({
@@ -114,9 +123,19 @@ describe("jailMemberName — the member-name reject list", () => {
 
 describe("planExtract — tar container", () => {
   it("plans a clean tree: entries, implied dirs, sentinel removed, byte total", () => {
-    const tar = concat(sent(), td("docs"), tf("docs/readme.md", "hello"), tf("top.txt", "hi"), tarTrailer());
+    const tar = concat(
+      sent(),
+      td("docs"),
+      tf("docs/readme.md", "hello"),
+      tf("top.txt", "hi"),
+      tarTrailer(),
+    );
     const { plan, bytesAt } = planExtract({ bytes: tar, filename: "x.tar" });
-    expect(plan.entries.map((e) => e.name)).toEqual(["docs", "docs/readme.md", "top.txt"]);
+    expect(plan.entries.map((e) => e.name)).toEqual([
+      "docs",
+      "docs/readme.md",
+      "top.txt",
+    ]);
     expect(plan.container).toBe("tar");
     expect(plan.duplicates).toEqual([]);
     expect(plan.skipped).toEqual([]);
@@ -154,17 +173,24 @@ describe("planExtract — tar container", () => {
 
   it("refuses a zip wrapped in gzip (name/container must agree)", () => {
     const tar = concat(sent(), tf("a", "x"), tarTrailer());
-    expect(() => planExtract({ bytes: gz(tar), filename: "x.zip" })).toThrowError(/gzip or zstd/);
+    expect(() =>
+      planExtract({ bytes: gz(tar), filename: "x.zip" }),
+    ).toThrowError(/gzip or zstd/);
   });
 
   it("skips symlink/hardlink members by default and refuses them under refuseLinks", () => {
-    const tar = concat(sent(), tlink("link", "/etc/passwd"), tf("real.txt", "ok"), tarTrailer());
+    const tar = concat(
+      sent(),
+      tlink("link", "/etc/passwd"),
+      tf("real.txt", "ok"),
+      tarTrailer(),
+    );
     const { plan } = planExtract({ bytes: tar, filename: "x.tar" });
     expect(plan.skipped).toEqual([{ name: "link", reason: "symlink" }]);
     expect(plan.entries.map((e) => e.name)).toEqual(["real.txt"]);
-    expect(() => planExtract({ bytes: tar, filename: "x.tar", refuseLinks: true })).toThrowError(
-      /symlink\/hardlink/,
-    );
+    expect(() =>
+      planExtract({ bytes: tar, filename: "x.tar", refuseLinks: true }),
+    ).toThrowError(/symlink\/hardlink/);
   });
 
   it("collapses duplicate names last-wins and reports the collision", () => {
@@ -181,8 +207,15 @@ describe("planExtract — tar container", () => {
   });
 
   it("refuses a name used as both a file and a directory", () => {
-    const tar = concat(sent(), tf("conflict", "file bytes"), td("conflict"), tarTrailer());
-    expect(() => planExtract({ bytes: tar, filename: "x.tar" })).toThrowError(/both a file and a directory/);
+    const tar = concat(
+      sent(),
+      tf("conflict", "file bytes"),
+      td("conflict"),
+      tarTrailer(),
+    );
+    expect(() => planExtract({ bytes: tar, filename: "x.tar" })).toThrowError(
+      /both a file and a directory/,
+    );
   });
 
   it("stripComponents rewrites names for a project/… tarball", () => {
@@ -194,8 +227,16 @@ describe("planExtract — tar container", () => {
       tf("project/README", "R"),
       tarTrailer(),
     );
-    const { plan } = planExtract({ bytes: tar, filename: "x.tar", stripComponents: 1 });
-    expect(plan.entries.map((e) => e.name).sort()).toEqual(["README", "src/a.ts", "src/b.ts"]);
+    const { plan } = planExtract({
+      bytes: tar,
+      filename: "x.tar",
+      stripComponents: 1,
+    });
+    expect(plan.entries.map((e) => e.name).sort()).toEqual([
+      "README",
+      "src/a.ts",
+      "src/b.ts",
+    ]);
     expect(plan.dirs).toContain("src");
   });
 });
@@ -216,14 +257,31 @@ describe("planExtract — the cap machine", () => {
   });
 
   it("fires the entries cap", () => {
-    const tar = concat(sent(), tf("a", "1"), tf("b", "2"), tf("c", "3"), tarTrailer());
-    expect(() => planExtract({ bytes: tar, filename: "x.tar", caps: { maxEntries: 2 } })).toThrowError(/entries/);
+    const tar = concat(
+      sent(),
+      tf("a", "1"),
+      tf("b", "2"),
+      tf("c", "3"),
+      tarTrailer(),
+    );
+    expect(() =>
+      planExtract({ bytes: tar, filename: "x.tar", caps: { maxEntries: 2 } }),
+    ).toThrowError(/entries/);
   });
 
   it("fires the total-extracted-bytes cap on the summed member sizes", () => {
-    const tar = concat(sent(), tf("a", "aaaaaaaaaa"), tf("b", "bbbbbbbbbb"), tarTrailer());
+    const tar = concat(
+      sent(),
+      tf("a", "aaaaaaaaaa"),
+      tf("b", "bbbbbbbbbb"),
+      tarTrailer(),
+    );
     expect(() =>
-      planExtract({ bytes: tar, filename: "x.tar", caps: { maxExtractedBytes: 15 } }),
+      planExtract({
+        bytes: tar,
+        filename: "x.tar",
+        caps: { maxExtractedBytes: 15 },
+      }),
     ).toThrowError(/extractedBytes/);
   });
 
@@ -233,7 +291,11 @@ describe("planExtract — the cap machine", () => {
     const long = "p".repeat(60) + "/" + "d".repeat(99);
     const tar = concat(sent(), tf(long, "x"), tarTrailer());
     expect(() =>
-      planExtract({ bytes: tar, filename: "x.tar", caps: { maxMemberNameBytes: 100 } }),
+      planExtract({
+        bytes: tar,
+        filename: "x.tar",
+        caps: { maxMemberNameBytes: 100 },
+      }),
     ).toThrowError(/memberNameBytes/);
   });
 });
@@ -242,7 +304,9 @@ describe("compressArchive + writeExtraction round-trip on a real VFS", () => {
   let base: string;
   let vfs: FsLocalVfs;
   beforeAll(async () => {
-    base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "archex-")));
+    base = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "archex-")),
+    );
     vfs = new FsLocalVfs({ basePath: base, maxReadBytes: 1 << 20 });
   });
   afterAll(() => fs.rm(base, { recursive: true, force: true }));
@@ -251,9 +315,12 @@ describe("compressArchive + writeExtraction round-trip on a real VFS", () => {
     sources: ArchiveSource[],
     format: "tar" | "tar.gz" | "tar.zst" | "zip",
   ): Promise<Uint8Array> {
-    const gen = compressArchive(format, (async function* () {
-      for (const s of sources) yield s;
-    })());
+    const gen = compressArchive(
+      format,
+      (async function* () {
+        for (const s of sources) yield s;
+      })(),
+    );
     const bytes = await collectStream(gen.body);
     await gen.done;
     return bytes;
@@ -261,15 +328,31 @@ describe("compressArchive + writeExtraction round-trip on a real VFS", () => {
 
   const tree: ArchiveSource[] = [
     { name: "docs", kind: "dir", size: 0, mtimeSec: 1, mode: 0o755 },
-    { name: "docs/readme.md", kind: "file", size: 5, mtimeSec: 1, mode: 0o644, body: enc("hello") },
-    { name: "bin/run.sh", kind: "file", size: 10, mtimeSec: 1, mode: 0o755, body: enc("#!/bin/sh\n") },
+    {
+      name: "docs/readme.md",
+      kind: "file",
+      size: 5,
+      mtimeSec: 1,
+      mode: 0o644,
+      body: enc("hello"),
+    },
+    {
+      name: "bin/run.sh",
+      kind: "file",
+      size: 10,
+      mtimeSec: 1,
+      mode: 0o755,
+      body: enc("#!/bin/sh\n"),
+    },
   ];
 
   for (const format of ["tar", "tar.gz", "tar.zst", "zip"] as const) {
     it(`round-trips ${format} back through planExtract and writes it`, async () => {
       const bytes = await pack(tree, format);
       const planned = planExtract({ bytes, filename: `out.${format}` });
-      const files = planned.plan.entries.filter((e) => e.kind === "file").map((e) => e.name);
+      const files = planned.plan.entries
+        .filter((e) => e.kind === "file")
+        .map((e) => e.name);
       expect(files.sort()).toEqual(["bin/run.sh", "docs/readme.md"]);
       expect(planned.plan.format).toBe(format);
       const dest = `out-${format.replace(/\\./g, "_")}`;
@@ -286,5 +369,84 @@ describe("compressArchive + writeExtraction round-trip on a real VFS", () => {
       const run = await vfs.readBytes(`${dest}/bin/run.sh`, 1024);
       expect(run.toString()).toBe("#!/bin/sh\n");
     });
+  }
+});
+
+describe("compressArchive drains the codec before ending", () => {
+  const encBody = () =>
+    (async function* () {
+      yield enc("payload\n");
+    })();
+
+  /**
+   * Regression: the pump used to end on Node's `pipeline` callback, which fires
+   * when the codec's WRITABLE side finishes — a tocks after the final bytes were
+   * flushed, and those bytes were still parked in the queue. Any source generator
+   * that awaited twice after its last member (exactly what a backup does when one
+   * selected path turns out to be missing: it stats, reports, then finishes) lost
+   * the entire tail of the archive, and the size self-check in runCompressed
+   * happily "verified" the 10-byte gzip header that was all that remained.
+   */
+  async function packWithTail(
+    format: "tar" | "tar.gz" | "tar.zst" | "zip",
+    tail: () => Promise<void>,
+  ) {
+    const gen = compressArchive(
+      format,
+      (async function* () {
+        yield {
+          name: "a.txt",
+          kind: "file",
+          size: 8,
+          mtimeSec: 1,
+          mode: 0o644,
+          body: encBody(),
+        } as ArchiveSource;
+        yield {
+          name: "b.txt",
+          kind: "file",
+          size: 8,
+          mtimeSec: 1,
+          mode: 0o644,
+          body: encBody(),
+        } as ArchiveSource;
+        await tail();
+      })(),
+    );
+    const bytes = await collectStream(gen.body);
+    const stats = await gen.done;
+    return { bytes, stats };
+  }
+
+  const twoMacrotasks = async () => {
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  const twoMicrotasks = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  for (const [label, tail] of [
+    ["no tail", async () => {}],
+    ["two microtasks", twoMicrotasks],
+    ["two macrotasks", twoMacrotasks],
+  ] as const) {
+    for (const format of ["tar", "tar.gz", "zip"] as const) {
+      it(`keeps every member of a ${format} archive whose generator ran ${label}`, async () => {
+        const { bytes, stats } = await packWithTail(format, tail);
+        expect(stats.files).toBe(2);
+        // the truncation symptom: nothing but the container's own header
+        expect(bytes.length).toBeGreaterThan(64);
+        expect(bytes.length).toBe(stats.bytes);
+        const planned = planExtract({ bytes, filename: `out.${format}` });
+        expect(
+          planned.plan.entries
+            .filter((e) => e.kind === "file")
+            .map((e) => e.name)
+            .sort(),
+        ).toEqual(["a.txt", "b.txt"]);
+      });
+    }
   }
 });
