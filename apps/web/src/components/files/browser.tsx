@@ -1,15 +1,62 @@
-import { useEffect, useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Download, File as FileIcon, FileText, Folder, FolderOpen, AlertTriangle, RefreshCw, EyeOff, Images, List, HardDrive, PencilLine, Archive, FileArchive, TextCursorInput, TerminalSquare } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useRouter } from "@tanstack/react-router";
+import {
+  ChevronRight,
+  Download,
+  File as FileIcon,
+  FileText,
+  Folder,
+  FolderOpen,
+  AlertTriangle,
+  RefreshCw,
+  EyeOff,
+  Images,
+  List,
+  HardDrive,
+  PencilLine,
+  Archive,
+  FileArchive,
+  TextCursorInput,
+  TerminalSquare,
+  ArrowLeft,
+  ArrowRight,
+  Search,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useT } from "@/i18n/LangProvider";
 import { fmtBytes, fmtDateTime } from "@/i18n/format";
 import { getActiveLocale } from "@/i18n/t";
 import { cn } from "@/lib/utils";
 import { fetchPreferences, updatePreferences } from "@/lib/queries";
-import { browseList, browseDownloadUrl, browseDownloadArchivedUrl, filesKeys, type FileRootDto, type VfsEntry } from "@/lib/files-api";
+import {
+  browseList,
+  browseSearch,
+  browseDownloadUrl,
+  browseDownloadArchivedUrl,
+  filesKeys,
+  type FileRootDto,
+  type VfsEntry,
+} from "@/lib/files-api";
+import {
+  buildServerQuery,
+  draftFromParams,
+  EMPTY_DRAFT,
+  filterCount,
+  isSearchActive,
+  paramsFromDraft,
+  searchQueryKey,
+  toVfsEntry,
+  type FilesSearch,
+  type SearchDraft,
+} from "./search-core";
 import { kindOf } from "./kinds";
 import { Gallery } from "./gallery";
 import { Lightbox } from "./lightbox";
@@ -35,28 +82,37 @@ import { TransferDialog } from "./transfer-dialog";
  * Download links are plain <a href>: session rides the cookie, the response
  * carries an attachment disposition + CSP sandbox + nosniff, so no JS blob
  * round trip is needed and a middle click behaves.
- */
-/**
- * T5-FM-EDIT: opening a file REPLACES the list in this same pane (list state
- * lives in ListPane and survives behind <EditorPane>; closing returns to the
- * same directory). One pane, one focus — no modal-on-modal file UI. The split
- * into two components is hook-order discipline, not taste: EditorPane owns
- * its queries, so the list's hooks must retire with the list.
+ *
+ * ── fm-nav: the URL IS the browser's location ───────────────────────────────
+ * directory, open file and active search all live in /files?dir=…&file=…&q=…
+ * (search-core.ts owns the codec). That is what makes browser/mouse/keyboard
+ * back/forward walk DIRECTORY history instead of leaving the page, and what
+ * keeps closing the editor in the folder you came from: ListPane stays MOUNTED
+ * (hidden) behind EditorPane, and even a full remount restores the same dir
+ * from ?dir=. The toolbar's own ←/→ move the SAME history stack the browser
+ * controls move — one history, two access points, no second stack to desync.
  */
 export function Browser({
   root,
+  search,
   canWrite = false,
   canDownload = false,
   canCommand = false,
   onSelectRoot,
 }: {
   root: FileRootDto;
+  search: FilesSearch;
   canWrite?: boolean;
   canDownload?: boolean;
   canCommand?: boolean;
   onSelectRoot?: (slug: string) => void;
 }) {
-  const [openFile, setOpenFile] = useState<OpenedFile | null>(null);
+  const navigate = useNavigate();
+  // The editor is a URL STATE (?file=), not component state: refresh/back/
+  // forward all find the same file open. mimeType rides from the row that
+  // opened it (?mime=) — kind inference has the extension anyway, the mime
+  // only sharpens edge cases.
+  const openFile: OpenedFile | null = search.file ? { path: search.file, name: leafOf(search.file), mimeType: search.mime ?? null } : null;
   // fm-transfer: ONE dialog host for the whole browser — the selection bar,
   // the lightbox and the editor's 413 hand-off all open the same instance with
   // different paths. null = closed; [] never happens (an open dialog always
@@ -65,17 +121,21 @@ export function Browser({
   const queryClient = useQueryClient();
   return (
     <>
-      {openFile ? (
+      {/* Hidden, NOT unmounted: list tokens/selection/view survive the editor
+          round trip, so closing it lands on the same directory and scroll
+          context instead of the root. */}
+      <div className={cn("min-h-0 flex-1 flex-col", openFile ? "hidden" : "flex")}>
+        <ListPane root={root} search={search} canWrite={canWrite} canCommand={canCommand} onSelectRoot={onSelectRoot} onTransfer={setTransferPaths} />
+      </div>
+      {openFile && (
         <EditorPane
           root={root}
           file={openFile}
           canWrite={canWrite}
           canCommand={canCommand}
           onTransfer={canCommand ? () => setTransferPaths([openFile.path]) : undefined}
-          onClose={() => setOpenFile(null)}
+          onClose={() => void navigate({ to: "/files", search: (prev) => ({ ...prev, file: undefined, mime: undefined }) })}
         />
-      ) : (
-        <ListPane root={root} canWrite={canWrite} canCommand={canCommand} onSelectRoot={onSelectRoot} onOpen={setOpenFile} onTransfer={setTransferPaths} />
       )}
       <TransferDialog
         open={transferPaths != null}
@@ -90,10 +150,61 @@ export function Browser({
   );
 }
 
-function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer }: { root: FileRootDto; canWrite: boolean; canCommand: boolean; onSelectRoot?: (slug: string) => void; onOpen: (f: OpenedFile) => void; onTransfer: (paths: string[]) => void }) {
+function leafOf(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i === -1 ? path : path.slice(i + 1);
+}
+
+function openFileUrl(f: OpenedFile): Partial<FilesSearch> {
+  return { file: f.path, mime: f.mimeType ?? undefined };
+}
+
+function ListPane({
+  root,
+  search,
+  canWrite,
+  canCommand,
+  onSelectRoot,
+  onTransfer,
+}: {
+  root: FileRootDto;
+  search: FilesSearch;
+  canWrite: boolean;
+  canCommand: boolean;
+  onSelectRoot?: (slug: string) => void;
+  onTransfer: (paths: string[]) => void;
+}) {
   const t = useT();
+  const navigate = useNavigate();
+  const router = useRouter();
   const locale = getActiveLocale();
-  const [dir, setDir] = useState("");
+  const dir = search.dir ?? "";
+
+  /** Write location/search state into the URL. push = walkable history entry; replace never grows the stack. */
+  const pushUrl = useCallback(
+    (patch: Partial<FilesSearch>, replace = false) => {
+      void navigate({ to: "/files", search: (prev) => ({ ...prev, ...patch }), replace });
+    },
+    [navigate],
+  );
+  // ── fm-nav back/forward buttons ───────────────────────────────────────────
+  // router.history.subscribe fires on EVERY navigation (push, replace and
+  // native back/forward), which is exactly the event that changes whether a
+  // direction is available. canGoBack is real (TanStack stamps each entry with
+  // its index); forward is inferred against the stack length, which the page
+  // reload resets — an honest approximation, and the button only ever moves a
+  // history entry that exists or does nothing.
+  const [navTick, setNavTick] = useState(0);
+  useEffect(() => router.history.subscribe(() => setNavTick((n) => n + 1)), [router]);
+  const { canBack, canForward } = useMemo(() => {
+    void navTick; // recomputed on every history event; the value itself is read from the platform
+    const idx = (window.history.state as { __TSR_index?: number } | null)?.__TSR_index;
+    return {
+      canBack: router.history.canGoBack(),
+      canForward: idx != null && idx + 1 < window.history.length,
+    };
+  }, [navTick, router]);
+
   // dir -> continuation token already requested (empty string key present = no
   // more pages OR not loaded; the token value itself drives the second query).
   const [tokens, setTokens] = useState<Record<string, string>>({});
@@ -114,7 +225,7 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
   const [dialog, setDialog] = useState<MutateDialogKind | null>(null);
   const [clipboard, setClipboard] = useState<Clipboard | null>(null);
   const [frozen, setFrozen] = useState<{ paths: string[]; entries: VfsEntry[] } | null>(null);
-  const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferences, staleTime: 300_000 });
+const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferences, staleTime: 300_000 });
   useEffect(() => {
     const v = prefs.data?.filesViewMode;
     if (v === "gallery" || v === "list") setView(v);
@@ -124,15 +235,62 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
     if (next !== "mounts") void updatePreferences({ filesViewMode: next }).catch(() => {});
   }
 
+  // ── fm-search state ───────────────────────────────────────────────────────
+  // The URL owns the filter (search-core codec); the popover's Selects push
+  // instantly, the two text fields commit on Enter/blur. Draft patches merge
+  // from the URL too, so browser-back over a filter change moves the controls.
+  const draft = useMemo(() => draftFromParams(search), [search]);
+  const searchActive = isSearchActive(draft);
+  const applyDraft = useCallback(
+    (patch: Partial<SearchDraft>) => pushUrl(paramsFromDraft({ ...draft, ...patch })),
+    [draft, pushUrl],
+  );
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const qDraft = useRef<string | null>(null); // "user is typing right now" guard
+  const extDraft = useRef<string | null>(null);
+  const [qInput, setQInput] = useState(search.q ?? "");
+  const [extInput, setExtInput] = useState(search.ext ?? "");
+  useEffect(() => {
+    qDraft.current = null;
+    setQInput(search.q ?? "");
+  }, [search.q]);
+  useEffect(() => {
+    extDraft.current = null;
+    setExtInput(search.ext ?? "");
+  }, [search.ext]);
+  function commitQ() {
+    const v = qInput.trim();
+    if (v !== (search.q ?? "")) applyDraft({ q: v });
+  }
+  function commitExt() {
+    const v = extInput.trim().replace(/^\.+/, "");
+    if (v !== (search.ext ?? "")) applyDraft({ ext: v });
+  }
+  function clearSearch() {
+    qDraft.current = null;
+    extDraft.current = null;
+    pushUrl({ ...paramsFromDraft(EMPTY_DRAFT), file: undefined, mime: undefined });
+  }
+
+  // The server query is frozen (incl. the "modified within" anchor `now`) for
+  // the life of one filter set — pagination re-sends the exact same query, and
+  // react-query's cache key only changes when a filter genuinely moves.
+  // scope=sub searches the current folder; the default searches the whole
+  // root (dir=""), which is what a location-wide sweep means.
+  const serverQuery = useMemo(() => buildServerQuery(draft, draft.scopeSub ? dir : "", hidden), [draft.q, draft.type, draft.ext, draft.mod, draft.size, draft.sort, draft.scopeSub, dir, hidden]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [cursorTags, setCursorTags] = useState<{ anchor: string; cursor: string }[]>([]);
+
   const token = dir in tokens ? tokens[dir] : undefined;
+  const baseKey = searchQueryKey(root.slug, serverQuery);
   const first = useQuery({
     queryKey: filesKeys.list(root.slug, dir),
     queryFn: () => browseList(root.slug, dir, undefined, hidden),
+    enabled: !searchActive,
   });
   const next = useQuery({
     queryKey: filesKeys.list(root.slug, dir, token),
     queryFn: () => browseList(root.slug, dir, token, hidden),
-    enabled: !!token,
+    enabled: !!token && !searchActive,
   });
 
   // Pages accumulate per directory; a dir refresh (refetch first page) drops
@@ -143,6 +301,52 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
     if (next.data && token) list = [...list, ...next.data.entries];
     return { first: first.data, list };
   }, [first.data, next.data, token]);
+
+  // ── fm-search: the listing search replaces the dir listing while active ──
+  // Results come from the walk-budgeted server endpoint (apps/api
+  // search.service.ts) and accumulate through opaque cursors. Each fetched
+  // cursor is TAGGED with the filter-set that requested it, so changing a
+  // filter implicitly drops every page fetched under the old one — no reset
+  // effect, nothing stale can render between keystrokes.
+  const anchor = JSON.stringify(baseKey);
+  const searchPages = cursorTags.filter((t) => t.anchor === anchor).map((t) => t.cursor);
+  const searchQueries = useQueries({
+    queries: [
+      { queryKey: [...baseKey, null], queryFn: () => browseSearch(root.slug, serverQuery), enabled: searchActive },
+      ...searchPages.map((cursor) => ({
+        queryKey: [...baseKey, cursor],
+        queryFn: () => browseSearch(root.slug, { ...serverQuery, cursor }),
+      })),
+    ],
+  });
+  const searchFirst = searchQueries[0];
+  const searchEntries = useMemo(() => {
+    const out: VfsEntry[] = [];
+    for (const q of searchQueries) if (q.data) for (const e of q.data.entries) out.push(toVfsEntry(e));
+    return out;
+    // searchQueries' array identity changes every render; the data parts are what matter
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, searchQueries.map((q) => q.data));
+  const searchStats = useMemo(() => {
+    const pages = searchQueries.map((q) => q.data).filter((d): d is NonNullable<typeof d> => !!d);
+    const last = pages[pages.length - 1];
+    return {
+      files: pages.reduce((n, p) => n + p.filesScanned, 0),
+      dirs: pages.reduce((n, p) => n + p.dirsScanned, 0),
+      truncated: pages.reduce((n, p) => Math.max(n, p.truncatedDirs), 0),
+      budgetStopped: last?.budgetStopped ?? false,
+      nextCursor: last?.nextCursor ?? null,
+      done: pages.length > 0 && last != null && last.nextCursor === null,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, searchQueries.map((q) => q.data));
+  const searchBusy = searchQueries.some((q) => q.isFetching);
+
+  // A different listing (dir change or any filter change) is a different
+  // namespace: rows a user ticked cannot be re-interpreted against a result
+  // set they never saw.
+  const listKey = searchActive ? anchor : `${root.slug}:${dir}`;
+  useEffect(() => setSelection(emptySelection()), [listKey]);
 
   const crumbs = dir === "" ? [] : dir.split("/");
 
@@ -175,10 +379,17 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
     [frozen, root, dir, clipboard],
   );
 
+  /** fm-nav: a directory change is a URL push, so it lands in browser history.
+   *  Navigating leaves search mode (Explorer-like): results describe the old
+   *  context, and keeping filters on would show rows the crumb bar contradicts. */
   function openDir(path: string) {
-    setDir(path);
+    pushUrl({ dir: path || undefined, ...paramsFromDraft(EMPTY_DRAFT), file: undefined, mime: undefined });
   }
   function loadMore() {
+    if (searchActive) {
+      if (searchStats.nextCursor) setCursorTags((tk) => [...tk, { anchor, cursor: searchStats.nextCursor! }]);
+      return;
+    }
     if (merged?.first.nextToken) setTokens((tk) => ({ ...tk, [dir]: tk[dir] ?? merged.first.nextToken! }));
   }
   function refresh() {
@@ -187,10 +398,14 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
       delete rest[dir];
       return rest;
     });
-    void first.refetch();
+    if (!searchActive) void first.refetch();
   }
 
-  if (first.isPending) {
+  // The toolbar (and with it search + back/forward) must stay usable while a
+  // listing loads — only the ROWS area skeletonises. Plain-listing errors keep
+  // the old full-pane treatment; search errors render inside the rows area,
+  // since the filters remain the user's escape hatch.
+  if (!searchActive && first.isPending) {
     return (
       <div className="space-y-2 p-4">
         {Array.from({ length: 8 }).map((_, i) => (
@@ -199,7 +414,7 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
       </div>
     );
   }
-  if (first.error) {
+  if (!searchActive && first.error) {
     return (
       <div className="p-6 text-sm text-destructive flex items-center gap-2">
         <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -208,7 +423,7 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
     );
   }
 
-  const entries = merged?.list ?? [];
+  const entries = searchActive ? searchEntries : merged?.list ?? [];
 
   function openDialog(kind: MutateDialogKind, pathsOverride?: string[]) {
     const src = pathsOverride ?? selection.paths;
@@ -227,7 +442,16 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-1 border-b border-white/10 px-4 py-2 text-sm">
-        <button className={cn("hover:underline", dir === "" && "font-semibold")} onClick={() => setDir("")}>
+        {/* fm-nav: same history stack the mouse side-keys and Alt+←/→ move. */}
+        <div className="mr-1 flex items-center" role="group" aria-label={t("files.nav.back")}>
+          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" disabled={!canBack} onClick={() => router.history.back()} title={t("files.nav.back")} aria-label={t("files.nav.back")}>
+            <ArrowLeft className="h-4 w-4" />
+          </Button>
+          <Button variant="ghost" size="sm" className="h-7 w-7 p-0" disabled={!canForward} onClick={() => router.history.forward()} title={t("files.nav.forward")} aria-label={t("files.nav.forward")}>
+            <ArrowRight className="h-4 w-4" />
+          </Button>
+        </div>
+        <button className={cn("hover:underline", dir === "" && "font-semibold")} onClick={() => openDir("")}>
           {root.name}
         </button>
         {crumbs.map((c, i) => {
@@ -235,13 +459,90 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
           return (
             <span key={path} className="flex items-center gap-1">
               <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-              <button className={cn("hover:underline", i === crumbs.length - 1 && "font-semibold")} onClick={() => setDir(path)}>
+              <button className={cn("hover:underline", i === crumbs.length - 1 && "font-semibold")} onClick={() => openDir(path)}>
                 {c}
               </button>
             </span>
           );
         })}
         <span className="flex-1" />
+        {/* fm-search: one input (Enter commits, Esc/X clears) + a Filters
+            popover for everything that is not a name. Both write the URL, so
+            results, filters and the "am I searching?" mode all survive reload,
+            sharing, and back/forward. */}
+        <div className="relative flex items-center">
+          <Search className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-muted-foreground" />
+          <Input
+            value={qInput}
+            onChange={(e) => {
+              qDraft.current = e.target.value;
+              setQInput(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") commitQ();
+              if (e.key === "Escape") {
+                if (search.q !== undefined) applyDraft({ q: "" });
+                else qDraft.current = null, setQInput("");
+              }
+            }}
+            onBlur={() => {
+              if (qDraft.current !== null) commitQ();
+            }}
+            placeholder={t("files.search.placeholder")}
+            aria-label={t("files.search.placeholder")}
+            className="h-8 w-40 pl-7 pr-7 text-sm lg:w-56"
+          />
+          {(qInput !== "" || search.q !== undefined) && (
+            <button
+              type="button"
+              className="absolute right-1.5 p-1 text-muted-foreground hover:text-foreground"
+              aria-label={t("files.search.clear")}
+              onClick={() => {
+                qDraft.current = null;
+                setQInput("");
+                if (search.q !== undefined) applyDraft({ q: "" });
+              }}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+        <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
+          <PopoverTrigger asChild>
+            <Button variant={filterCount(draft) > 0 || searchActive ? "secondary" : "ghost"} size="sm" className="gap-1.5" title={t("files.search.filters")}>
+              <SlidersHorizontal className="h-4 w-4" />
+              <span className="hidden lg:inline">{t("files.search.filters")}</span>
+              {filterCount(draft) > 0 && <Badge variant="secondary" className="h-4 min-w-4 justify-center px-1 text-[10px]">{filterCount(draft)}</Badge>}
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-72 space-y-3 p-3 text-sm">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground" htmlFor="files-ext">{t("files.search.label_ext")}</label>
+              <Input
+                id="files-ext"
+                value={extInput}
+                onChange={(e) => {
+                  extDraft.current = e.target.value;
+                  setExtInput(e.target.value);
+                }}
+                onKeyDown={(e) => e.key === "Enter" && commitExt()}
+                onBlur={() => extDraft.current !== null && commitExt()}
+                placeholder={t("files.search.ext_placeholder")}
+                className="h-8"
+              />
+            </div>
+            <FilterSelect label={t("files.search.label_type")} value={draft.type} onChange={(v) => applyDraft({ type: v as SearchDraft["type"] })} options={[["any", t("files.search.type_any")], ["files", t("files.search.type_files")], ["dirs", t("files.search.type_dirs")]]} />
+            <FilterSelect label={t("files.search.label_modified")} value={draft.mod || "any"} onChange={(v) => applyDraft({ mod: (v === "any" ? "" : v) as SearchDraft["mod"] })} options={[["any", t("files.search.mod_any")], ["24h", t("files.search.mod_24h")], ["7d", t("files.search.mod_7d")], ["30d", t("files.search.mod_30d")]]} />
+            <FilterSelect label={t("files.search.label_size")} value={draft.size || "any"} onChange={(v) => applyDraft({ size: (v === "any" ? "" : v) as SearchDraft["size"] })} options={[["any", t("files.search.size_any")], ["lt1mb", t("files.search.size_lt1mb")], ["gt100mb", t("files.search.size_gt100mb")]]} />
+            <FilterSelect label={t("files.search.label_sort")} value={draft.sort} onChange={(v) => applyDraft({ sort: v as SearchDraft["sort"] })} options={[["path", t("files.search.sort_path")], ["name", t("files.search.sort_name")], ["size", t("files.search.sort_size")], ["mtime", t("files.search.sort_mtime")]]} />
+            <FilterSelect label={t("files.search.label_scope")} value={draft.scopeSub ? "sub" : "root"} onChange={(v) => applyDraft({ scopeSub: v === "sub" })} options={[["root", t("files.search.scope_root")], ["sub", t("files.search.scope_sub")]]} />
+            {(searchActive || filterCount(draft) > 0) && (
+              <Button variant="ghost" size="sm" className="w-full justify-center text-muted-foreground" onClick={() => { setPopoverOpen(false); clearSearch(); }}>
+                <X className="mr-1 h-3.5 w-3.5" /> {t("files.search.clear_all")}
+              </Button>
+            )}
+          </PopoverContent>
+        </Popover>
         <div className="flex items-center rounded-md border border-white/10 p-0.5" role="group" aria-label={t("files.gallery_toggle")}>
           <Button variant={view === "list" ? "secondary" : "ghost"} size="sm" onClick={() => switchView("list")} title={t("files.gallery_back_to_list")} aria-pressed={view === "list"}>
             <List className={cn("h-4 w-4", view === "list" && "text-primary")} />
@@ -271,7 +572,31 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto">
-        {view === "mounts" && root.kind === "ssh" ? (
+        {searchActive && (
+          <div className="space-y-1 border-b border-white/5 bg-card/30 px-4 py-1.5 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                {search.q ? t("files.search.results_for", { vars: { q: search.q } }) : t("files.search.filters")}
+              </span>
+              {searchFirst.data && <span>{t("files.search.scanned", { vars: { files: searchStats.files, dirs: searchStats.dirs } })}</span>}
+              {searchStats.truncated > 0 && <span title={t("files.search.truncated_dirs", { vars: { count: searchStats.truncated } })}>⚠ {t("files.search.truncated_dirs", { vars: { count: searchStats.truncated } })}</span>}
+              <button type="button" className="underline-offset-2 hover:underline" onClick={clearSearch}>
+                {t("files.search.clear_all")}
+              </button>
+            </div>
+            {searchStats.budgetStopped && (
+              <p className="flex items-center gap-1.5 text-amber-400/90">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> {t("files.search.budget_stopped")}
+              </p>
+            )}
+          </div>
+        )}
+        {searchActive && searchFirst.error ? (
+          <div className="p-6 text-sm text-destructive flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {searchFirst.error instanceof Error ? searchFirst.error.message : String(searchFirst.error)}
+          </div>
+        ) : view === "mounts" && root.kind === "ssh" ? (
           <MountsView root={root} onOpenRoot={onSelectRoot} />
         ) : view === "gallery" ? (
           <Gallery
@@ -279,8 +604,8 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
             entries={entries}
             canRead
             featureOff={false}
-            loading={false}
-            hasMore={!!merged?.first.nextToken}
+            loading={searchActive ? searchFirst.isPending && searchEntries.length === 0 : false}
+            hasMore={searchActive ? searchStats.nextCursor !== null : !!merged?.first.nextToken}
             selection={selection}
             onSelectionChange={setSelection}
             onOpen={(e) => setOpenPath(e.path)}
@@ -311,10 +636,16 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
               </tr>
             </thead>
             <tbody>
-              {entries.length === 0 && (
+              {entries.length === 0 && searchActive && searchFirst.isPending &&
+                Array.from({ length: 6 }).map((_, i) => (
+                  <tr key={i}>
+                    <td className="px-4 py-1.5" colSpan={5}><Skeleton className="h-6 w-full" /></td>
+                  </tr>
+                ))}
+              {entries.length === 0 && !(searchActive && searchFirst.isPending) && (
                 <tr>
                   <td colSpan={5} className="px-4 py-10 text-center text-muted-foreground">
-                    {t("files.list.empty")}
+                    {searchActive ? t("files.search.none") : t("files.list.empty")}
                   </td>
                 </tr>
               )}
@@ -324,6 +655,7 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
                   entry={e}
                   root={root}
                   locale={locale}
+                  searchMode={searchActive}
                   onOpen={openDir}
                   selected={selection.has(e.path)}
                   onToggle={
@@ -337,7 +669,7 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
                   }
                   onPreview={(entry) => setOpenPath(entry.path)}
                   canWrite={canWrite}
-                  onOpenFile={onOpen}
+                  onOpenFile={(f) => pushUrl(openFileUrl(f))}
                   onExtract={entryToDialog("extract")}
                   onRename={entryToDialog("rename")}
                 />
@@ -345,10 +677,10 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
             </tbody>
           </table>
         )}
-        {view !== "mounts" && merged?.first.nextToken && (
+        {view !== "mounts" && (searchActive ? searchStats.nextCursor !== null : merged?.first.nextToken) && (
           <div className="p-3 text-center">
-            <Button variant="outline" size="sm" onClick={loadMore} disabled={next.isFetching}>
-              {next.isFetching ? t("common.btn_saving") : t("files.list.load_more")}
+            <Button variant="outline" size="sm" onClick={loadMore} disabled={searchActive ? searchBusy : next.isFetching}>
+              {(searchActive ? searchBusy : next.isFetching) ? t("common.btn_saving") : searchActive ? t("files.search.load_more") : t("files.list.load_more")}
             </Button>
           </div>
         )}
@@ -381,10 +713,31 @@ function ListPane({ root, canWrite, canCommand, onSelectRoot, onOpen, onTransfer
   );
 }
 
+function FilterSelect({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: [string, string][] }) {
+  return (
+    <div className="space-y-1.5">
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger className="h-8">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {options.map(([v, label2]) => (
+            <SelectItem key={v} value={v}>
+              {label2}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
 function Row({
   entry,
   root,
   locale,
+  searchMode = false,
   onOpen,
   selected,
   onToggle,
@@ -397,6 +750,8 @@ function Row({
   entry: VfsEntry;
   root: FileRootDto;
   locale: string;
+  /** Search rows live anywhere under the root: the name tooltip carries the parent path so results are orientable. */
+  searchMode?: boolean;
   onOpen: (p: string) => void;
   selected: boolean;
   onToggle?: (shift: boolean) => void;
@@ -439,6 +794,12 @@ function Row({
           <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
           {previewable && onPreview ? (
             <button type="button" className="truncate text-left hover:underline" dir="auto" title={entry.path} onClick={(ev) => (ev.stopPropagation(), onPreview(entry))}>
+              {entry.name}
+            </button>
+          ) : isDir && searchMode ? (
+            // in search mode a dir row navigates on its name too (the whole
+            // row click also works; this matches the file-name affordance)
+            <button type="button" className="truncate text-left hover:underline" dir="auto" title={entry.path} onClick={(ev) => (ev.stopPropagation(), onOpen(entry.path))}>
               {entry.name}
             </button>
           ) : (

@@ -1711,6 +1711,27 @@ FILES_SSH_POOL_MAX=8
 # Files roots: per-operation cap on a live sftp/local read dir/list. Keeps a
 # hung sshd from parking request workers indefinitely.
 FILES_READ_DIR_TIMEOUT_MS=15000
+
+# Search (`GET /r/:ident/search`) is a LIVE walk of the root — there is no
+# index, because a root points at storage that changes without us. These are the
+# budgets ONE query (across all its pages) may cost; a walk that runs out returns
+# what it found with `budgetStopped: true` rather than pretending the tree ended.
+# Server-owned: no query parameter raises any of them (files.md §17).
+# Directories one search may list. 1..100000
+FILES_SEARCH_MAX_DIRS=5000
+
+# Entries one search may read across all of its dir listings. 1..2000000
+FILES_SEARCH_MAX_ENTRIES=300000
+
+# Wall-clock slice ONE search request gets before it answers with what it found
+# (marked partial). Without it one slow ssh root turns a search into a parked
+# request worker. 500..120000 ms
+FILES_SEARCH_TIME_BUDGET_MS=8000
+
+# Matches per page when `?limit=` is omitted. `?limit=` itself is bounded by the
+# route schema at 500 whatever this says, and above 500 is a 400, not a bigger
+# response. 1..500
+FILES_SEARCH_PAGE_SIZE=100
 ```
 
 #### Editor & version store (T5 wave 2)

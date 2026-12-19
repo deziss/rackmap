@@ -73,6 +73,54 @@ export interface BrowseStatResponse {
   entry: VfsEntry;
 }
 
+/* ── fm-search: bounded name search + filters (GET /r/:ident/search) ─────── */
+
+/** Narrower than VfsEntry: a live walk cannot cheaply know etags or symlink targets. */
+export interface SearchResultEntry {
+  path: string;
+  name: string;
+  type: "file" | "dir";
+  bytes: number | null;
+  mtime: string | null;
+  symlink: boolean;
+  virtualDir: boolean;
+  mimeType: string | null;
+}
+
+export interface BrowseSearchResponse {
+  root: BrowseListResponse["root"];
+  dir: string;
+  query: string;
+  entries: SearchResultEntry[];
+  /** Present while more of the tree is unexplored. null = search finished. */
+  nextCursor: string | null;
+  /** True when a server budget stopped the walk: "not everything was searched". */
+  budgetStopped: boolean;
+  dirsScanned: number;
+  filesScanned: number;
+  truncatedDirs: number;
+}
+
+export interface BrowseSearchInput {
+  dir: string;
+  q?: string;
+  type?: string;
+  ext?: string;
+  minBytes?: number;
+  maxBytes?: number;
+  mtimeAfter?: string;
+  hidden?: boolean;
+  sort?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export function browseSearch(ident: string, input: BrowseSearchInput): Promise<BrowseSearchResponse> {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(input)) if (v !== undefined && v !== "") q.set(k, String(v));
+  return apiFetch<BrowseSearchResponse>(`/api/v1/files/r/${encodeURIComponent(ident)}/search?${q}`);
+}
+
 export interface BrowseTreeResponse {
   root: BrowseListResponse["root"];
   path: string;

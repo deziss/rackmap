@@ -7,7 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Recursive search with filters in the Files browser.** A search box in the
+  toolbar sweeps a whole root (or just the current folder — "Where" filter)
+  server-side: new `GET /api/v1/files/r/:ident/search` walks the tree with
+  budgets (`FILES_SEARCH_*` env), returns pages through an opaque cursor and
+  reports honestly when a budget stopped the walk early. Filters for type
+  (files/folders), extension list, modified-within (24 h/7 d/30 d) and size
+  (under 1 MB / over 100 MB), plus sorting by path/name/size/modified. Counts
+  of folders and files scanned are shown per search.
+- **The file browser's location lives in the URL**
+  (`/files?root=…&dir=…&file=…` + the search params). Browser/mouse/keyboard
+  back and forward now walk real *directory* history instead of leaving the
+  page, back/forward buttons in the toolbar move the same history stack, the
+  open file is part of the URL (reload reopens the editor), and a
+  listing-plus-filters link is shareable. Junk query values are rejected by a
+  strict allowlist in the route.
+
 ### Fixed
+- **Closing the file editor no longer drops you at the root.** The listing
+  pane now stays mounted behind the editor; closing it lands exactly where you
+  opened the file from, with directory, loaded pages and selection intact.
 - **Native dropdowns were unreadable in dark mode.** The app styled a dark UI
   but never told the browser it *is* dark, so every native `<select>` popup
   (Transfer → Commands → tool picker being the loudest case), native checkbox

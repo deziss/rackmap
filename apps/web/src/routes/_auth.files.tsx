@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { useEffect } from "react";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { FolderTree } from "lucide-react";
 import { fetchMe, systemKeys } from "@/lib/queries";
@@ -9,17 +9,66 @@ import { Browser } from "@/components/files/browser";
 import { useT } from "@/i18n/LangProvider";
 import { ShieldAlert } from "lucide-react";
 
+/**
+ * /files URL contract (fm-search/nav wave). Everything the pane shows is
+ * encoded here so browser back/forward (buttons, mouse side-keys, Alt+←)
+ * walks REAL directory/search history instead of leaving the page:
+ *
+ *   ?root=slug   which blessed root       (omitted = first enabled root)
+ *   ?dir=a/b     directory inside it      (omitted = root)
+ *   ?file=a/b/c  file open in the editor  (omitted = listing)
+ *   ?q ?type ?ext ?mod ?size ?sort ?scope  the search filter (search-core.ts owns the codec)
+ *
+ * Validation is a strict allowlist: junk params are dropped, never rendered.
+ */
+import type { FilesSearch } from "@/components/files/search-core";
+
+export type { FilesSearch };
+
+/** Root-relative path grammar, mirroring the API's own refine rules. */
+function cleanRelPath(v: unknown, max: number): string | undefined {
+  if (typeof v !== "string" || v.length === 0 || v.length > max) return undefined;
+  if (v.startsWith("/") || v.split("/").some((s) => s === "" || s === "." || s === "..")) return undefined;
+  return v;
+}
+
+function oneOf<T extends string>(v: unknown, allowed: readonly T[]): T | undefined {
+  return typeof v === "string" && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
+}
+
 export const Route = createFileRoute("/_auth/files")({
+  validateSearch: (search: Record<string, unknown>): FilesSearch => {
+    const out: FilesSearch = {};
+    const root = search.root;
+    if (typeof root === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(root)) out.root = root;
+    const dir = cleanRelPath(search.dir, 1024);
+    if (dir !== undefined) out.dir = dir;
+    const file = cleanRelPath(search.file, 1024);
+    if (file !== undefined) out.file = file;
+    if (file !== undefined && typeof search.mime === "string" && /^[a-zA-Z0-9.+-]{1,63}\/[a-zA-Z0-9.+-]{1,100}$/.test(search.mime)) out.mime = search.mime;
+    if (typeof search.q === "string" && search.q.length > 0 && search.q.length <= 200) out.q = search.q;
+    const type = oneOf(search.type, ["files", "dirs"] as const);
+    if (type) out.type = type;
+    if (typeof search.ext === "string" && /^[a-z0-9][a-z0-9._+-]{0,99}$/i.test(search.ext)) out.ext = search.ext;
+    const mod = oneOf(search.mod, ["24h", "7d", "30d"] as const);
+    if (mod) out.mod = mod;
+    const size = oneOf(search.size, ["lt1mb", "gt100mb"] as const);
+    if (size) out.size = size;
+    const sort = oneOf(search.sort, ["name", "size", "mtime"] as const);
+    if (sort) out.sort = sort;
+    if (search.scope === "sub") out.scope = "sub";
+    return out;
+  },
   component: FilesPage,
 });
 
 /**
- * Files (T5 core): browse the admin-blessed roots. This shell owns only the
- * two decisions the panes cannot make themselves:
+ * Files (T5 core + nav/search wave): browse the admin-blessed roots. This
+ * shell owns only the two decisions the panes cannot make themselves:
  *
- *  1. WHICH ROOT — first enabled+allowed root by default; the picker keeps the
- *     choice in state (not the URL yet: a ?root= param is fm-search's cue to
- *     deepen routing, and half a URL scheme is worse than none).
+ *  1. WHICH ROOT — ?root= wins; default is the first enabled+allowed root.
+ *     The choice lives in the URL now, so back/forward and shared links
+ *     restore it (a deleted/disabled root falls back like a stale ?dir=).
  *  2. WHETHER TO BE HERE AT ALL — /me features.filesEnabled mirrors the API
  *     env flag; when it is missing/false the page says so instead of rendering
  *     an empty browser over 404s. The sidebar hides the entry, but a typed URL
@@ -30,16 +79,22 @@ export const Route = createFileRoute("/_auth/files")({
  */
 function FilesPage() {
   const t = useT();
+  const search = Route.useSearch();
+  const navigate = useNavigate();
   const { data: me } = useQuery({ queryKey: systemKeys.me, queryFn: fetchMe, staleTime: 60_000 });
   const roots = useQuery({ queryKey: filesKeys.roots(), queryFn: fetchFileRoots, staleTime: 15_000 });
 
   const usable = (roots.data?.roots ?? []).filter((r) => r.enabled);
-  const [slug, setSlug] = useState<string | null>(null);
-  const active = usable.find((r) => r.slug === slug) ?? usable[0] ?? null;
-  // A deleted/desabled root must not pin the page to nothing.
+  const active = usable.find((r) => r.slug === search.root) ?? usable[0] ?? null;
+
+  // A search param can point at a root that was deleted/disabled since the
+  // link was made. Drop it from the URL (replace: a broken pointer should not
+  // become a history entry) so the default root renders cleanly.
   useEffect(() => {
-    if (slug && !usable.some((r) => r.slug === slug)) setSlug(null);
-  }, [slug, usable]);
+    if (search.root && !usable.some((r) => r.slug === search.root)) {
+      void navigate({ to: "/files", search: (prev) => ({ ...prev, root: undefined }), replace: true });
+    }
+  }, [search.root, usable, navigate]);
 
   const filesEnabled = me?.features?.filesEnabled === true;
   const canManage = !!me?.can?.["file.manage"];
@@ -69,7 +124,7 @@ function FilesPage() {
       <div className="hidden md:flex h-full">
         <RootPicker
           selectedSlug={active?.slug ?? null}
-          onSelect={setSlug}
+          onSelect={(slug) => void navigate({ to: "/files", search: (prev) => ({ ...prev, root: slug, dir: undefined, file: undefined }) })}
           canManage={canManage}
           onSftpReady={(rootId) => {
             // Select the freshly provisioned root. The roots query was
@@ -77,7 +132,7 @@ function FilesPage() {
             // even when the pick happens on the dialog's first-ever load.
             void roots.refetch().then(({ data }) => {
               const hit = data?.roots.find((r) => r.id === rootId);
-              if (hit) setSlug(hit.slug);
+              if (hit) void navigate({ to: "/files", search: (prev) => ({ ...prev, root: hit.slug ?? undefined, dir: undefined, file: undefined }) });
             });
           }}
         />
@@ -96,7 +151,15 @@ function FilesPage() {
         {!active ? (
           <div className="flex flex-1 items-center justify-center p-10 text-sm text-muted-foreground">{t("files.roots.empty")}</div>
         ) : (
-          <Browser key={active.slug} root={active} canWrite={canWrite} canDownload={canDownload} canCommand={canCommand} onSelectRoot={setSlug} />
+          <Browser
+            key={active.slug}
+            root={active}
+            search={search}
+            canWrite={canWrite}
+            canDownload={canDownload}
+            canCommand={canCommand}
+            onSelectRoot={(slug) => void navigate({ to: "/files", search: (prev) => ({ ...prev, root: slug, dir: undefined, file: undefined }) })}
+          />
         )}
       </div>
     </div>

@@ -8,9 +8,12 @@ delete markers, restore, pinned versions, and an age/count retention sweeper
 ([Version store](#10-version-store-wave-2)) — plus mkdir/rename/copy/move/delete/
 batch/upload, `compress`/`extract`/`download?as=` with no `tar` or `gzip` in the
 container, and the mutation dialogs in the browser
-([Compress, extract and mutations](#12-compress-extract-and-mutations-wave-3)).
-What is still planned on top of it (rsync-style transfer, search) is listed
-under [What this is not](#what-this-is-not) — those waves are the reason the
+([Compress, extract and mutations](#12-compress-extract-and-mutations-wave-3))
+— plus **name search with filters**, a live walk inside server-owned budgets
+that says so when it could not finish
+([Search](#17-search-the-fm-search-wave)).
+What is still planned on top of it (a search **index**) is listed under
+[What this is not](#what-this-is-not) — those waves are the reason the
 seams below look slightly over-specified for a "file listing page".
 
 Files turns directories an operator has explicitly blessed into browsable,
@@ -115,7 +118,7 @@ ssh bases additionally refuse `/etc/ssh`.
 
 | Verb | Grants | Roles |
 |---|---|---|
-| `file.read` | list/stat/tree inside enabled roots | viewer, editor, admin |
+| `file.read` | list/stat/tree/search inside enabled roots | viewer, editor, admin |
 | `file.download` | `/download` bytes incl. ranges | viewer, editor, admin |
 | `file.write` | upload/mkdir/rename/delete where the root allows it | editor, admin (wave 2 routes; the verbs exist now) |
 | `file.manage` | create/edit/delete FileRoot rows, `POST /probe`, the defaults picker | admin |
@@ -145,6 +148,7 @@ See [rbac.md](rbac.md) for the matrix rows.
 | `GET /api/v1/files/r/:ident/list?dir=&token=&limit=&hidden=` | file.read | one level + continuation token |
 | `GET /api/v1/files/r/:ident/stat?path=` | file.read | `path=` (empty) returns the root itself |
 | `GET /api/v1/files/r/:ident/tree?path=&depth≤4&entries≤500` | file.read | bounded DFS for the file map; `truncated` flag |
+| `GET /api/v1/files/r/:ident/search?dir=&q=&type=&ext=&minBytes=&maxBytes=&mtimeAfter=&mtimeBefore=&hidden=&sort=&limit=&cursor=` | file.read | bounded name search + filters over a subtree; `nextCursor` + `budgetStopped` (§17) |
 | `GET /api/v1/files/r/:ident/download?path=` | file.download | Range (single range; multi ignored), `FILES_MAX_DOWNLOAD_MB` → 413 before streaming |
 | `GET/HEAD /api/v1/files/r/:ident/preview?path=` | file.read | **the only inline response in the app** — sniffed-type allowlist, 415/413, 304, Range; see §7 |
 | `GET /api/v1/files/servers/:id/mounts` | server.read | read-only `df`+`lsblk` over SSH; devices are metadata; see §8 |
@@ -317,9 +321,11 @@ importing anything else. Rules wave 2 may not break:
   and `browsable: false` on raw devices is a policy, not a missing feature
   (§8). There is no code path that reads bytes off `/dev/sdX`.
 - **Not** an SVG sanitizer — hostile SVG is refused, never rewritten (§7).
-- **Not** a search index — `tree` is bounded by design (depth ≤ 4, entries ≤
-  500); the search wave will build the indexed part on `FileRoot`, not by
-  crawling the browse API.
+- **Not** a search index — `/search` (§17) walks the root live on every query,
+  under budgets, and `tree` stays bounded by design (depth ≤ 4, entries ≤ 500).
+  Ranking, relevance scoring, content/full-text search and cross-root queries
+  need the index, which no wave has shipped; the index will sit on `FileRoot`,
+  not on top of the browse API.
 - **Not** an S3 editor illusion: no empty dirs, no CAS, renames that can
   interleave with readers. `capabilities` says so per row.
 - **Not** a way to read RackMap's own config or secrets: the app's directories
@@ -332,7 +338,9 @@ importing anything else. Rules wave 2 may not break:
   resolutions). If your legitimate use case is "expose a data dir that is
   *behind* a symlink", register the *real* path as the root.
 - `tree` walks one `list()` per directory: fine for UI maps, wrong for a
-  million-file crawl — that is what the search wave's indexer is for.
+  million-file crawl — a search is the same walk, which is exactly why it
+  carries the `FILES_SEARCH_*` budgets and reports `budgetStopped` instead of
+  finishing (§17). An index would be the fix, and no wave has built one.
 - The `s3` listing simulation and the real `delimiter=/` path are separate
   code paths tested to agree; if a third object store returns weird
   `CommonPrefixes`, the simulation tests will keep the fallback honest.
@@ -921,3 +929,126 @@ sudo-capable credentials.
 - Revoke leaves the (locked, nologin) user by default. Deleting accounts on a
   maybe-busy host is riskier than an inert leftover; pass `deleteAccount=true`
   if you own the host and want it gone.
+
+## 17. Search (the fm-search wave)
+
+`GET /api/v1/files/r/:ident/search` (`apps/api/src/services/files/search.service.ts`)
+finds files and folders **by name** anywhere under a root or one of its
+subdirectories. It is a live walk of the VFS, not an index: a `FileRoot` points
+at storage someone else changes, and an index we had to invalidate would be
+wrong more often than it is useful. Wrong results are worse than slow ones, so
+every query pays a bounded walk and admits what it did not reach.
+
+**What the browser gives you** (`/files` toolbar; `components/files/search-core.ts`
+owns the URL codec):
+
+- One search box — `Enter`/blur commits, `Esc`/`✕` clears — plus a **Filters**
+  popover holding everything that is not a name: extension list (`ts, log, pdf`),
+  type (everything / files / folders), modified in the last 24 h / 7 d / 30 d,
+  size (under 1 MB / over 100 MB), sort (path / name / size / modified) and
+  **Where**: the whole location (the default) or the current folder only. The
+  button badge counts how many filters depart from their defaults.
+- Filters, results and the "am I searching?" mode live in the URL (`?q ?type
+  ?ext ?mod ?size ?sort ?scope`) with defaults never encoded, so back/forward,
+  reload and a shared link reproduce the same sweep. While a search is active it
+  **replaces** the directory listing; clearing it restores browsing.
+- A results header states the query and how much was looked at ("Scanned N files
+  in M folders"), and warns when some folders came back paginated
+  (`truncatedDirs`). **Load more results** appears while the server still has an
+  unexplored frontier.
+- When a budget stops the walk the header says so plainly — results may be
+  incomplete, narrow the scope or the filters — instead of showing a shorter list
+  and implying it was the whole tree. No matches says "try a shorter name or a
+  wider scope". Text is in en/de/fr/hi (`files.search.*`).
+
+The `Modified` and `Size` controls are presets over the API's structured
+filters: they become `mtimeAfter` (now − window) and `minBytes`/`maxBytes`. The
+listing's hidden-files toggle carries into the search as `?hidden=true`; every
+result row keeps its full root-relative path as the name tooltip, because a hit
+can live anywhere under the root, and a folder row in search results navigates on
+its name like a file row does.
+
+```
+GET /api/v1/files/r/:ident/search
+  dir=            root-relative subtree ("" = the whole root); absolute and
+                  `.`/`..` segments are rejected by the schema
+  q=              ≤200 chars, case-insensitive substring of the ENTRY NAME
+                  ("" is legal: filters alone = "browse with filters")
+  type=           any | files | dirs
+  ext=            comma-separated extensions WITH NO DOTS, ≤16; files only, and
+                  the LAST extension wins (`a.tar.gz` matches `gz`, not `tar`)
+  minBytes= maxBytes=          integers, inclusive window
+  mtimeAfter= mtimeBefore=     ISO date/datetime; an entry with unknown mtime
+                               (s3 prefixes) fails any mtime filter, by design
+  hidden=         0|1|true|false
+  sort=           name | size | mtime | path (default `path` = walk order,
+                  shallow first, which is the honest "closest to here" default)
+  limit=          1..500; omit for FILES_SEARCH_PAGE_SIZE
+  cursor=         opaque continuation from a previous page
+```
+
+The schema is `.strict()`: an unknown query param is a 400, not an ignored
+suggestion. The handler re-resolves `:ident` through the tenant scope before any
+byte is read, so a root from another tenant is a 404 and a disabled one a 403,
+and with `FILES_ENABLED=false` the route is indistinguishable from not existing
+(§3).
+
+Response: `root`, `dir`, `query`, `entries[]` (`path`, `name`, `type`, `bytes`,
+`mtime`, `symlink`, `virtualDir`, `mimeType` — no etags or symlink targets, which
+a walk cannot cheaply know), plus the honest counters: `nextCursor` (`null` when
+the sweep is genuinely finished), `budgetStopped`, `dirsScanned` (`list()` calls
+so far, this search's pages included), `filesScanned` (entries those listings
+returned, whatever their type) and `truncatedDirs` (folders with more entries
+than one page could carry). One listing reads at most `min(FILES_MAX_LIST,
+2000)` entries — the 2000 is hard-coded, exactly like `/tree`'s caps.
+
+Filters run **during** the walk, in the service, never in the browser after
+pagination — because listing first and filtering afterwards silently turns "20
+results" into 3 and breaks every count the continuation makes. An entry that
+fails a filter was still scanned and still counts against the budget.
+
+**Ordering, paging and the wall — the three things worth understanding:**
+
+1. **Breadth-first, shallow first**: a directory's pages are drained before its
+   subdirectories join the tail of the queue. `sort=` orders the page it returns,
+   not some global result set — there is no global set, which is what "live walk"
+   means (the default `path` order is therefore the only one that stays coherent
+   across pages).
+2. **The cursor carries the BFS queue, not an offset.** It is `s1:` + base64url
+   of the pending `(dir, listing-token)` pairs plus the running counters — the
+   standard live-crawl checkpoint. Offsets would require re-listing the world on
+   every click, and object stores have no "skip N" to ask for anyway. Garbage in
+   `cursor=` is a clean 400 telling you to start a fresh search. A directory is
+   consumed **atomically**: every entry of a listed page is counted and matched
+   even after the limit is reached, because a per-page continuation token cannot
+   be re-entered mid-page — so a response may carry slightly more than `limit`,
+   never a silently-truncated subset of a page it already read.
+3. **A budget is a wall, not a pause.** `FILES_SEARCH_MAX_DIRS`,
+   `FILES_SEARCH_MAX_ENTRIES` and the `FILES_SEARCH_TIME_BUDGET_MS` slice are
+   read from env and are never client-tunable — an endpoint whose budget comes
+   from the query string is a denial-of-service machine on any large root, which
+   is the same reasoning that hard-codes `/tree`'s caps. When one of them stops a
+   walk, `budgetStopped` is true and `nextCursor` is `null`: the answer is to
+   narrow the query, not to keep paging, and RackMap would rather say that than
+   let a partial answer look complete.
+
+**Scope, and what is the same as everywhere else in this module:** search obeys
+the jail rather than earning an exception to it. Only a `FileRoot` the caller can
+already resolve in their tenant is searchable, so `FILES_ROOT_ALLOW_DIRS` containment,
+the per-component symlink refusals and the s3 prefix pin apply to every directory
+the walk opens — including a directory named inside a cursor, which is untrusted
+input reaching `list()` exactly like a `?dir=` would. Symlinked directories are
+never enqueued (that is what §4 forbids), symlinked files appear as metadata rows
+only, and dotfiles are excluded unless `hidden` says otherwise. Search adds no
+new permission (`file.read`), no new capability and no audit verb; a jail refusal
+mid-walk is a 403 through the same error translator the rest of the module uses
+(§4).
+
+On `s3` a sweep is one delimited listing per synthesized prefix, which is a lot of
+requests; on `ssh` it runs over the pooled connection (§11) and the per-operation
+timeout is what bounds a hung host. Both answer with the same partial-yet-honest
+envelope. A client that navigates away is not left draining the backend: the
+request signal is threaded into every `list()` and checked between directories,
+so an abandoned search stops walking. The knobs are in
+[CONFIGURATION.md](CONFIGURATION.md): `FILES_SEARCH_MAX_DIRS`,
+`FILES_SEARCH_MAX_ENTRIES`, `FILES_SEARCH_TIME_BUDGET_MS`, `FILES_SEARCH_PAGE_SIZE`.
