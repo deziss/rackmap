@@ -32,14 +32,21 @@ export interface CodeEditorProps {
  * Language pick, extension first (kinds.ts already told the caller the file is
  * editable; here we only refine WHICH grammar). Extension beats shebang only
  * when it maps: `.py` stays python even with a `#!/bin/sh` line (common in
- * mixed repos), and an extension-less `Dockerfile`/`nginx.conf` falls through
- * to plain text — legacy-modes covers shell/ini/toml, which is the whole
- * ops-config justification for this editor.
+ * mixed repos). Everything below has a real grammar — either a first-party
+ * @codemirror/lang-* package or a mode shipped inside @codemirror/legacy-modes
+ * (nginx, dockerfile, perl, sql, xml, ruby, php, clike…), which is exactly the
+ * ops-config justification for this editor: an nginx.conf must NOT fall back
+ * to the properties/ini parser (it rendered nearly monochrome), and a
+ * Dockerfile is not shell.
  */
 export function languageIdOf(fileName: string, firstLine?: string): string {
   const base = fileName.slice(fileName.lastIndexOf("/") + 1);
+  const lowerBase = base.toLowerCase();
+  if (lowerBase === "dockerfile" || /^dockerfile\./.test(lowerBase) || /\.dockerfile$/.test(lowerBase)) return "dockerfile";
   const dot = base.lastIndexOf(".");
-  const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
+  // Dotfiles like `.env` have no real extension slot — treat the whole
+  // (leading-dot-stripped) name as one so `.env` maps like `prod.env`.
+  const ext = dot > 0 ? base.slice(dot + 1).toLowerCase() : dot === 0 && base.length > 1 ? base.slice(1).toLowerCase() : "";
   switch (ext) {
     case "json": case "jsonc": return "json";
     case "yaml": case "yml": return "yaml";
@@ -47,13 +54,28 @@ export function languageIdOf(fileName: string, firstLine?: string): string {
     case "py": return "python";
     case "js": case "mjs": case "cjs": case "jsx": return "javascript";
     case "ts": case "tsx": return "javascript"; // stream parser: TS syntax is a superset for highlighting
-    case "html": case "htm": case "xml": return "html";
+    case "html": case "htm": return "html";
+    case "xml": case "svg": case "xsl": case "xsd": case "plist": return "xml";
     case "css": case "scss": return "css";
-    case "sh": case "bash": case "zsh": case "service": case "sysconfig": return "shell";
-    case "ini": case "cfg": case "conf": case "properties": return "ini";
+    case "sh": case "bash": case "zsh": case "service": case "sysconfig": case "env": return "shell";
+    case "ps1": case "psm1": return "powershell";
+    case "ini": case "cfg": case "properties": return "ini";
+    case "conf":
+      // nginx/apache crams everything into .conf; only obvious nginx files
+      // get the nginx grammar (its directives would be invisible to ini).
+      if (/nginx/.test(lowerBase)) return "nginx";
+      return "ini";
     case "toml": return "toml";
+    case "pl": case "pm": return "perl";
+    case "rb": return "ruby";
+    case "php": return "html"; // no standalone php grammar; markup highlighting beats none
+    case "sql": return "sql";
+    case "c": case "h": return "c";
+    case "go": return "go";
+    case "lua": return "lua";
   }
-  if (base === "Dockerfile" || /^dockerfile\./i.test(base)) return "shell";
+  if (/nginx/.test(lowerBase)) return "nginx"; // extension-less nginx drop-ins
+  if (/^(apache2|httpd)/.test(lowerBase)) return "ini";
   if (firstLine?.startsWith("#!")) {
     const s = firstLine.slice(2).toLowerCase();
     if (s.includes("python")) return "python";

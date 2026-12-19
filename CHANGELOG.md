@@ -26,6 +26,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the host back and removes the row. Docs: [files.md §16](docs/files.md).
 
 ### Fixed
+- **The Files code editor was hard to read: invisible caret, near-monochrome
+  configs.** The custom theme set `caret-color: hsl(var(--foreground))`, but
+  this app exposes Tailwind v4 oklch `--color-*` variables, so the value was
+  invalid and the caret vanished; the editor also shipped only the light-mode
+  `defaultHighlightStyle`, so every token sat near body colour on the dark
+  card. The editor now mounts **oneDark** (with app overrides: transparent
+  background, active-line/selection/search styling) plus a supplementary
+  token palette, and streams real grammars for the ops formats: `nginx.conf`
+  gets the nginx grammar (it was parsed as INI), `Dockerfile` gets Dockerfile
+  (was shell); `.env`, `.ps1`, `.pl`, `.rb`, `.sql`, `.svg/.xml`, `.c/.h`,
+  `.go`, `.lua` also map now, each still its own lazy chunk.
 - **Clicking a directory in Files could crash the whole page.** The roots list
   computed one `useMemo` *below* its loading/error early returns, so the first
   render after a cold listing resolved had one more hook than the render before

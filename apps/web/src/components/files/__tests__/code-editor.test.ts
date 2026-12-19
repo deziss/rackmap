@@ -35,15 +35,28 @@ describe("languageIdOf", () => {
     expect(languageIdOf("run", "#!/usr/bin/env node")).toBe("javascript");
   });
 
-  it("Dockerfile is shell; unknown is text", () => {
-    expect(languageIdOf("Dockerfile")).toBe("shell");
-    expect(languageIdOf("dockerfile.prod")).toBe("shell");
+  it("Dockerfile is its own grammar; unknown is text", () => {
+    expect(languageIdOf("Dockerfile")).toBe("dockerfile");
+    expect(languageIdOf("dockerfile.prod")).toBe("dockerfile");
+    expect(languageIdOf("app.Dockerfile")).toBe("dockerfile");
     expect(languageIdOf("Mystery.xyz")).toBe("text");
     expect(languageIdOf("noextension")).toBe("text");
   });
 
+  it("ops config formats get real grammars", () => {
+    expect(languageIdOf("etc/nginx/nginx.conf")).toBe("nginx");
+    expect(languageIdOf("conf.d/upstream.conf")).toBe("ini"); // non-nginx .conf stays ini
+    expect(languageIdOf("sites-available/apache2")).toBe("ini");
+    expect(languageIdOf(".env")).toBe("shell");
+    expect(languageIdOf("deploy.pl")).toBe("perl");
+    expect(languageIdOf("script.rb")).toBe("ruby");
+    expect(languageIdOf("index.php")).toBe("html"); // no php grammar shipped; markup highlighting wins
+    expect(languageIdOf("dump.sql")).toBe("sql");
+    expect(languageIdOf("icon.svg")).toBe("xml");
+    expect(languageIdOf("wake-on-lan.conf")).toBe("ini");
+  });
+
   it("path inputs only look at the basename", () => {
-    expect(languageIdOf("etc/nginx/nginx.conf")).toBe("ini");
     expect(languageIdOf("etc/cron.d/nightly")).toBe("text");
   });
 });

@@ -2,9 +2,11 @@ import { useEffect, useRef } from "react";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, drawSelection, highlightActiveLine, lineNumbers, rectangularSelection, highlightActiveLineGutter } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, indentOnInput, StreamLanguage } from "@codemirror/language";
+import { syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput, StreamLanguage } from "@codemirror/language";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { basicSetup as cmBasicSetup } from "codemirror";
+import { oneDark } from "@codemirror/theme-one-dark";
+import { tags as t } from "@lezer/highlight";
 import type { CodeEditorProps } from "./code-editor";
 import { languageIdOf } from "./code-editor";
 
@@ -19,15 +21,77 @@ export interface CodeMirrorEditorProps extends CodeEditorProps {
   loadLanguage: (id: string) => Promise<unknown>;
 }
 
-// One theme for the app; keeps the editor visually inside the dark UI.
+/**
+ * Base palette is oneDark (the reference dark CodeMirror theme — proven
+ * contrast for every token type), layered with app overrides so the editor
+ * sits inside the card instead of fighting it. An earlier homemade theme used
+ * `caretColor: hsl(var(--foreground))`, but this project exposes oklch
+ * `--color-*` variables (Tailwind v4), so `--foreground` was undefined, the
+ * caret-color declaration parsed to garbage and the caret was invisible.
+ * Colors that must come from CM live here as literals; only safe cosmetic
+ * overrides use real CSS variables.
+ */
+/**
+ * Base palette. oneDark ships its own HighlightStyle, but it only applies when
+ * the editor is registered as a dark theme (EditorView.darkTheme facet) —
+ * without that, CM's base light rules (black caret, black cursor) fought our
+ * dark card and the caret vanished. dark:true + oneDark together fix the caret
+ * at the root; appTokens below then re-colours the token classes stream modes
+ * emit (nginx/ini/sheller leave many tokens at body color otherwise).
+ */
 const appTheme = EditorView.theme({
   "&": { height: "100%", fontSize: "12.5px", backgroundColor: "transparent" },
-  ".cm-scroller": { overflow: "auto", fontFamily: "var(--font-mono, ui-monospace, monospace)" },
-  ".cm-content": { padding: "8px 0", caretColor: "hsl(var(--foreground))" },
+  ".cm-scroller": { overflow: "auto", fontFamily: "var(--font-mono, ui-monospace, monospace)", lineHeight: "1.6" },
+  // Explicit bright caret: never depends on inherited color or UI variables.
+  ".cm-content": { padding: "10px 0", caretColor: "#f8fafc" },
+  ".cm-cursor, .cm-dropCursor": { borderLeft: "2px solid #f8fafc", marginLeft: "-1px" },
   ".cm-gutters": { backgroundColor: "transparent", borderRight: "1px solid rgb(255 255 255 / 0.08)" },
-  ".cm-activeLine": { backgroundColor: "rgb(255 255 255 / 0.04)" },
-  ".cm-activeLineGutter": { backgroundColor: "rgb(255 255 255 / 0.06)" },
+  ".cm-activeLine": { backgroundColor: "rgb(148 163 184 / 0.07)" },
+  ".cm-activeLineGutter": { backgroundColor: "rgb(148 163 184 / 0.10)" },
+  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+    backgroundColor: "rgb(56 108 176 / 0.55)",
+  },
+  ".cm-selectionMatch": { backgroundColor: "rgb(148 163 184 / 0.22)" },
+  "&.cm-focused .cm-selectionMatch": { backgroundColor: "rgb(148 163 184 / 0.30)" },
+  ".cm-searchMatch": { backgroundColor: "rgb(204 163 61 / 0.28)", outline: "1px solid rgb(204 163 61 / 0.6)" },
+  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "rgb(204 163 61 / 0.5)" },
+  ".cm-panels": { backgroundColor: "rgb(22 27 34)", color: "#c9d1d9", fontSize: "12px" },
+  ".cm-panels-bottom": { borderTop: "1px solid rgb(255 255 255 / 0.12)" },
+  ".cm-button": { background: "rgb(48 54 61)", color: "#c9d1d9", border: "1px solid rgb(255 255 255 / 0.14)", borderRadius: "4px" },
+  ".cm-textfield": { background: "rgb(13 17 23)", color: "#c9d1d9", border: "1px solid rgb(255 255 255 / 0.14)", borderRadius: "4px" },
+  ".cm-matchingBracket, .cm-nonmatchingBracket": { backgroundColor: "rgb(148 163 184 / 0.18)", outline: "none" },
+  ".cm-lineNumbers .cm-gutterElement": { padding: "0 10px 0 8px", minWidth: "2.2em" },
 });
+
+/**
+ * Token palette. oneDark already ships a full HighlightStyle (it is part of
+ * the theme extension), but stream-parser modes (nginx, dockerfile, ini,
+ * shell…) emit a coarser tag set than lezer grammars, so a few tags carry the
+ * whole color story for configs. This supplementary style (installed as a
+ * `fallback: false` secondary highlighter — CM applies the FIRST matching
+ * style, so ours wins where it speaks) pushes contrast up for exactly the
+ * token classes ops files lean on: directives/keywords, strings, comments,
+ * numbers, headings.
+ */
+const appTokens = HighlightStyle.define([
+  { tag: [t.keyword, t.operatorKeyword, t.controlKeyword, t.moduleKeyword], color: "#c678dd", fontWeight: "600" },
+  { tag: t.definition(t.variableName), color: "#e5c07b" },
+  { tag: t.propertyName, color: "#61afef" },
+  { tag: [t.string, t.special(t.string), t.regexp], color: "#98c379" },
+  { tag: [t.number, t.bool, t.null, t.atom], color: "#d19a66" },
+  { tag: [t.comment, t.blockComment, t.lineComment], color: "#7f848e", fontStyle: "italic" },
+  { tag: [t.typeName, t.className, t.namespace], color: "#e5c07b" },
+  { tag: [t.function(t.variableName), t.macroName], color: "#61afef" },
+  // nginx/ini/shell stream modes lean hard on these three.
+  { tag: t.tagName, color: "#e06c75", fontWeight: "600" },
+  { tag: t.attributeName, color: "#d19a66" },
+  { tag: t.heading, color: "#61afef", fontWeight: "700" },
+  { tag: [t.link, t.url], color: "#56b6c2", textDecoration: "underline" },
+  { tag: [t.separator, t.punctuation, t.bracket], color: "#abb2bf" },
+  { tag: t.invalid, color: "#f44747" },
+  { tag: t.strong, fontWeight: "700" },
+  { tag: t.emphasis, fontStyle: "italic" },
+]);
 
 /**
  * Lazily loads ONE grammar (vite splits each lang package into its own chunk).
@@ -45,8 +109,18 @@ export async function loadLanguage(id: string): Promise<unknown> {
     case "html": return (await import("@codemirror/lang-html")).html();
     case "css": return (await import("@codemirror/lang-css")).css();
     case "shell": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/shell")).shell);
+    case "powershell": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/powershell")).powerShell);
     case "ini": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/properties")).properties);
     case "toml": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/toml")).toml);
+    case "nginx": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/nginx")).nginx);
+    case "dockerfile": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/dockerfile")).dockerFile);
+    case "perl": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/perl")).perl);
+    case "ruby": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/ruby")).ruby);
+    case "sql": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/sql")).standardSQL);
+    case "xml": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/xml")).xml);
+    case "c": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/clike")).c);
+    case "go": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/go")).go);
+    case "lua": return StreamLanguage.define((await import("@codemirror/legacy-modes/mode/lua")).lua);
     default: return null;
   }
 }
@@ -96,7 +170,11 @@ export function CodeMirrorEditor({ fileName, value, onChange, onSave, readOnly, 
           highlightActiveLine(),
           highlightActiveLineGutter(),
           highlightSelectionMatches(),
-          syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+          // oneDark brings its own complete HighlightStyle; ours is registered
+          // BEFORE it, and CM asks highlighters in registration order, so our
+          // entries win wherever they speak and oneDark covers the rest.
+          syntaxHighlighting(appTokens),
+          oneDark,
           EditorView.lineWrapping,
           appTheme,
           saveKeymap,
