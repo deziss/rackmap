@@ -64,6 +64,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   says how to move them). Env contract in `docs/CONFIGURATION.md`.
 
 ### Fixed
+- **The GPU panel could be completely empty on modern NVIDIA drivers** — every
+  card listed as `PCI GPU (…)  —util  —/—  ⚡ —`, a `no vendor tool` badge, a
+  note claiming "nvidia-smi output was unparseable", and `NULL` utilisation,
+  memory, temperature and power in the metric history, even though the sampler
+  reported `sampled 2/2 host(s), 16 GPU(s)` and ran every five minutes.
+  `nvidia-smi --query-gpu=` answers an unknown field name with
+  `Field "performance_state" is not a valid field to query.` **on stdout with
+  exit status 0**, and the probe's three-rung field-set ladder tested only for
+  *non-empty* output — so the complaint became the "table", the ladder never
+  fell through, and all 18 real columns were discarded. Two names were unknown
+  to the tested driver (595.x, 8× RTX PRO 6000 Blackwell): the long
+  `performance_state` alias (`pstate` reads the same NVML property and is
+  everywhere supported) and `virtual_mode`, which is now not asked for at all —
+  nothing in RackMap read it, and losing five stored columns to keep one
+  unread vGRID flag was a bad trade. The ladder now decides with a `_csv_ok`
+  check that recognises a table by its first column (the numeric GPU index) and
+  rejects empty output, `not a valid field`, `Invalid property name` and
+  `ERROR:`; if all three rungs are refused, the section is left empty, which
+  reports as "no GPU rows" — the truth — instead of "unparseable". Hosts that
+  answered correctly before are unaffected: the same columns are requested from
+  the same rung.
 - **A `tar.gz` could silently be written as nothing but its own 10-byte header.**
   `compressBlocks()` ended its pump on `stream.pipeline`'s callback, which fires
   when the codec's *writable* side finishes — a tick or two before the last

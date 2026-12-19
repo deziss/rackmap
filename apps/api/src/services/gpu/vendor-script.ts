@@ -87,15 +87,23 @@ const GPU_CSV_FIELDS_FULL = [
   "power.draw",
   "power.limit",
   "fan.speed",
-  "performance_state",
+  // `pstate`, not `performance_state`: the long alias is rejected by modern
+  // datacentre drivers (595.x on RTX PRO Blackwell answers
+  // `Field "performance_state" is not a valid field to query.`), and both spell
+  // ings read the same NVML property, so only the short one is asked for.
+  "pstate",
   "clocks.current.sm",
   "clocks.current.memory",
   "persistence_mode",
   "driver_version",
-  "virtual_mode",
+  // `virtual_mode` is deliberately NOT asked for. Datacentre drivers reject it
+  // the way they reject the long pstate alias, and the ladder would then fall
+  // back to the mid set and lose driver_version, persistence_mode, fan.speed
+  // and the junction temperature as well — five stored columns traded for one
+  // that nothing in RackMap reads (GRID/vGPU mode).
 ].join(",");
 
-/** Older / trimmed drivers lack temperature.memory, fan.speed, virtual_mode… */
+/** Older / trimmed drivers lack temperature.memory, fan.speed, pstate… */
 const GPU_CSV_FIELDS_MID = [
   "index",
   "uuid",
@@ -108,7 +116,7 @@ const GPU_CSV_FIELDS_MID = [
   "temperature.gpu",
   "power.draw",
   "power.limit",
-  "performance_state",
+  "pstate",
   "clocks.current.sm",
   "clocks.current.memory",
 ].join(",");
@@ -138,6 +146,22 @@ const HELPERS = [
   "}",
   // _f file — read one sysfs attribute, trimmed, empty when absent.
   '_f() { [ -r "$1" ] && head -c 256 "$1" 2>/dev/null | tr -d "\\n\\r" || true; }',
+  // _csv_ok — does $_o hold an nvidia-smi table rather than a complaint?
+  //
+  // nvidia-smi prints `Field "x" is not a valid field to query.` and
+  // `ERROR: ...` on **stdout**, not stderr, when a --query-gpu name is unknown
+  // to the installed driver. A plain `[ -n "$_o" ]` therefore accepts the
+  // complaint as the answer, the fallback ladder stops at the first rung, and
+  // every real column is thrown away with it. Column 1 of every field set is
+  // the numeric GPU index, so a table is recognisable without knowing how many
+  // GPUs the host has — and a host with none yields empty output, which fails
+  // the `-n` test before this one.
+  "_csv_ok() {",
+  '  case "$_o" in ""|*"not a valid field"*|*"Invalid property name"*|*"ERROR:"*) return 1;; esac',
+  '  _c=$(printf \'%s\\n\' "$_o" | head -n 1 | cut -d, -f1 | tr -d " \\t")',
+  '  case "$_c" in ""|*[!0-9]*) return 1;; esac',
+  "  return 0",
+  "}",
 ].join("\n");
 
 /** nvidia-smi with three field-set fallbacks: rich → mid → minimal. */
@@ -149,12 +173,15 @@ function nvidiaSection(): string[] {
     "if [ \"$_HAVE_NVML\" = 1 ]; then",
     // LEVEL tells the parser which columns were actually requested, so a
     // trimmed driver yields nulls for the fields it never answered instead of
-    // zeros. An unsupported field name makes nvidia-smi print to stderr and
-    // nothing on stdout, which is what the empty checks below detect.
+    // zeros. _csv_ok (see HELPERS) is what decides a rung failed, because an
+    // unsupported field name produces text on stdout, not an empty answer.
     `  _o=$(${q(GPU_CSV_FIELDS_FULL)}); _lvl=3`,
-    `  [ -n "$_o" ] || { _o=$(${q(GPU_CSV_FIELDS_MID)}); _lvl=2; }`,
-    `  [ -n "$_o" ] || { _o=$(${q(GPU_CSV_FIELDS_MIN)}); _lvl=1; }`,
-    '  if [ -n "$_o" ]; then',
+    `  _csv_ok || { _o=$(${q(GPU_CSV_FIELDS_MID)}); _lvl=2; }`,
+    `  _csv_ok || { _o=$(${q(GPU_CSV_FIELDS_MIN)}); _lvl=1; }`,
+    // The last rung is allowed to fail: with three field sets refused, what is
+    // in $_o is a complaint about a field name, and forwarding it would make
+    // the parser say "unparseable" instead of the more useful "no GPU rows".
+    '  if _csv_ok; then',
     '    echo "LEVEL=$_lvl"',
     '    printf \'%s\\n\' "$_o"',
     "  fi",

@@ -50,7 +50,10 @@ export function parseNvidiaCsv(lines: string[]): NvidiaCsvParse {
     3: [
       "index", "uuid", "serial", "pci", "name", "utilPct", "memUsedMb", "memTotalMb",
       "tempC", "tempJunctionC", "powerWatts", "powerLimitWatts", "fanPct", "performanceState",
-      "smClockMHz", "memClockMHz", "persistenceMode", "driverVersion", "virtualMode",
+      "smClockMHz", "memClockMHz", "persistenceMode", "driverVersion",
+      // No "virtualMode": GPU_CSV_FIELDS_FULL stopped asking for virtual_mode
+      // (it makes datacentre drivers refuse the whole table), so the 18th cell
+      // does not exist. See vendor-script.ts.
     ],
     2: [
       "index", "uuid", "serial", "pci", "name", "utilPct", "memUsedMb", "memTotalMb",
