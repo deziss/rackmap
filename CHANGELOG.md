@@ -5,6 +5,26 @@ All notable changes to RackMap are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Overflow (⋯) menus on dense toolbars.** Pages whose headers carried eight
+  or more buttons now keep the primary actions visible (search, saved views,
+  add/create) and tuck the low-frequency ones behind a single kebab menu:
+  Servers (Check All Health, XLSX/JSON export, CSV Import), Compliance
+  (Evidence CSV, Scan fleet), Reports (Export JSON, Save as PDF) and GPU Fleet
+  (Download CSV). Permission gates travel with each item — an action a role
+  cannot take is absent from the menu, not merely disabled — and the trigger
+  is keyboard-navigable like the rest of the Radix-based menu system. The new
+  `MoreActionsMenu` component is the shared primitive.
+
+### Fixed
+- **Backup Jobs page rendered the file browser.** `/files/jobs` is a child
+  route of `/files`, but the parent stopped rendering an `<Outlet/>`, so the
+  nav item highlighted while the browser stayed on screen. `/files` is a
+  layout again: the root picker is shared chrome, and the right pane shows
+  either the browser or the jobs panel depending on the active route.
+
 ## [1.6.0] — 2026-12-19
 
 ### Added

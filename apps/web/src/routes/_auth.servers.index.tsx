@@ -22,8 +22,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { toast } from "sonner";
 import {
   ExternalLink, RefreshCw, Sparkles, Eye, EyeOff, Trash2, RotateCcw, Zap,
-  Download, AlertTriangle, Terminal, Copy, ShieldCheck, ShieldAlert,
+  Download, AlertTriangle, Terminal, Copy, ShieldCheck, ShieldAlert, Upload,
 } from "lucide-react";
+import { MoreActionsMenu } from "@/components/more-actions-menu";
+import {
+  DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 import type { ServerDto } from "@inv/shared";
 import { useDebounce } from "@/hooks/use-debounce";
 import { ServerFormDialog } from "@/components/server-form-dialog";
@@ -289,29 +293,35 @@ function ServersPage() {
             </>
           )}
         </Button>
-        {canEdit && (
-          <Button size="sm" variant="outline" className="gap-2" onClick={() => checkAllMutation.mutate()} disabled={checkAllMutation.isPending}>
-            <RefreshCw className={`h-3.5 w-3.5 ${checkAllMutation.isPending ? "animate-spin" : ""}`} />
-            {t("servers.check_all")}
-          </Button>
-        )}
-        <Button
-          size="sm"
-          variant="outline"
-          className="gap-1.5"
-          onClick={() => triggerDownload("xlsx", debouncedQ)}
-        >
-          <Download className="h-3.5 w-3.5" /> XLSX
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="gap-1.5"
-          onClick={() => triggerDownload("json", debouncedQ)}
-        >
-          <Download className="h-3.5 w-3.5" /> JSON
-        </Button>
-        {canEdit && <ImportWizard onImported={() => qc.invalidateQueries({ queryKey: serverKeys.all })} />}
+        <MoreActionsMenu>
+          <DropdownMenuLabel>{t("common.more_actions")}</DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          {canEdit && (
+            <DropdownMenuItem
+              onClick={() => checkAllMutation.mutate()}
+              disabled={checkAllMutation.isPending}
+            >
+              <Zap className="mr-2 h-4 w-4" />
+              {t("servers.check_all")}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onClick={() => triggerDownload("xlsx", debouncedQ)}>
+            <Download className="mr-2 h-4 w-4" /> XLSX
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={() => triggerDownload("json", debouncedQ)}>
+            <Download className="mr-2 h-4 w-4" /> JSON
+          </DropdownMenuItem>
+          {canEdit && (
+            <ImportWizard
+              onImported={() => qc.invalidateQueries({ queryKey: serverKeys.all })}
+              trigger={
+                <DropdownMenuItem onSelect={(e) => e.preventDefault()}>
+                  <Upload className="mr-2 h-4 w-4" /> Import
+                </DropdownMenuItem>
+              }
+            />
+          )}
+        </MoreActionsMenu>
         {canEdit && (
           license && !license.canAddServer ? (
             <Button

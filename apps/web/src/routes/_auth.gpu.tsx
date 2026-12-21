@@ -25,6 +25,10 @@ import { gpuKeys, fetchGpuReport, fetchGpuIdle, fetchGpuPrices, fetchGpuEndpoint
 import { useGpuPermissions } from "@/components/gpu/gpu-bits";
 import { relativeTime } from "@/components/patches/patch-bits";
 import { EndpointFormDialog } from "@/components/gpu/endpoint-form-dialog";
+import { MoreActionsMenu } from "@/components/more-actions-menu";
+import {
+  DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 
 export const Route = createFileRoute("/_auth/gpu")({
   component: GpuPage,
@@ -140,19 +144,20 @@ function GpuPage() {
               ))}
             </SelectContent>
           </Select>
-          <Button
-            size="sm"
-            variant="outline"
-            className="gap-2 h-8"
-            onClick={() => {
-              window.open(`/api/v1/gpu/utilization.csv?hours=${windowHours}`, "_blank", "noopener");
-            }}
-          >
-            <Download className="h-4 w-4" /> CSV
-          </Button>
           <Button size="sm" variant="outline" className="gap-2 h-8" disabled={report.isFetching} onClick={() => qc.invalidateQueries({ queryKey: gpuKeys.all })}>
             <RefreshCw className={`h-4 w-4 ${report.isFetching ? "animate-spin" : ""}`} /> Refresh
           </Button>
+          <MoreActionsMenu>
+            <DropdownMenuLabel>Export</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onClick={() => {
+                window.open(`/api/v1/gpu/utilization.csv?hours=${windowHours}`, "_blank", "noopener");
+              }}
+            >
+              <Download className="mr-2 h-4 w-4" /> Download CSV
+            </DropdownMenuItem>
+          </MoreActionsMenu>
         </div>
       </div>
 

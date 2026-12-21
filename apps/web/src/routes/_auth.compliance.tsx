@@ -39,6 +39,11 @@ import {
   useCompliancePermissions,
 } from "@/components/compliance/compliance-bits";
 import { CompliancePolicyFormDialog } from "@/components/compliance/compliance-policy-form-dialog";
+import { MoreActionsMenu } from "@/components/more-actions-menu";
+import {
+  DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
+import { useLang } from "@/i18n/LangProvider";
 
 /**
  * Compliance (T2-4): the desired state of the fleet, not just what changed.
@@ -54,6 +59,7 @@ export const Route = createFileRoute("/_auth/compliance")({
 const PAGE_SIZE = 100;
 
 function CompliancePage() {
+  const { t } = useLang();
   const qc = useQueryClient();
   const perms = useCompliancePermissions();
   const [formOpen, setFormOpen] = useState(false);
@@ -170,15 +176,19 @@ function CompliancePage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" className="gap-1.5 text-xs" onClick={() => window.open(complianceEvidenceCsvUrl(), "_blank", "noopener")}>
-            <Download className="h-4 w-4" /> Evidence CSV
-          </Button>
-          {perms.canScan && (
-            <Button variant="outline" size="sm" className="gap-1.5 text-xs" disabled={fleetScan.isPending} onClick={() => fleetScan.mutate()}>
-              {fleetScan.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-              {fleetScan.isPending ? "Scanning…" : "Scan fleet"}
-            </Button>
-          )}
+          <MoreActionsMenu>
+            <DropdownMenuLabel>{t("common.more_actions")}</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => window.open(complianceEvidenceCsvUrl(), "_blank", "noopener")}>
+              <Download className="mr-2 h-4 w-4" /> Evidence CSV
+            </DropdownMenuItem>
+            {perms.canScan && (
+              <DropdownMenuItem disabled={fleetScan.isPending} onClick={() => fleetScan.mutate()}>
+                {fleetScan.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
+                {fleetScan.isPending ? "Scanning…" : "Scan fleet"}
+              </DropdownMenuItem>
+            )}
+          </MoreActionsMenu>
           {perms.canManage && (
             <Button size="sm" className="gap-1.5 text-xs" onClick={() => { setEditing(null); setFormOpen(true); }}>
               <Plus className="h-4 w-4" /> New policy

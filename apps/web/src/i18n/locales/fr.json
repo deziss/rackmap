@@ -93,6 +93,7 @@
   "common.label_role": "Rôle",
   "common.label_status": "Statut",
   "common.label_updated": "Mis à jour",
+  "common.more_actions": "Actions supplémentaires",
   "common.page_of": "Page {page} sur {pages}",
   "common.selected_count_one": "{n} élément sélectionné",
   "common.selected_count_other": "{n} éléments sélectionnés",

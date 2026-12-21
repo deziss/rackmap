@@ -15,6 +15,10 @@ import { format } from "date-fns";
 import jsPDF from "jspdf";
 import { autoTable } from "jspdf-autotable";
 import { toast } from "sonner";
+import { MoreActionsMenu } from "@/components/more-actions-menu";
+import {
+  DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+} from "@/components/ui/dropdown-menu";
 
 export const Route = createFileRoute("/_auth/reports")({
   component: ReportsPage,
@@ -195,13 +199,17 @@ function ReportsPage() {
               Generate history logs for network shifts, assignments, and infrastructure changes.
             </p>
           </div>
-          <div className="flex items-center gap-3">
-            <Button size="sm" variant="outline" className="gap-2" onClick={downloadJson}>
-              <Download className="h-4 w-4" /> Export JSON
-            </Button>
-            <Button size="sm" variant="default" className="gap-2 bg-primary text-primary-foreground hover:bg-primary/90" onClick={printReport}>
-              <Printer className="h-4 w-4" /> Save as PDF
-            </Button>
+          <div className="flex items-center gap-2">
+            <MoreActionsMenu>
+              <DropdownMenuLabel>Export</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={downloadJson}>
+                <Download className="mr-2 h-4 w-4" /> Export JSON
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={printReport}>
+                <Printer className="mr-2 h-4 w-4" /> Save as PDF
+              </DropdownMenuItem>
+            </MoreActionsMenu>
           </div>
         </div>
 

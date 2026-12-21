@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -48,11 +48,13 @@ interface ImportResult {
 
 interface ImportWizardProps {
   onImported: () => void;
+  /** Optional trigger element (rendered with asChild); defaults to an outline button. */
+  trigger?: ReactNode;
 }
 
 type Step = "upload" | "map" | "preview" | "done";
 
-export function ImportWizard({ onImported }: ImportWizardProps) {
+export function ImportWizard({ onImported, trigger }: ImportWizardProps) {
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<Step>("upload");
   const [file, setFile] = useState<File | null>(null);
@@ -127,9 +129,11 @@ export function ImportWizard({ onImported }: ImportWizardProps) {
   return (
     <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) reset(); }}>
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline" className="gap-1.5">
-          <Upload className="h-3.5 w-3.5" /> Import
-        </Button>
+        {trigger ?? (
+          <Button size="sm" variant="outline" className="gap-1.5">
+            <Upload className="h-3.5 w-3.5" /> Import
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
