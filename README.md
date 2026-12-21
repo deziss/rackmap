@@ -124,26 +124,21 @@ Nothing is installed on the machines you manage. That makes it a good fit for:
 | **Self-hosted, AGPL-3.0** | Your inventory stays on your infrastructure. One `make up`, PostgreSQL 18 included. |
 ---
 
-## 🆕 Since 1.6.0
+## 🆕 Since 1.7.0
 
-RackMap 1.6.0 hardens the Files release. Backup jobs archive a **selection of
-paths** instead of one, and warn you about anything that no longer exists before
-they run. The version store can live in **S3/RustFS** as well as on local disk,
-so an api container with no writable volume is a supported deployment. Browsing
-a `ssh` root is warm (pooled keep-alive connections: one indexed DB read per
-click instead of a fresh handshake), every file **write** there now answers
-instead of hanging until the proxy times out, `tar.gz` archives are no longer
-silently truncated to their own header, and one click provisions a **hardened
-SFTP-only account** on a managed host — `ChrootDirectory` + `ForceCommand`, key
-auth only, no shell, envelope-encrypted private key, reversible. On the
-GPU side: an entire panel that looked empty on modern NVIDIA drivers is filled
-again — `nvidia-smi` answers an unknown field name on stdout with exit 0, and
-the probe's field fallback now tells a table from a complaint. A budgeted
-recursive search endpoint (name or ripgrep content, per-file/per-total/
-per-directory caps, always terminating), URL-addressable navigation, editor
-drafts that survive reload, and real syntax highlighting finish it off.
+RackMap 1.7.0 teaches Cloud Inventory Sync a new dialect: **Custom**, a generic
+provider for any self-hosted control plane that answers with JSON. Give it an
+endpoint URL and token, describe the response with dot-separated field paths
+(`result.servers` / `uuid` / `label` / `ips.0` …) and — if you need them —
+`{{token}}` auth templates, custom headers, query params and opt-in
+pagination with safe stop conditions. HTTPS-only and the same SSRF policy as
+the vendor adapters, shipped as beta. Around it: dense toolbars (Servers,
+Services, Compliance, Reports, GPU Fleet, SSH CA, NetBox, Heartbeats) now keep
+their primary buttons visible and tuck low-frequency actions behind one
+permission-aware **⋯ menu**, and `/files/jobs` renders the jobs panel again
+instead of the file browser.
 
-Details in the [Changelog](CHANGELOG.md) and [docs/files.md](docs/files.md).
+Details in the [Changelog](CHANGELOG.md).
 
 ---
 
