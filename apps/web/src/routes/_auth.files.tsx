@@ -1,7 +1,7 @@
 import { useEffect } from "react";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Outlet, useMatchRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { FolderTree } from "lucide-react";
+import { CalendarClock, FolderTree } from "lucide-react";
 import { fetchMe, systemKeys } from "@/lib/queries";
 import { filesKeys, fetchFileRoots } from "@/lib/files-api";
 import { RootPicker } from "@/components/files/root-picker";
@@ -81,6 +81,11 @@ function FilesPage() {
   const t = useT();
   const search = Route.useSearch();
   const navigate = useNavigate();
+  // This route is a LAYOUT: /files renders its own browser, /files/jobs renders
+  // JobsPanel through <Outlet/> below. The root picker is shared chrome and
+  // stays; a child owns only the right pane (and its own header).
+  const matchRoute = useMatchRoute();
+  const childMatch = Boolean(matchRoute({ to: "/files/jobs" }));
   const { data: me } = useQuery({ queryKey: systemKeys.me, queryFn: fetchMe, staleTime: 60_000 });
   const roots = useQuery({ queryKey: filesKeys.roots(), queryFn: fetchFileRoots, staleTime: 15_000 });
 
@@ -91,10 +96,11 @@ function FilesPage() {
   // link was made. Drop it from the URL (replace: a broken pointer should not
   // become a history entry) so the default root renders cleanly.
   useEffect(() => {
+    if (childMatch) return; // the child owns the URL while it is up
     if (search.root && !usable.some((r) => r.slug === search.root)) {
       void navigate({ to: "/files", search: (prev) => ({ ...prev, root: undefined }), replace: true });
     }
-  }, [search.root, usable, navigate]);
+  }, [search.root, usable, navigate, childMatch]);
 
   const filesEnabled = me?.features?.filesEnabled === true;
   const canManage = !!me?.can?.["file.manage"];
@@ -141,6 +147,16 @@ function FilesPage() {
         />
       </div>
       <div className="flex min-w-0 flex-1 flex-col">
+        {childMatch ? (
+          <>
+            <div className="flex items-center gap-2 border-b border-white/10 px-6 py-3 bg-card/40">
+              <CalendarClock className="h-5 w-5 text-primary" />
+              <h1 className="text-lg font-bold tracking-tight">{t("nav.item_files_jobs")}</h1>
+            </div>
+            <Outlet />
+          </>
+        ) : (
+          <>
         <div className="flex items-center gap-2 border-b border-white/10 px-6 py-3 bg-card/40">
           <FolderTree className="h-5 w-5 text-primary" />
           <h1 className="text-lg font-bold tracking-tight">{t("files.page_title")}</h1>
@@ -164,6 +180,8 @@ function FilesPage() {
             canBackup={canBackup}
             onSelectRoot={(slug) => void navigate({ to: "/files", search: (prev) => ({ ...prev, root: slug, dir: undefined, file: undefined }) })}
           />
+        )}
+          </>
         )}
       </div>
     </div>
