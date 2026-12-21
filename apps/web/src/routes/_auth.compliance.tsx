@@ -41,9 +41,8 @@ import {
 import { CompliancePolicyFormDialog } from "@/components/compliance/compliance-policy-form-dialog";
 import { MoreActionsMenu } from "@/components/more-actions-menu";
 import {
-  DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+  DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
-import { useLang } from "@/i18n/LangProvider";
 
 /**
  * Compliance (T2-4): the desired state of the fleet, not just what changed.
@@ -59,7 +58,6 @@ export const Route = createFileRoute("/_auth/compliance")({
 const PAGE_SIZE = 100;
 
 function CompliancePage() {
-  const { t } = useLang();
   const qc = useQueryClient();
   const perms = useCompliancePermissions();
   const [formOpen, setFormOpen] = useState(false);
@@ -177,8 +175,6 @@ function CompliancePage() {
         </div>
         <div className="flex items-center gap-2">
           <MoreActionsMenu>
-            <DropdownMenuLabel>{t("common.more_actions")}</DropdownMenuLabel>
-            <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => window.open(complianceEvidenceCsvUrl(), "_blank", "noopener")}>
               <Download className="mr-2 h-4 w-4" /> Evidence CSV
             </DropdownMenuItem>

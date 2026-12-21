@@ -22,6 +22,7 @@ import {
   Copy,
   Download,
   Trash2,
+  Upload,
   Zap,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
@@ -32,6 +33,10 @@ import { ServiceFormDialog } from "@/components/service-form-dialog";
 import { ServiceImportWizard } from "@/components/service-import-wizard";
 import { RequestAccessButton } from "@/components/request-access-button";
 import { VaultUnlockDialog } from "@/components/vault-unlock-dialog";
+import { MoreActionsMenu } from "@/components/more-actions-menu";
+import {
+  DropdownMenuItem,
+} from "@/components/ui/dropdown-menu";
 import { authClient } from "@/lib/auth-client";
 
 export const Route = createFileRoute("/_auth/services")({
@@ -258,35 +263,33 @@ function ServicesPage() {
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-1">
           <h1 className="text-2xl font-semibold tracking-tight">Services Inventory</h1>
           <div className="flex items-center gap-2">
-            {canModify && (
-              <Button
-                size="sm"
-                variant="outline"
-                className="gap-2"
-                onClick={() => checkAllMut.mutate()}
-                disabled={checkAllMut.isPending}
-              >
-                <RefreshCw className={`h-4 w-4 ${checkAllMut.isPending ? "animate-spin" : ""}`} />
-                Check All Health
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="outline"
-              className="gap-1.5"
-              onClick={() => triggerDownload("xlsx", debouncedSearch)}
-            >
-              <Download className="h-3.5 w-3.5" /> XLSX
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              className="gap-1.5"
-              onClick={() => triggerDownload("json", debouncedSearch)}
-            >
-              <Download className="h-3.5 w-3.5" /> JSON
-            </Button>
-            {canModify && <ServiceImportWizard onImported={() => queryClient.invalidateQueries({ queryKey: serviceKeys.all })} />}
+            <MoreActionsMenu>
+              {canModify && (
+                <DropdownMenuItem
+                  onClick={() => checkAllMut.mutate()}
+                  disabled={checkAllMut.isPending}
+                >
+                  <RefreshCw className={`mr-2 h-4 w-4 ${checkAllMut.isPending ? "animate-spin" : ""}`} />
+                  Check All Health
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onClick={() => triggerDownload("xlsx", debouncedSearch)}>
+                <Download className="mr-2 h-4 w-4" /> XLSX
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => triggerDownload("json", debouncedSearch)}>
+                <Download className="mr-2 h-4 w-4" /> JSON
+              </DropdownMenuItem>
+              {canModify && (
+                <ServiceImportWizard
+                  onImported={() => queryClient.invalidateQueries({ queryKey: serviceKeys.all })}
+                  trigger={
+                    <DropdownMenuItem onSelect={(e) => e.preventDefault()}>
+                      <Upload className="mr-2 h-4 w-4" /> Import
+                    </DropdownMenuItem>
+                  }
+                />
+              )}
+            </MoreActionsMenu>
             {canModify && <ServiceFormDialog onSaved={() => queryClient.invalidateQueries({ queryKey: serviceKeys.all })} />}
           </div>
         </div>

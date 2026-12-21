@@ -27,7 +27,7 @@ import { relativeTime } from "@/components/patches/patch-bits";
 import { EndpointFormDialog } from "@/components/gpu/endpoint-form-dialog";
 import { MoreActionsMenu } from "@/components/more-actions-menu";
 import {
-  DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+  DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 
 export const Route = createFileRoute("/_auth/gpu")({
@@ -148,8 +148,6 @@ function GpuPage() {
             <RefreshCw className={`h-4 w-4 ${report.isFetching ? "animate-spin" : ""}`} /> Refresh
           </Button>
           <MoreActionsMenu>
-            <DropdownMenuLabel>Export</DropdownMenuLabel>
-            <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() => {
                 window.open(`/api/v1/gpu/utilization.csv?hours=${windowHours}`, "_blank", "noopener");

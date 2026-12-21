@@ -30,6 +30,8 @@ import { HeartbeatFormDialog } from "@/components/heartbeats/heartbeat-form-dial
 import { RotateTokenDialog } from "@/components/heartbeats/rotate-token-dialog";
 import { HeartbeatUsage } from "@/components/heartbeats/heartbeat-usage";
 import { PingSparkline } from "@/components/heartbeats/ping-sparkline";
+import { MoreActionsMenu } from "@/components/more-actions-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   HeartbeatStatusBadge,
   copyText,
@@ -189,12 +191,22 @@ function HeartbeatDetailPage() {
               <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
                 <Pencil className="h-3.5 w-3.5" /> Edit
               </Button>
-              <Button size="sm" variant="outline" onClick={() => setRotating(true)}>
-                <KeyRound className="h-3.5 w-3.5" /> Rotate token
-              </Button>
+              <MoreActionsMenu>
+                <DropdownMenuItem onClick={() => setRotating(true)}>
+                  <KeyRound className="mr-2 h-4 w-4" /> Rotate token
+                </DropdownMenuItem>
+                {perms.canDelete && (
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onClick={() => setConfirmDelete(true)}
+                  >
+                    <Trash2 className="mr-2 h-4 w-4" /> Delete
+                  </DropdownMenuItem>
+                )}
+              </MoreActionsMenu>
             </>
           )}
-          {perms.canDelete && (
+          {!perms.canUpdate && perms.canDelete && (
             <Button size="sm" variant="outline" className="text-rose-400 hover:text-rose-300" onClick={() => setConfirmDelete(true)}>
               <Trash2 className="h-3.5 w-3.5" /> Delete
             </Button>

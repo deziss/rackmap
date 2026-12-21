@@ -19,6 +19,8 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { MoreActionsMenu } from "@/components/more-actions-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Eye, Pencil, PlayCircle, Plus, RefreshCw, ShieldAlert, Square, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { fetchMe, systemKeys } from "@/lib/queries";
@@ -239,12 +241,14 @@ function TargetCard({
           {target.lastCheckOk === false && <Badge variant="destructive">last check failed</Badge>}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" onClick={() => test.mutate()} disabled={testing}>
-            <RefreshCw className={`mr-1 h-3.5 w-3.5 ${testing ? "animate-spin" : ""}`} /> Test
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => doPreview.mutate()} disabled={previewing || !target.hasToken}>
-            <Eye className="mr-1 h-3.5 w-3.5" /> {previewing ? "Computing…" : "Preview"}
-          </Button>
+          <MoreActionsMenu triggerClassName="h-8 w-8">
+            <DropdownMenuItem onClick={() => test.mutate()} disabled={testing}>
+              <RefreshCw className={`mr-2 h-4 w-4 ${testing ? "animate-spin" : ""}`} /> Test connection
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => doPreview.mutate()} disabled={previewing || !target.hasToken}>
+              <Eye className="mr-2 h-4 w-4" /> {previewing ? "Computing…" : "Preview changes"}
+            </DropdownMenuItem>
+          </MoreActionsMenu>
           {can.sync && (
             <Button size="sm" onClick={() => sync.mutate()} disabled={syncing || !target.enabled || !target.hasToken}>
               <PlayCircle className="mr-1 h-3.5 w-3.5" /> Sync now

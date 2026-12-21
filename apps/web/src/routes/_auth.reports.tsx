@@ -17,7 +17,7 @@ import { autoTable } from "jspdf-autotable";
 import { toast } from "sonner";
 import { MoreActionsMenu } from "@/components/more-actions-menu";
 import {
-  DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+  DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 
 export const Route = createFileRoute("/_auth/reports")({
@@ -201,8 +201,6 @@ function ReportsPage() {
           </div>
           <div className="flex items-center gap-2">
             <MoreActionsMenu>
-              <DropdownMenuLabel>Export</DropdownMenuLabel>
-              <DropdownMenuSeparator />
               <DropdownMenuItem onClick={downloadJson}>
                 <Download className="mr-2 h-4 w-4" /> Export JSON
               </DropdownMenuItem>

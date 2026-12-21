@@ -58,6 +58,8 @@ import {
 } from "@/lib/ssh-governance-api";
 import { fetchServers, serverKeys } from "@/lib/queries";
 import { CopyButton, CaStatusBadge, Field, Panel, formatDateTime } from "@/components/ssh-governance/governance-bits";
+import { MoreActionsMenu } from "@/components/more-actions-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 
 export const Route = createFileRoute("/_auth/ssh-ca")({
   validateSearch: z.object({ serverId: z.coerce.number().int().positive().optional() }),
@@ -203,27 +205,24 @@ function CaStatusCard({
                 <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" onClick={() => setRotating(true)}>
                   <RotateCcw className="h-3.5 w-3.5" /> Rotate
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 text-xs gap-1.5"
-                  disabled={runSelfTest.isPending}
-                  onClick={() => runSelfTest.mutate(active.id)}
-                >
-                  {runSelfTest.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FlaskConical className="h-3.5 w-3.5" />}
-                  Self-test
-                </Button>
                 <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" onClick={() => setPolicyFor(active)}>
                   <ShieldCheck className="h-3.5 w-3.5" /> Edit policy
                 </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="h-7 text-xs gap-1.5 text-destructive hover:text-destructive"
-                  onClick={() => setRetiring(active)}
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Retire
-                </Button>
+                <MoreActionsMenu triggerClassName="h-7 w-7">
+                  <DropdownMenuItem
+                    disabled={runSelfTest.isPending}
+                    onClick={() => runSelfTest.mutate(active.id)}
+                  >
+                    {runSelfTest.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <FlaskConical className="mr-2 h-4 w-4" />}
+                    Self-test
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    className="text-destructive focus:text-destructive"
+                    onClick={() => setRetiring(active)}
+                  >
+                    <Trash2 className="mr-2 h-4 w-4" /> Retire
+                  </DropdownMenuItem>
+                </MoreActionsMenu>
               </>
             )}
           </div>

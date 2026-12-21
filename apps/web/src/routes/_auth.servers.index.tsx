@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import { MoreActionsMenu } from "@/components/more-actions-menu";
 import {
-  DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+  DropdownMenuItem,
 } from "@/components/ui/dropdown-menu";
 import type { ServerDto } from "@inv/shared";
 import { useDebounce } from "@/hooks/use-debounce";
@@ -294,8 +294,6 @@ function ServersPage() {
           )}
         </Button>
         <MoreActionsMenu>
-          <DropdownMenuLabel>{t("common.more_actions")}</DropdownMenuLabel>
-          <DropdownMenuSeparator />
           {canEdit && (
             <DropdownMenuItem
               onClick={() => checkAllMutation.mutate()}

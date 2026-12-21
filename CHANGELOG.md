@@ -8,15 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Overflow (⋯) menus on dense toolbars.** Pages whose headers carried eight
-  or more buttons now keep the primary actions visible (search, saved views,
+- **Overflow (⋯) menus on dense toolbars.** Pages whose headers carried
+  several buttons now keep the primary actions visible (search, saved views,
   add/create) and tuck the low-frequency ones behind a single kebab menu:
-  Servers (Check All Health, XLSX/JSON export, CSV Import), Compliance
-  (Evidence CSV, Scan fleet), Reports (Export JSON, Save as PDF) and GPU Fleet
-  (Download CSV). Permission gates travel with each item — an action a role
-  cannot take is absent from the menu, not merely disabled — and the trigger
-  is keyboard-navigable like the rest of the Radix-based menu system. The new
-  `MoreActionsMenu` component is the shared primitive.
+  Servers (Check All Health, XLSX/JSON export, CSV Import), Services (Check
+  All Health, XLSX/JSON export, Import), Compliance (Evidence CSV, Scan
+  fleet), Reports (Export JSON, Save as PDF), GPU Fleet (Download CSV), SSH
+  CA (Self-test, Retire), NetBox targets (Test connection, Preview changes)
+  and the Heartbeat detail page (Rotate token, Delete). Permission gates
+  travel with each item — an action a role cannot take is absent from the
+  menu, not merely disabled — and the trigger is keyboard-navigable like the
+  rest of the Radix-based menu system. The new `MoreActionsMenu` component is
+  the shared primitive.
 
 ### Fixed
 - **Backup Jobs page rendered the file browser.** `/files/jobs` is a child
