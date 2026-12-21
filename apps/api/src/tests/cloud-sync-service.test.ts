@@ -455,7 +455,248 @@ maybe("cloud inventory sync (fake provider over TLS)", () => {
   it("getAdapter only knows the dialects this build ships", () => {
     expect(getAdapter("ovh").requiredCredentialKeys).toEqual(["applicationKey", "applicationSecret", "consumerKey"]);
     expect(() => getAdapter("cloudflare")).toThrow(CloudApiError);
-    expect(svc.SUPPORTED_PROVIDERS).toEqual(["hetzner", "digitalocean", "ovh", "aws", "gcp"]);
+    expect(svc.SUPPORTED_PROVIDERS).toEqual(["hetzner", "digitalocean", "ovh", "aws", "gcp", "custom"]);
+  });
+});
+
+maybe("custom cloud sync adapter (fake provider over TLS)", () => {
+  /**
+   * The `custom` dialect has no vendor to test against, so the fake provider IS
+   * the vendor: a JSON endpoint whose shape is whatever the credential's
+   * mapping says. These tests pin the contract the UI's fields promise: dot
+   * paths, `{{token}}` auth templates, opt-in paging, and loud failure when
+   * the mapping does not match the response. The fleet lives under
+   * `result.servers` with every field renamed, so nothing works by accident.
+   */
+  const FLEET = [
+    { uuid: "a1", label: "node-1", ips: ["198.51.100.1", "10.1.0.1"], status: "on", zone: "lp1", plan: ["small"] },
+    { uuid: "a2", label: "node-2", ips: ["198.51.100.2", "10.1.0.2"], status: "off", zone: "lp1", plan: ["large"] },
+  ];
+  const FLEET_PAGE2 = [
+    { uuid: "b1", label: "node-3", ips: [null, "10.1.0.3"], status: "on", zone: "lp2", plan: ["big"] },
+  ];
+
+  const routeState = {
+    page2: false,
+    requirePaging: false,
+    repeatEachPage: false,
+    // Serve `{ servers: [{ id, name }] }`, the shape the adapter assumes when
+    // the operator describes no mapping at all.
+    defaultShape: false,
+  };
+  const nodes: FakeHandler = (req) => {
+    if (routeState.requirePaging && !req.query.has("page")) {
+      return { status: 400, body: { message: "page is required" } };
+    }
+    if (routeState.defaultShape) {
+      return { status: 200, body: { servers: [{ id: "a1", name: "node-1" }] } };
+    }
+    const page = Number(req.query.get("page") ?? "1");
+    const body =
+      page <= 1 || routeState.repeatEachPage
+        ? FLEET
+        : page === 2 && routeState.page2
+          ? FLEET_PAGE2
+          : [];
+    return { status: 200, body: { result: { servers: body } } };
+  };
+
+  let custom: FakeCloud | undefined;
+
+  beforeAll(async () => {
+    custom = await startFakeCloud({ "/api/nodes": nodes });
+  });
+  afterAll(async () => {
+    await custom?.close();
+  });
+  beforeEach(async () => {
+    routeState.page2 = false;
+    routeState.requirePaging = false;
+    routeState.repeatEachPage = false;
+    routeState.defaultShape = false;
+    if (custom) custom.requests.length = 0;
+    await prisma.cloudSyncResult.deleteMany({});
+    await prisma.cloudSyncRun.deleteMany({});
+    await prisma.server.deleteMany({ where: { cloudProviderKey: { not: null } } });
+    await prisma.cloudSyncConfig.deleteMany({});
+    await prisma.cloudProvider.deleteMany({ where: { name: { not: "Hetzner" } } });
+    await prisma.schedulerLock.deleteMany({ where: { name: { startsWith: "cloud:sync:" } } });
+  });
+
+  /** The two-level `result.servers` shape with every field renamed. */
+  const MAPPING: Record<string, string> = {
+    token: "secret-token",
+    authHeader: "X-Api-Key",
+    authValue: "pre {{token}} post",
+    itemsPath: "result.servers",
+    idPath: "uuid",
+    namePath: "label",
+    publicIpPath: "ips.0",
+    privateIpPath: "ips.1",
+    statePath: "status",
+    regionPath: "zone",
+    typePath: "plan.0",
+  };
+
+  const customUrl = () => `${custom!.origin}/api/nodes`;
+
+  async function runList(overrides: Record<string, string | null> = {}) {
+    const cred: Record<string, string | null> = { ...MAPPING, url: customUrl(), ...overrides };
+    return getAdapter("custom").listInstances(cred, undefined, { policy: fakeCloudPolicy() });
+  }
+
+  it("maps a hand-described response shape through dot paths", async () => {
+    const instances = await runList();
+    expect(instances.map((i) => i.instanceId)).toEqual(["a1", "a2"]);
+    expect(instances[0]).toEqual({
+      instanceId: "a1",
+      name: "node-1",
+      address: "198.51.100.1",
+      region: "lp1",
+      state: "on",
+      instanceType: "small",
+    });
+    expect(custom!.requests[0]!.headers["x-api-key"]).toBe("pre secret-token post");
+  });
+
+  it("sends Bearer auth when no authHeader template is given", async () => {
+    // Not paginated, and `servers` is the default itemsPath, so this is the
+    // zero-mapping dialect: url + token only.
+    routeState.defaultShape = true;
+    try {
+      await getAdapter("custom").listInstances(
+        { url: customUrl(), token: "secret-token" },
+        undefined,
+        { policy: fakeCloudPolicy() }
+      );
+    } finally {
+      routeState.defaultShape = false;
+    }
+    expect(custom!.requests[0]!.headers.authorization).toBe("Bearer secret-token");
+  });
+
+  it("pages only when asked to, and falls back to the private IP", async () => {
+    routeState.page2 = true;
+    routeState.requirePaging = true;
+    const instances = await runList({ pageParam: "page", pageSize: "2" });
+    expect(instances.map((i) => i.instanceId)).toEqual(["a1", "a2", "b1"]);
+    expect(instances[2]!.address).toBe("10.1.0.3"); // ips.0 is null on page 2
+    expect(custom!.requests.map((r) => r.query.get("page"))).toEqual(["1", "2"]);
+
+    // Without a paging key the default is ONE request with no query adds at all.
+    routeState.requirePaging = false;
+    routeState.page2 = false;
+    custom!.requests.length = 0;
+    const single = await runList();
+    expect(single).toHaveLength(2);
+    expect(custom!.requests).toHaveLength(1);
+    expect([...custom!.requests[0]!.query.keys()]).toEqual([]);
+  });
+
+  it("stops when the endpoint ignores paging and repeats ids", async () => {
+    routeState.requirePaging = true;
+    routeState.repeatEachPage = true;
+    const instances = await runList({ pageParam: "page", pageSize: "2" });
+    // Page 1 is full (2 of pageSize 2) so page 2 IS fetched; it repeats a1, so
+    // the loop must stop there instead of cycling 50 identical pages.
+    expect(instances.map((i) => i.instanceId)).toEqual(["a1", "a2"]);
+    expect(custom!.requests).toHaveLength(2);
+  });
+
+  it("fails loudly when itemsPath finds no array", async () => {
+    await expect(runList({ itemsPath: "result.nope" })).rejects.toThrow(/no array at "result\.nope"/);
+  });
+
+  // ── the custom config as a whole: write-time validation + a real sync ──────
+
+  /** Minimal bag for config-level tests: only the mapping, no custom auth. */
+  const SYNC_CREDENTIAL: Record<string, string> = {
+    token: "secret-token",
+    itemsPath: "result.servers",
+    idPath: "uuid",
+    namePath: "label",
+    publicIpPath: "ips.0",
+    privateIpPath: "ips.1",
+    statePath: "status",
+  };
+
+  async function createCustomConfig(name: string, overrides: Record<string, unknown> = {}) {
+    return svc.createConfig(
+      {
+        name,
+        provider: "custom",
+        // The endpoint arrives via the override, NOT the bag: the "url or
+        // override, never both missing" rules and host naming are the point.
+        endpointOverride: customUrl(),
+        credential: SYNC_CREDENTIAL,
+        ...overrides,
+      },
+      CTX
+    );
+  }
+
+  it("rejects an insecure url and a malformed mapping before anything is sealed", async () => {
+    await expect(
+      svc.createConfig(
+        { name: "c-http", provider: "custom", credential: { token: "t", url: "http://api.example.com/x" } },
+        CTX
+      )
+    ).rejects.toThrow(/https/);
+    await expect(
+      svc.createConfig({ name: "c-nourl", provider: "custom", credential: { token: "t" } }, CTX)
+    ).rejects.toThrow(/endpoint/);
+    await expect(
+      svc.createConfig(
+        {
+          name: "c-path",
+          provider: "custom",
+          credential: { token: "t", url: "https://api.example.com/x", itemsPath: "servers.." },
+        },
+        CTX
+      )
+    ).rejects.toThrow(/itemsPath/);
+    await expect(
+      svc.createConfig(
+        {
+          name: "c-headers",
+          provider: "custom",
+          credential: { token: "t", url: "https://api.example.com/x", headers: "not json" },
+        },
+        CTX
+      )
+    ).rejects.toThrow(/headers/);
+  });
+
+  it("runs an end-to-end sync, naming the CloudProvider row after the host", async () => {
+    const cfg = await createCustomConfig("e2e");
+    expect(cfg.maturity).toBe("beta");
+    // No vendor for a custom dialect, so the lookup row takes the endpoint's
+    // host — and only the override carries it, exercising the merged bag.
+    const row = await prisma.cloudProvider.findFirst({ where: { id: cfg.cloudProviderId ?? -1 } });
+    expect(row?.name).toBe(new URL(customUrl()).host);
+
+    const run = await svc.runSync(cfg.id, CTX, OPTS);
+    expect(run.status).toBe("succeeded");
+    expect(run.summary).toMatchObject({ totalInstances: 2, created: 2 });
+    const rows = await prisma.server.findMany({
+      where: { cloudProviderKey: { not: null } },
+      orderBy: { cloudProviderKey: "asc" },
+    });
+    expect(rows.map((r) => r.cloudProviderKey)).toEqual(["a1", "a2"]);
+    expect(rows[0]!.ip).toBe("198.51.100.1");
+    expect(custom!.requests[custom!.requests.length - 1]!.headers["authorization"]).toBe("Bearer secret-token");
+  });
+
+  it("validates a PATCH-replaced bag against the endpoint override it will keep", async () => {
+    const cfg = await createCustomConfig("patch-me", { credential: { token: "t1" } as never });
+    // The new bag has no `url`, but the stored override supplies one: legal.
+    await expect(svc.updateConfig(cfg.id, { credential: { token: "t2" } }, CTX)).resolves.toMatchObject({
+      id: cfg.id,
+    });
+    // Clearing the override in the SAME patch that omits `url` must fail.
+    await expect(
+      svc.updateConfig(cfg.id, { endpointOverride: null, credential: { token: "t3" } }, CTX)
+    ).rejects.toThrow(/endpoint/);
   });
 });
 

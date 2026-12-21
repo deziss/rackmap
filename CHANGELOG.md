@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Custom (generic) cloud sync provider.** Cloud Inventory Sync can now
+  ingest fleets from any private or self-hosted control plane that answers
+  with JSON, not just the four vendor APIs: pick **Custom**, give it an
+  endpoint URL and token, and describe the response with plain field paths —
+  where the array of servers lives (`itemsPath`), and which dot-separated
+  path holds the id, name, public/private IP, state, region and instance
+  type (`result.servers` / `uuid` / `label` / `ips.0` …). Auth is fully
+  configurable (`Authorization: Bearer …` by default, any header name, any
+  value template with `{{token}}` interpolation), plus custom headers and
+  extra query parameters. Pagination is opt-in (`pageParam` /
+  `pageSizeParam`, configurable page size and start) and stops safely on a
+  short page, a repeated id, or 50 pages. The endpoint is sealed with the
+  credentials and an endpoint override (for proxies/gateways) wins over the
+  stored URL; URL validation rejects non-HTTPS endpoints and embedded
+  credentials, and every request goes through the same SSRF policy as the
+  vendor adapters, so a malicious "provider" cannot be pointed at internal
+  metadata services. Configs are validated up-front and Test
+  Connection reports exactly what would be requested. The provider ships as
+  **beta**.
 - **Overflow (⋯) menus on dense toolbars.** Pages whose headers carried
   several buttons now keep the primary actions visible (search, saved views,
   add/create) and tuck the low-frequency ones behind a single kebab menu:

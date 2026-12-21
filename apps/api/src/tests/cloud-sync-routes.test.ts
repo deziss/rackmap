@@ -60,13 +60,16 @@ describe("cloud-sync routes", () => {
     const r = await req("GET", "/api/v1/cloud-sync/providers");
     expect(r.status).toBe(200);
     const items = r.json<{ items: { provider: string; maturity: string; requiredCredentialKeys: string[] }[] }>().items;
-    expect(items.map((i) => i.provider)).toEqual(["hetzner", "digitalocean", "ovh", "aws", "gcp"]);
+    expect(items.map((i) => i.provider)).toEqual(["hetzner", "digitalocean", "ovh", "aws", "gcp", "custom"]);
     expect(items.find((i) => i.provider === "hetzner")).toMatchObject({ maturity: "full", requiredCredentialKeys: ["token"] });
     expect(items.find((i) => i.provider === "ovh")?.maturity).toBe("full");
     // Honest labels: these two are implemented but not exercised against a live account.
     expect(items.find((i) => i.provider === "aws")?.maturity).toBe("beta");
     expect(items.find((i) => i.provider === "gcp")?.maturity).toBe("beta");
     expect(items.find((i) => i.provider === "gcp")?.requiredCredentialKeys).toContain("project");
+    // The generic dialect needs only a token; the endpoint is checked separately.
+    expect(items.find((i) => i.provider === "custom")?.maturity).toBe("beta");
+    expect(items.find((i) => i.provider === "custom")?.requiredCredentialKeys).toEqual(["token"]);
   });
 
   it("creates a config without echoing the credential, then rotates and clears it", async () => {

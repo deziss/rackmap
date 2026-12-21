@@ -55,6 +55,7 @@ import { acquireJobLock, releaseJobLock } from "../job-lock.service.js";
 import { isMspEnabled } from "../../lib/tenant.js";
 import {
   CloudApiError,
+  endpointOf,
   getAdapter,
   missingKeys,
   withEndpoint,
@@ -75,7 +76,7 @@ const SECRET_KEY_HINTS = ["secret", "token", "key", "password", "passphrase"];
 
 /** Providers this build can actually talk to. Kept next to the registry so
  * forgetting to update one of the two is impossible to miss. */
-export const SUPPORTED_PROVIDERS = ["hetzner", "digitalocean", "ovh", "aws", "gcp"] as const;
+export const SUPPORTED_PROVIDERS = ["hetzner", "digitalocean", "ovh", "aws", "gcp", "custom"] as const;
 
 /**
  * The picker data: one entry per dialect this build can actually talk to.
@@ -184,6 +185,112 @@ function validateEndpointOverride(value: string | null | undefined): string | nu
   return url.toString().replace(/\/+$/, "");
 }
 
+/** Keys of the `custom` bag that are a JSON object / query string rather than
+ * a path or a plain secret. Bounds here are what turn "my sync silently
+ * ignores this" into a 400 that says which key. */
+const CUSTOM_PATH_KEYS = [
+  "itemsPath",
+  "idPath",
+  "namePath",
+  "publicIpPath",
+  "privateIpPath",
+  "statePath",
+  "regionPath",
+  "typePath",
+] as const;
+const CUSTOM_SIMPLE_LIMIT = 120;
+
+/**
+ * A `custom` config is a mapping the operator wrote, so mistakes here are
+ * common and the failure mode without validation is bad: a typo'd path syncs
+ * "zero instances" and an http:// URL ships the token in cleartext. Both are
+ * caught at save time instead. `bag` is the full merged bag (an update may
+ * keep the existing `url` while patching only `itemsPath`).
+ */
+function validateCustomCredential(bag: CredentialBag, requireUrl: boolean): void {
+  const get = (k: string): string => {
+    const v = bag[k];
+    return typeof v === "string" ? v.trim() : "";
+  };
+  const url = get("url");
+  if (url === "" && requireUrl) {
+    throw validationError('custom sync needs the API endpoint: set the "url" credential (or the endpoint override)');
+  }
+  if (url !== "") {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw validationError('custom sync "url" is not a valid URL');
+    }
+    if (parsed.protocol !== "https:") {
+      throw validationError('custom sync "url" must use https: the provider token must never be sent in plaintext');
+    }
+    if (parsed.username || parsed.password) {
+      throw validationError('custom sync "url" must not embed credentials; use the token / authHeader fields');
+    }
+  }
+  for (const key of CUSTOM_PATH_KEYS) {
+    const v = get(key);
+    if (v === "") continue;
+    if (v.length > CUSTOM_SIMPLE_LIMIT || !/^[A-Za-z0-9_$[\]-]+(\.[A-Za-z0-9_$[\]-]+)*$/.test(v)) {
+      throw validationError(`custom sync "${key}" must be a dot-separated path like data.items.0.id`);
+    }
+  }
+  for (const key of ["authHeader", "pageParam", "pageSizeParam", "regionParam"] as const) {
+    const v = get(key);
+    if (v !== "" && (v.length > CUSTOM_SIMPLE_LIMIT || !/^[\w.-]+$/.test(v))) {
+      throw validationError(`custom sync "${key}" must be a single header or parameter name`);
+    }
+  }
+  if (get("authValue").length > 1024) {
+    throw validationError('custom sync "authValue" is too long');
+  }
+  const pageSize = get("pageSize");
+  if (pageSize !== "" && (!/^\d+$/.test(pageSize) || Number(pageSize) < 1 || Number(pageSize) > 1000)) {
+    throw validationError('custom sync "pageSize" must be a number between 1 and 1000');
+  }
+  const pageStart = get("pageStart");
+  if (pageStart !== "" && (!/^\d+$/.test(pageStart) || Number(pageStart) > 1_000_000)) {
+    throw validationError('custom sync "pageStart" must be a number');
+  }
+  const extra = get("extraQuery");
+  if (extra !== "") {
+    if (extra.length > 512 || !extra.split("&").every((p) => /^[^=&]+=[^&]*$/.test(p))) {
+      throw validationError('custom sync "extraQuery" must look like key=value&key2=value2');
+    }
+  }
+  const headers = get("headers");
+  if (headers !== "") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(headers);
+    } catch {
+      throw validationError('custom sync "headers" must be a JSON object of header name to value');
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw validationError('custom sync "headers" must be a JSON object of header name to value');
+    }
+  }
+}
+
+/**
+ * The provider display name for a `custom` config. The built-in dialects name
+ * their vendor; here the closest thing to a vendor is the host in the URL,
+ * which keeps the CloudProvider lookup row meaningful ("api.example.com")
+ * instead of five rows all called "custom".
+ */
+function customProviderName(bag: CredentialBag): string | null {
+  // Same precedence as the adapter's `customUrl`: the endpoint override wins.
+  const url = (endpointOf(bag) ?? (typeof bag.url === "string" ? bag.url : "")).trim();
+  if (url === "") return null;
+  try {
+    return new URL(url).host;
+  } catch {
+    return null;
+  }
+}
+
 export async function createConfig(
   input: CloudSyncConfigCreateInput,
   ctx: AuditCtx,
@@ -196,6 +303,9 @@ export async function createConfig(
   if (Object.keys(credential).length > 0 && missing.length > 0) {
     throw validationError(`${input.provider} credentials need: ${adapter.requiredCredentialKeys.join(", ")} (missing ${missing.join(", ")})`);
   }
+  if (input.provider === "custom") {
+    validateCustomCredential(credential, (input.endpointOverride ?? "").trim() === "");
+  }
   const name = input.name.trim();
   const dupe = await prisma.cloudSyncConfig.findFirst({
     where: { name: { equals: name, mode: "insensitive" }, ...(tenantId !== null ? { tenantId } : {}) },
@@ -203,7 +313,15 @@ export async function createConfig(
   });
   if (dupe) throw conflict(`A cloud sync config named "${name}" already exists`);
 
-  const cloudProviderId = await resolveCloudProviderId(input.cloudProviderName ?? input.provider);
+  // For `custom` there is no vendor to name, so the lookup row is named after
+  // the endpoint's host; explicit input always wins. The host may live only in
+  // the endpoint override, so look at the merged bag the adapter will use.
+  const defaultProviderName =
+    input.provider === "custom"
+      ? (customProviderName(withEndpoint(credential, validateEndpointOverride(input.endpointOverride))) ??
+        input.provider)
+      : input.provider;
+  const cloudProviderId = await resolveCloudProviderId(input.cloudProviderName ?? defaultProviderName);
   const row = await prisma.cloudSyncConfig.create({
     data: {
       name,
@@ -267,6 +385,20 @@ export async function updateConfig(
       const missing = missingKeys(input.credential, adapter.requiredCredentialKeys);
       if (Object.keys(input.credential).length > 0 && missing.length > 0) {
         throw validationError(`${existing.provider} credentials need: ${adapter.requiredCredentialKeys.join(", ")} (missing ${missing.join(", ")})`);
+      }
+      if (existing.provider === "custom") {
+        // A PATCH replaces the bag, but `url` may legitimately live in
+        // endpointOverride instead — and this very PATCH may be changing or
+        // clearing that override. Validate against the merged view the adapter
+        // will see AFTER this update, not the stored one.
+        const effectiveOverride =
+          input.endpointOverride !== undefined
+            ? validateEndpointOverride(input.endpointOverride)
+            : existing.endpointOverride;
+        validateCustomCredential(
+          withEndpoint(input.credential, effectiveOverride),
+          (effectiveOverride ?? "").trim() === ""
+        );
       }
       credentialEnc = seal(input.credential);
     }

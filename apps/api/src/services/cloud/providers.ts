@@ -141,7 +141,7 @@ export const withEndpoint = (cred: CredentialBag, endpoint: string | null): Cred
   ...cred,
   ...(endpoint ? { [ENDPOINT_KEY]: endpoint } : {}),
 });
-const endpointOf = (cred: CredentialBag): string | null => str(cred, ENDPOINT_KEY);
+export const endpointOf = (cred: CredentialBag): string | null => str(cred, ENDPOINT_KEY);
 
 /** JSON GET, refusing a non-JSON or truncated body. */
 async function getJson(url: string, headers: Record<string, string>, opts: CloudCallOpts): Promise<unknown> {
@@ -679,6 +679,204 @@ async function gcpAuthHeaders(cred: CredentialBag, opts: CloudCallOpts): Promise
   return { authorization: `Bearer ${token}` };
 }
 
+// ── Custom / generic REST ───────────────────────────────────────────────────
+// Any inventory API that answers JSON to one GET. The endpoint, the auth
+// header and every field path come from the operator's (sealed) credential
+// bag — see CUSTOM_SYNC_KEYS in @inv/shared — so a new vendor is a config,
+// not a release. Defaults follow the Hetzner wire format, which means the
+// smallest working mapping is `{ url, token }` against a Hetzner-shaped API.
+// Requests go out through the same `cloud` outbound rule as every other
+// dialect (the allowlist still applies); https-ness of `url` is enforced at
+// config-write time by validateCustomCredential() in sync.service.ts.
+
+/** The operator's endpoint: a saved `endpointOverride` wins, else the bag's `url`. */
+const customUrl = (cred: CredentialBag): string | null => endpointOf(cred) ?? str(cred, "url");
+
+/** `{a.b.0.c}` → walk objects by key and arrays by numeric segment. */
+const dig = (o: unknown, path: string): unknown => {
+  let cur: unknown = o;
+  for (const seg of path.split(".")) {
+    if (cur === null || typeof cur !== "object") return undefined;
+    cur = /^\d+$/.test(seg)
+      ? (Array.isArray(cur) ? (cur as unknown[])[Number(seg)] : undefined)
+      : (cur as Record<string, unknown>)[seg];
+  }
+  return cur;
+};
+
+interface CustomMapping {
+  url: string;
+  itemsPath: string;
+  idPath: string;
+  namePath: string | null;
+  publicIpPath: string | null;
+  privateIpPath: string | null;
+  statePath: string | null;
+  regionPath: string | null;
+  typePath: string | null;
+  headers: Record<string, string>;
+  pageParam: string | null;
+  pageSizeParam: string | null;
+  pageSize: number;
+  pageStart: number;
+  regionParam: string | null;
+  extraQuery: [string, string][];
+}
+
+function customHeaders(cred: CredentialBag): Record<string, string> {
+  const token = str(cred, "token");
+  const authHeader = str(cred, "authHeader");
+  const authValue = str(cred, "authValue");
+  const out: Record<string, string> = {};
+  if (authHeader) {
+    // `{{token}}` interpolates the secret; a template without it is sent
+    // verbatim (e.g. a static `Basic …` value the operator pasted).
+    out[authHeader] = authValue ? authValue.replace(/\{\{token\}\}/g, token ?? "") : (token ?? "");
+  } else if (token) {
+    out.authorization = `Bearer ${token}`;
+  }
+  const extra = str(cred, "headers");
+  if (extra) {
+    try {
+      for (const [k, v] of Object.entries(JSON.parse(extra) as Record<string, unknown>)) {
+        if (typeof v === "string" && v !== "") out[k] = v;
+      }
+    } catch {
+      // validateCustomCredential() rejects malformed JSON at save time; a bag
+      // value that somehow slipped through must not crash the sync.
+    }
+  }
+  return out;
+}
+
+function customMapping(cred: CredentialBag): CustomMapping | null {
+  const url = customUrl(cred);
+  if (!url) return null;
+  const num = (key: string, fallback: number): number => {
+    const v = str(cred, key);
+    if (!v) return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  const pairs = (raw: string | null): [string, string][] =>
+    (raw ?? "")
+      .split("&")
+      .map((p) => p.split("="))
+      .filter((kv): kv is [string, string] => typeof kv[0] === "string" && kv[0] !== "" && typeof kv[1] === "string");
+  return {
+    url,
+    itemsPath: str(cred, "itemsPath") ?? "servers",
+    idPath: str(cred, "idPath") ?? "id",
+    namePath: str(cred, "namePath") ?? "name",
+    publicIpPath: str(cred, "publicIpPath"),
+    privateIpPath: str(cred, "privateIpPath"),
+    statePath: str(cred, "statePath"),
+    regionPath: str(cred, "regionPath"),
+    typePath: str(cred, "typePath"),
+    headers: customHeaders(cred),
+    pageParam: str(cred, "pageParam"),
+    pageSizeParam: str(cred, "pageSizeParam"),
+    pageSize: Math.max(1, Math.min(1000, Math.trunc(num("pageSize", 100)))),
+    pageStart: Math.max(0, Math.trunc(num("pageStart", 1))),
+    regionParam: str(cred, "regionParam"),
+    extraQuery: pairs(str(cred, "extraQuery")),
+  };
+}
+
+function customPageUrl(m: CustomMapping, page: number, region: string | undefined): string {
+  const u = new URL(m.url);
+  if (m.pageParam) u.searchParams.set(m.pageParam, String(page));
+  if (m.pageSizeParam) u.searchParams.set(m.pageSizeParam, String(m.pageSize));
+  if (m.regionParam && (region ?? "") !== "") u.searchParams.set(m.regionParam, region!);
+  for (const [k, v] of m.extraQuery) u.searchParams.set(k, v);
+  return u.toString();
+}
+
+/** The array under itemsPath, or a loud error naming the path — a silent
+ * empty sync from a wrong path would look like "the provider has nothing". */
+function customItems(json: unknown, m: CustomMapping, url: string): Record<string, unknown>[] {
+  const found = dig(json, m.itemsPath);
+  if (!Array.isArray(found)) {
+    throw new CloudApiError("BAD_RESPONSE", `no array at "${m.itemsPath}" in the response from ${url}`, 200);
+  }
+  return found.filter((x): x is Record<string, unknown> => x !== null && typeof x === "object");
+}
+
+const CUSTOM: CloudProviderAdapter = {
+  provider: "custom",
+  defaultRegions: [""], // one URL; a regionParam config can list real regions
+  // `url` is deliberately NOT here even though it is mandatory: the endpoint
+  // may arrive via endpointOverride instead, and createConfig enforces "one
+  // of the two" with a clearer message than the generic missing-keys error.
+  requiredCredentialKeys: ["token"],
+  maxPages: 50,
+  describeCall(cred) {
+    const url = customUrl(cred);
+    if (!url) return "GET (custom sync url not set)";
+    const auth = str(cred, "authHeader") ?? (str(cred, "token") ? "Authorization" : "no auth header");
+    return `GET ${url} with ${auth}`;
+  },
+  async testConnection(cred, region, opts) {
+    const m = customMapping(cred);
+    if (!m) {
+      return failure(
+        "GET",
+        "(no url)",
+        new CloudApiError("CONFIG", 'this config has no "url" credential; the adapter cannot be called at all', 0)
+      );
+    }
+    const callUrl = customPageUrl(m, m.pageStart, region);
+    try {
+      const json = await getJson(callUrl, m.headers, opts);
+      return ok("GET", callUrl, customItems(json, m, callUrl).length);
+    } catch (e) {
+      return failure("GET", callUrl, e);
+    }
+  },
+  async listInstances(cred, region, opts) {
+    const m = customMapping(cred);
+    if (!m) throw new CloudApiError("CONFIG", 'custom sync config has no "url" credential', 0);
+    // Only iterate pages when the operator described pagination; otherwise one
+    // request, and paging on the provider remains the provider's business.
+    const paginated = m.pageParam !== null || m.pageSizeParam !== null;
+    const out: CloudInstance[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < (paginated ? this.maxPages! : 1); i += 1) {
+      const page = m.pageStart + i;
+      const callUrl = customPageUrl(m, page, region);
+      const json = await getJson(callUrl, m.headers, opts);
+      const items = customItems(json, m, callUrl);
+      let repeated = false;
+      for (const item of items) {
+        const instanceId = asStr(dig(item, m.idPath));
+        if (!instanceId) {
+          throw new CloudApiError("BAD_RESPONSE", `an entry at "${m.itemsPath}" has no "${m.idPath}"`, 200);
+        }
+        // A repeated id is the universal "the endpoint ignored page=N and
+        // resent page=1" signal; trusting it would re-read the same page
+        // forever.
+        if (paginated && seen.has(instanceId)) {
+          repeated = true;
+          break;
+        }
+        seen.add(instanceId);
+        out.push({
+          instanceId,
+          name: m.namePath ? asStr(dig(item, m.namePath)) : null,
+          address:
+            (m.publicIpPath ? asStr(dig(item, m.publicIpPath)) : null) ??
+            (m.privateIpPath ? asStr(dig(item, m.privateIpPath)) : null),
+          region: m.regionPath ? asStr(dig(item, m.regionPath)) : null,
+          state: m.statePath ? asStr(dig(item, m.statePath)) : null,
+          instanceType: m.typePath ? asStr(dig(item, m.typePath)) : null,
+        });
+      }
+      if (!paginated || repeated || items.length < m.pageSize) break;
+    }
+    return out;
+  },
+};
+
 // ── registry ─────────────────────────────────────────────────────────────────
 
 const ADAPTERS: Partial<Record<CloudSyncProvider, CloudProviderAdapter>> = {
@@ -687,6 +885,7 @@ const ADAPTERS: Partial<Record<CloudSyncProvider, CloudProviderAdapter>> = {
   ovh: OVH,
   aws: AWS,
   gcp: GCP,
+  custom: CUSTOM,
 };
 
 export function getAdapter(provider: string): CloudProviderAdapter {

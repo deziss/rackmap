@@ -17,8 +17,14 @@ import { CursorQuery } from "./common.js";
  * services/cloud/sync.service.ts — the API refuses a create for a provider that
  * is not implemented, and the picker only offers what is here, because an
  * unimplemented provider must not appear in the picker at all.
+ *
+ * `custom` is the generic REST dialect: the endpoint, the auth header and the
+ * JSON field paths all come from the credential bag (see CUSTOM_SYNC_KEYS),
+ * so any provider with a JSON list endpoint can be synced without a code
+ * change here. It is `beta`: nothing was verified against a real third-party
+ * API when it shipped, only against fakes.
  */
-export const CLOUD_SYNC_PROVIDERS = ["hetzner", "digitalocean", "ovh", "aws", "gcp"] as const;
+export const CLOUD_SYNC_PROVIDERS = ["hetzner", "digitalocean", "ovh", "aws", "gcp", "custom"] as const;
 export type CloudSyncProvider = (typeof CLOUD_SYNC_PROVIDERS)[number];
 
 /**
@@ -56,11 +62,58 @@ export const CLOUD_SYNC_MATURITY: Record<CloudSyncProvider, CloudSyncMaturity> =
   // the orchestrator should lift one copy into lib/ (TODO(orchestrator)).
   aws: "beta",
   gcp: "beta",
+  // Generic REST dialect: verified against fake JSON servers in CI, never
+  // against a live third-party inventory API.
+  custom: "beta",
 };
 
+/**
+ * Credential-bag keys the `custom` dialect reads. `token` is required and the
+ * endpoint comes from `url` (or the config's endpoint override); everything
+ * else has a hetzner-shaped default, so the smallest working config is
+ * `{ url, token }` against an API that answers
+ * `{ servers: [{ id, name, public_net: { ips: [...] } }] }`.
+ *
+ * Path keys (`itemsPath`, `idPath`, …) are dot-separated; a numeric segment
+ * indexes an array position (`data.items.0.id`). `authHeader`/`authValue`
+ * replace the default `Authorization: Bearer <token>` — write the literal
+ * `{{token}}` inside `authValue` to interpolate the token (e.g.
+ * `{"token"}` or `ClientID token`); without the placeholder the value is
+ * sent verbatim. Pagination (page-based only, matching what every simple
+ * inventory API offers): set `pageParam` and `pageSizeParam`, and give
+ * `itemsPath` a ROOT-relative path (it is re-applied on every page).
+ * `pageStart` defaults to 1. The sync stops when a page yields fewer items
+ * than `pageSize` or repeats an instance id already seen, and never follows
+ * more than 50 pages.
+ */
+export const CUSTOM_SYNC_KEYS = {
+  url: "url",
+  token: "token",
+  authHeader: "authHeader",
+  authValue: "authValue",
+  itemsPath: "itemsPath",
+  idPath: "idPath",
+  namePath: "namePath",
+  publicIpPath: "publicIpPath",
+  privateIpPath: "privateIpPath",
+  statePath: "statePath",
+  regionPath: "regionPath",
+  typePath: "typePath",
+  pageParam: "pageParam",
+  pageSize: "pageSize",
+  pageSizeParam: "pageSizeParam",
+  pageStart: "pageStart",
+  regionParam: "regionParam",
+  extraQuery: "extraQuery",
+  headers: "headers",
+} as const;
+
+// 20 keys, not 10: the `custom` dialect keeps its field mapping in the same
+// sealed bag as the token — one secret row, one seal, and every mapping byte
+// rides the same masking path as the credential itself.
 const credentialShape = z
   .record(z.string(), z.union([z.string(), z.null()]))
-  .refine((v) => Object.keys(v).length > 0 && Object.keys(v).length <= 10, "credential object is empty or oversized");
+  .refine((v) => Object.keys(v).length > 0 && Object.keys(v).length <= 20, "credential object is empty or oversized");
 
 export const CloudSyncConfigCreateInput = z.object({
   name: z.string().trim().min(1).max(120),

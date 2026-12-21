@@ -17,6 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ApiError } from "@/lib/api";
+import { CustomCredentialFields, compactCustomBag } from "@/components/cloud/custom-credential-fields";
 import { fetchMe, systemKeys } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 import {
@@ -169,7 +170,11 @@ function ConfigForm({
         enabled,
         // Keys come from the API's own `requiredCredentialKeys`, so the form asks
         // for exactly what the dialect needs and never invents a field name.
-        credential: Object.fromEntries(Object.entries(secretValues).filter(([, v]) => v.trim() !== "")),
+        // `custom` replaces that picker with the full mapping form instead.
+        credential:
+          provider === "custom"
+            ? (compactCustomBag(secretValues) ?? {})
+            : Object.fromEntries(Object.entries(secretValues).filter(([, v]) => v.trim() !== "")),
       }),
     onSuccess: () => {
       onDone();
@@ -177,7 +182,12 @@ function ConfigForm({
     },
   });
 
-  const secretFree = Object.values(secretValues).every((v) => v.trim() !== "");
+  // Built-in dialects: every required key filled. `custom`: URL + token are
+  // the minimum (the rest falls back to defaults); the API still re-checks.
+  const credentialOk =
+    provider === "custom"
+      ? Boolean((secretValues.url ?? "").trim() !== "" && (secretValues.token ?? "").trim() !== "")
+      : (chosen?.requiredCredentialKeys ?? []).every((k) => (secretValues[k] ?? "").trim() !== "");
   return (
     <div className="rounded-xl border border-white/10 bg-card/60 p-4 space-y-3">
       <div className="grid gap-3 sm:grid-cols-2">
@@ -214,27 +224,45 @@ function ConfigForm({
 
       <div className="space-y-2">
         <p className="text-xs text-muted-foreground">
-          Credential — stored sealed, never returned by the API. {chosen?.requiredCredentialKeys.length ?? 0} field
-          {chosen?.requiredCredentialKeys.length === 1 ? "" : "s"} required by <span className="font-mono">{provider}</span>.
+          {provider === "custom" ? (
+            <>
+              Endpoint, token and field mapping — all stored sealed in the same credential bag, never returned by the
+              API. Empty mapping fields keep the documented Hetzner-shaped defaults.
+            </>
+          ) : (
+            <>
+              Credential — stored sealed, never returned by the API. {chosen?.requiredCredentialKeys.length ?? 0} field
+              {chosen?.requiredCredentialKeys.length === 1 ? "" : "s"} required by{" "}
+              <span className="font-mono">{provider}</span>.
+            </>
+          )}
         </p>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {(chosen?.requiredCredentialKeys ?? []).map((key) => (
-            <div key={key} className="space-y-1">
-              <Label htmlFor={`cred-${key}`}>{key}</Label>
-              <Input
-                id={`cred-${key}`}
-                type="password"
-                autoComplete="off"
-                value={secretValues[key] ?? ""}
-                onChange={(e) => setSecretValues((s) => ({ ...s, [key]: e.target.value }))}
-              />
-            </div>
-          ))}
-        </div>
+        {provider === "custom" ? (
+          <CustomCredentialFields
+            idPrefix="cfg"
+            values={secretValues}
+            onChange={(key, value) => setSecretValues((s) => ({ ...s, [key]: value }))}
+          />
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2">
+            {(chosen?.requiredCredentialKeys ?? []).map((key) => (
+              <div key={key} className="space-y-1">
+                <Label htmlFor={`cred-${key}`}>{key}</Label>
+                <Input
+                  id={`cred-${key}`}
+                  type="password"
+                  autoComplete="off"
+                  value={secretValues[key] ?? ""}
+                  onChange={(e) => setSecretValues((s) => ({ ...s, [key]: e.target.value }))}
+                />
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-2">
-        <Button onClick={() => create.mutate()} disabled={!name.trim() || !secretFree || create.isPending}>
+        <Button onClick={() => create.mutate()} disabled={!name.trim() || !credentialOk || create.isPending}>
           {create.isPending ? "Saving…" : "Create config"}
         </Button>
         <Button variant="ghost" onClick={onDone}>
