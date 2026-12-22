@@ -15,7 +15,7 @@ import { resetRateLimits } from "../middleware/rate-limit.js";
  * much wider than `cloudSync.manage`.
  */
 
-const app = createApp();
+const app = await createApp();
 const cookies = {} as Record<Role, string>;
 const auth = async (role: Role = "admin") => authHeader((cookies[role] ??= await loginAs(app, role)));
 

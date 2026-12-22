@@ -1,12 +1,18 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// RackMap Enterprise Edition — commercially licensed. See ee/LICENSE at the
+// root of this tree. NOT AGPL. This file is part of the closed Enterprise
+// package; the AGPL open core imports it only through the guarded dynamic
+// import in apps/api/src/lib/ee.ts (docs/open-core.md Appendix A).
+// ─────────────────────────────────────────────────────────────────────────────
 import { createHash, createPublicKey, createSign, randomBytes, randomUUID, verify as cryptoVerify } from "node:crypto";
-import { prisma } from "../db.js";
-import { env } from "../env.js";
-import { AppError } from "../lib/errors.js";
-import { getBounded, postJson, OutboundBlockedError, OutboundNetworkError } from "../lib/outbound-http.js";
-import { encryptPasswordWithVault, decryptPasswordWithVault } from "./vault.service.js";
-import { currentVaultSessionToken } from "../lib/vault-context.js";
-import { writeAuditDirect } from "../lib/audit.js";
-import { getEnforcementPolicy, type EnforcementPolicy } from "./auth-policy.service.js";
+import { prisma } from "@inv/api/src/db.js";
+import { env } from "@inv/api/src/env.js";
+import { AppError } from "@inv/api/src/lib/errors.js";
+import { getBounded, postJson, OutboundBlockedError, OutboundNetworkError } from "@inv/api/src/lib/outbound-http.js";
+import { encryptPasswordWithVault, decryptPasswordWithVault } from "@inv/api/src/services/vault.service.js";
+import { currentVaultSessionToken } from "@inv/api/src/lib/vault-context.js";
+import { writeAuditDirect } from "@inv/api/src/lib/audit.js";
+import { getEnforcementPolicy, type EnforcementPolicy } from "@inv/api/src/services/auth-policy.service.js";
 import type { CreateIdpConnectionInput, IdpConnection, UpdateIdpConnectionInput, GroupMappingPreview } from "@inv/shared";
 
 /**

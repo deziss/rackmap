@@ -2,7 +2,15 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "types": ["node"]
+    "types": ["node"],
+    // Lets tests here import ee/ sources (unit tests for code that moved to
+    // the Enterprise tree — e.g. the SSO IdP verifier), because those files
+    // import this package's own modules as `@inv/api/src/...`. Mirrors
+    // ee/tsconfig.json and the vitest aliases. Not used by the core itself.
+    // (TS 7: paths resolve relative to this file — no baseUrl.)
+    "paths": {
+      "@inv/api/src/*": ["./src/*"]
+    }
   },
   "include": ["src", "prisma/seed.ts", "prisma.config.ts", "scripts", "tsup.config.ts", "vitest.config.ts"]
 }

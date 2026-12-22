@@ -25,7 +25,7 @@ const { loginAs } = await import("./helpers.js");
 const { prisma } = await import("../db.js");
 const { SshError } = await import("../services/ssh.service.js");
 
-const app = createApp();
+const app = await createApp();
 
 let viewerCookie = "";
 let editorCookie = "";

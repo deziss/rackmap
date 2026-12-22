@@ -20,6 +20,14 @@ process.env["BETTER_AUTH_URL"] = "http://localhost:5173";
 process.env["WEB_ORIGIN"] = "http://localhost:5173";
 process.env["SCHEDULER_ENABLED"] = "false";
 process.env["NODE_ENV"] = "test";
+// The repo checkout always ships ee/ beside apps/, and the suite covers the
+// enterprise surfaces (msp/tenancy/sso/scim) exactly as it did before they
+// moved out of the core, so load them here. ENTERPRISE_REQUIRE makes a broken
+// ee/ import abort createApp() with a loud error instead of degrading to a
+// core-only app that would fail these specs as confusing 404s. Production
+// defaults stay false/optional (env.ts), which is what a free install runs.
+process.env["ENTERPRISE_ENABLED"] = process.env["ENTERPRISE_ENABLED"] || "true";
+process.env["ENTERPRISE_REQUIRE"] = process.env["ENTERPRISE_REQUIRE"] || "true";
 
 import { createRequire } from "node:module";
 const _req = createRequire(import.meta.url);

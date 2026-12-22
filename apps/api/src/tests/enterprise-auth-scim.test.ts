@@ -12,7 +12,7 @@ import { prisma } from "../db.js";
 import { loginAs, authHeader } from "./helpers.js";
 import type { ScimToken } from "@inv/shared";
 
-const app = createApp();
+const app = await createApp();
 
 let adminCookie = "";
 let token = ""; // raw bearer

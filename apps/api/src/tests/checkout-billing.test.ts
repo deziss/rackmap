@@ -4,7 +4,7 @@ import { loginAs } from "./helpers.js";
 import { prisma } from "../db.js";
 import { env } from "../env.js";
 
-const app = createApp();
+const app = await createApp();
 
 let adminCookie = "";
 let editorCookie = "";

@@ -9,7 +9,7 @@ import {
   getStatusHistoryStats,
 } from "../services/status.service.js";
 
-const app = createApp();
+const app = await createApp();
 let serverId = 0;
 const DAY = 24 * 60 * 60 * 1000;
 

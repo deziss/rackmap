@@ -23,7 +23,7 @@ import { decryptPasswordWithVault } from "../services/vault.service.js";
  *  - admin:   read + manage + sync.
  */
 
-const app = createApp();
+const app = await createApp();
 let viewer = "";
 let editor = "";
 let admin = "";

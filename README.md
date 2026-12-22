@@ -185,7 +185,7 @@ covers what Cockpit, Uptime Kuma, NetBox, JumpServer, Lansweeper, Pulseway and V
 | **[Contributing](CONTRIBUTING.md)** | Dev setup, tests, migrations, branch and commit conventions, PR checklist |
 | **[Security policy](SECURITY.md)** | Supported versions, CVE commitment, scope, how to report a vulnerability |
 | **[Security, telemetry & the licence ping](docs/SECURITY.md)** | Threat model, the no-telemetry claim, activation payload, air-gap activation |
-| **[Open-core model](docs/open-core.md)** | **Proposal** — how licensed functionality is organised, what each tier should gate |
+| **[Open-core model](docs/open-core.md)** | **Policy** — how licensed functionality is organised, what each tier gates, and how enterprise code is packaged (`ee/`) |
 | **[Changelog](CHANGELOG.md)** | What changed in each release |
 
 ---
@@ -280,7 +280,11 @@ Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md), and pl
 ## 📄 License
 
 RackMap is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**.
-See [LICENSE](LICENSE) for the full text.
+See [LICENSE](LICENSE) for the full text. The `ee/` directory is the sole exception: it
+holds Enterprise Edition code under its own commercial licence
+([`ee/LICENSE`](ee/LICENSE)) and is not part of the AGPL grant — the open-core tree does
+not depend on it, so free installs contain only AGPL source. See
+[docs/open-core.md](docs/open-core.md), Appendix A.
 
 In short: you may use, modify, and self-host RackMap freely. If you run a modified version as a
 network service, you must make your source available to its users under the same license.

@@ -32,7 +32,7 @@ const { resetBmcPolicyCacheForTests } = await import("../lib/outbound-http.js");
 const { createIpmiShim, IPMI_FIXTURES } = await import("./bmc-ipmitool-shim.js");
 const { encryptPasswordWithVault } = await import("../services/vault.service.js");
 
-const app = createApp();
+const app = await createApp();
 
 /** The management network this file is allowed to "reach". */
 const BMC_ADDR = "10.30.0.21";

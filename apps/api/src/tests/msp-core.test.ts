@@ -30,7 +30,7 @@ const { prisma } = await import("../db.js");
 const { ensureDefaultTenant, invalidateMspFlagCache } = await import("../lib/tenant.js");
 const envMod = await import("../env.js");
 
-const app = createApp();
+const app = await createApp();
 
 // Enterprise licence BEFORE any request, so the first getLicenseStatus()
 // computes (and caches) an MSP-on verdict.

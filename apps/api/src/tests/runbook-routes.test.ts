@@ -18,7 +18,7 @@ const { resetRateLimits } = await import("../middleware/rate-limit.js");
  * selector never means "the whole fleet".
  */
 
-const app = createApp();
+const app = await createApp();
 type Role = "admin" | "admin2" | "editor" | "viewer";
 const cookies = {} as Record<Role, string>;
 const serverIds: number[] = [];

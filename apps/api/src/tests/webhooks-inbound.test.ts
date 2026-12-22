@@ -44,7 +44,7 @@ import { WEBHOOK_NOTE_TAIL_CHARS } from "@inv/shared";
  *    is not a notification (see services/webhooks/suppression.ts).
  */
 
-const app = createApp();
+const app = await createApp();
 const MIN = 60_000;
 
 /** Sender-side helpers: exactly what a third party would put on the wire. */

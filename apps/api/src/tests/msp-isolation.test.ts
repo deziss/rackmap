@@ -45,7 +45,7 @@ const { loadCoverage, serverSpans, decideServerSuppression } = await import(
 );
 const { resolveTargets, parseStoredSelector } = await import("../services/runbook-targets.js");
 
-const app = createApp();
+const app = await createApp();
 const PW = "Iso-Test-123!";
 
 async function seedEnterpriseLicense() {

@@ -12,7 +12,7 @@ import { loginAs } from "./helpers.js";
  * work (the ids below need not exist).
  */
 
-const app = createApp();
+const app = await createApp();
 
 let viewerCookie = "";
 let editorCookie = "";

@@ -17,7 +17,7 @@ const { prisma } = await import("../db.js");
 const { invalidateMspFlagCache } = await import("../lib/tenant.js");
 const { env } = await import("../env.js");
 
-const app = createApp();
+const app = await createApp();
 
 async function setEnterprise(on: boolean) {
   if (on) {

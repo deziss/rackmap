@@ -22,7 +22,7 @@ const { prisma } = await import("../db.js");
 const { env } = await import("../env.js");
 const { setLicenseTier, restoreLicense } = await import("./alert-test-utils.js");
 
-const app = createApp();
+const app = await createApp();
 const P = "mcptools";
 const MCP = "/api/v1/mcp";
 

@@ -8,7 +8,7 @@ import { loginAs } from "./helpers.js";
  * fail the moment one goes missing. Viewers hold no runbook permission at all.
  */
 
-const app = createApp();
+const app = await createApp();
 
 let viewerCookie = "";
 let editorCookie = "";

@@ -29,7 +29,7 @@ const { prisma } = await import("../db.js");
 const { ensureDefaultTenant, invalidateMspFlagCache } = await import("../lib/tenant.js");
 const { env } = await import("../env.js");
 
-const app = createApp();
+const app = await createApp();
 
 // Capture sends: patch the singleton transporter nodemailer created inside
 // email.service. createTransport objects expose .sendMail; the service holds

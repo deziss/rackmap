@@ -25,7 +25,7 @@ const { loginAs } = await import("./helpers.js");
 const { prisma } = await import("../db.js");
 const { BULK_OPERATIONS } = await import("@inv/shared");
 
-const app = createApp();
+const app = await createApp();
 
 let serverId = 0;
 let tagId = 0;

@@ -133,6 +133,28 @@ export const EnvSchema = z.object({
     .string()
     .default("true")
     .transform((v) => v === "true"),
+  // ── Enterprise edition loading (docs/open-core.md, Appendix A) ────────────
+  /**
+   * Master switch for loading the separately-licensed `ee/` package
+   * (@inv/ee) via apps/api/src/lib/ee.ts's dynamic import. Default false:
+   * a free/open-source install never even attempts the resolution, so the
+   * process provably runs AGPL code only. On a licensed install that has the
+   * package, this turns the enterprise surfaces on.
+   */
+  ENTERPRISE_ENABLED: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
+  /**
+   * For commercially-licensed deployments: combined with
+   * ENTERPRISE_ENABLED=true, a missing or broken @inv/ee aborts the boot
+   * instead of silently starting in free mode (the safe default of
+   * ENTERPRISE_ENABLED alone is a loud log line and a core-only server).
+   */
+  ENTERPRISE_REQUIRE: z
+    .string()
+    .default("false")
+    .transform((v) => v === "true"),
   /** Ceiling on ENABLED tenants; creating past it is refused. Existing
    *  over-limit tenants keep working (nothing is deleted by a limit change). */
   MSP_MAX_TENANTS: z.coerce.number().int().min(1).max(10_000).default(50),

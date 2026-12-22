@@ -1,0 +1,37 @@
+RackMap Enterprise Edition — Commercial Licence
+================================================
+
+Copyright (c) 2025-2026 RackMap contributors. All rights reserved.
+
+This directory (`ee/`) and every file inside it are NOT licensed under the
+GNU Affero General Public License. They are proprietary, commercially-licensed
+source, copyright RackMap contributors, and are provided to you under the
+following terms:
+
+1. GRANT. A written commercial agreement with the RackMap project ("the
+   Licence Agreement") may grant you the right to use, modify, and run this
+   source for your own internal production use. Redistribution of this source
+   or of binaries built primarily from it, sublicensing, and offering this
+   software as a hosted service to third parties require the corresponding
+   express grant in your Licence Agreement.
+
+2. NO SUBLICENCE / NO REDISTRIBUTION. Absent the express grant above you may
+   not copy, distribute, sublicense, sell, or publish this source or works
+   based on it, in source or compiled form.
+
+3. PATENTS. No patent licences are granted, by implication or otherwise.
+
+4. NO WARRANTY. THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+   KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+   NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+   DAMAGES OR OTHER LIABILITY ARISING FROM ITS USE.
+
+5. BOUNDARY. Nothing in this licence affects the rest of the RackMap
+   repository, which remains AGPL-3.0-only. Nothing in the rest of the
+   repository's AGPL licence grants you any right to this `ee/` tree. The two
+   trees are combined only at runtime, via `registerEnterprise()`; the
+   open-source core never statically imports this package (see
+   docs/open-core.md, Appendix A).
+
+Questions: licensing@rackmap.example

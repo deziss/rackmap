@@ -20,7 +20,7 @@ import { materializeOccurrences } from "../services/maintenance/windows.service.
  * confirming one is itself a disclosure.
  */
 
-const app = createApp();
+const app = await createApp();
 
 const SECRET_HOSTNAME = "db-prod-01.internal.corp";
 const SECRET_IP = "10.44.7.9";

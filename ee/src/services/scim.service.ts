@@ -1,8 +1,14 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// RackMap Enterprise Edition — commercially licensed. See ee/LICENSE at the
+// root of this tree. NOT AGPL. This file is part of the closed Enterprise
+// package; the AGPL open core imports it only through the guarded dynamic
+// import in apps/api/src/lib/ee.ts (docs/open-core.md Appendix A).
+// ─────────────────────────────────────────────────────────────────────────────
 import { createHash, randomBytes } from "node:crypto";
-import { prisma } from "../db.js";
-import { AppError } from "../lib/errors.js";
-import { writeAuditDirect } from "../lib/audit.js";
-import { getEnforcementPolicy } from "./auth-policy.service.js";
+import { prisma } from "@inv/api/src/db.js";
+import { AppError } from "@inv/api/src/lib/errors.js";
+import { writeAuditDirect } from "@inv/api/src/lib/audit.js";
+import { getEnforcementPolicy } from "@inv/api/src/services/auth-policy.service.js";
 import type { CreateScimTokenInput, ScimPatch, ScimToken, ScimUser } from "@inv/shared";
 
 /**
@@ -82,7 +88,7 @@ export async function createScimToken(
 ) {
   // Licence gate for creating a *credential to a gated surface*: if SCIM is not
   // licensed, minting a token would be a backdoor around the gate.
-  const { assertAuthFeatureEnabled } = await import("./auth-policy.service.js");
+  const { assertAuthFeatureEnabled } = await import("@inv/api/src/services/auth-policy.service.js");
   await assertAuthFeatureEnabled("scim");
   const raw = "scim_" + randomBytes(32).toString("hex");
   const tokenHash = createHash("sha256").update(raw).digest("hex");
@@ -149,7 +155,7 @@ export async function assertScimOpen(): Promise<void> {
   if (!policy?.scimEnabled) {
     throw new AppError("FORBIDDEN", "SCIM is disabled by policy", 403);
   }
-  const { assertAuthFeatureEnabled } = await import("./auth-policy.service.js");
+  const { assertAuthFeatureEnabled } = await import("@inv/api/src/services/auth-policy.service.js");
   await assertAuthFeatureEnabled("scim"); // 403 with upgrade line when unlicensed
 }
 

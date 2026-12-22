@@ -1,3 +1,9 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// RackMap Enterprise Edition — commercially licensed. See ee/LICENSE at the
+// root of this tree. NOT AGPL. This file is part of the closed Enterprise
+// package; the AGPL open core imports it only through the guarded dynamic
+// import in apps/api/src/lib/ee.ts (docs/open-core.md Appendix A).
+// ─────────────────────────────────────────────────────────────────────────────
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
@@ -8,11 +14,11 @@ import {
   CreateScimTokenSchema,
   UpdateAuthPolicySchema,
 } from "@inv/shared";
-import { prisma } from "../../db.js";
-import { requireSession } from "../../middleware/session.js";
-import { requirePermission } from "../../middleware/require-permission.js";
-import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
-import { AppError } from "../../lib/errors.js";
+import { prisma } from "@inv/api/src/db.js";
+import { requireSession } from "@inv/api/src/middleware/session.js";
+import { requirePermission } from "@inv/api/src/middleware/require-permission.js";
+import { getAuditCtx, writeAuditDirect } from "@inv/api/src/lib/audit.js";
+import { AppError } from "@inv/api/src/lib/errors.js";
 import {
   listIdps,
   createIdp,
@@ -25,9 +31,9 @@ import {
   resolveApproval,
   previewGroupMapping,
 } from "../../services/idp.service.js";
-import { updateAuthPolicy, getAuthPolicyView, getAuthFeatureAvailability, assertAuthFeatureEnabled } from "../../services/auth-policy.service.js";
+import { updateAuthPolicy, getAuthPolicyView, getAuthFeatureAvailability, assertAuthFeatureEnabled } from "@inv/api/src/services/auth-policy.service.js";
 import { listScimTokens, createScimToken, revokeScimToken } from "../../services/scim.service.js";
-import { getClientIp } from "../../lib/client-ip.js";
+import { getClientIp } from "@inv/api/src/lib/client-ip.js";
 
 /**
  * T4-AUTH admin surface — mounted at /api/v1/auth-admin, every route behind

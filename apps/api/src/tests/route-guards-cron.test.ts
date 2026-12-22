@@ -26,7 +26,7 @@ const { createApp } = await import("../app.js");
 const { loginAs } = await import("./helpers.js");
 const { SshError } = await import("../services/ssh.service.js");
 
-const app = createApp();
+const app = await createApp();
 const HASH = "0".repeat(64);
 
 let viewerCookie = "";

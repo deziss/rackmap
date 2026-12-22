@@ -31,7 +31,7 @@ const { prisma } = await import("../db.js");
 const { SshError } = await import("../services/ssh.service.js");
 const { resetForecastSampling } = await import("../services/forecast/sampler.service.js");
 
-const app = createApp();
+const app = await createApp();
 const P = "fcg";
 const DAY = 86_400_000;
 

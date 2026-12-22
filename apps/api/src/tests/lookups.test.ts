@@ -3,7 +3,7 @@ import { createApp } from "../app.js";
 import { loginAs } from "./helpers.js";
 import { prisma } from "../db.js";
 
-const app = createApp();
+const app = await createApp();
 
 let adminCookie = "";
 let editorCookie = "";

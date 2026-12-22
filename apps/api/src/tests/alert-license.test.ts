@@ -25,7 +25,7 @@ import {
  * `suppressed` with a reason.
  */
 
-const app = createApp();
+const app = await createApp();
 let admin = "";
 let rx: Receiver;
 

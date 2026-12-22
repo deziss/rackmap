@@ -11,7 +11,7 @@ import { prisma } from "../db.js";
  * scraped", weeks later. The shape is asserted exactly, not just the status.
  */
 
-const app = createApp();
+const app = await createApp();
 const P = "promsd";
 
 let adminCookie = "";

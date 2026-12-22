@@ -23,7 +23,7 @@ import { createSource, ingestPathFor } from "../services/webhooks/inbound.js";
  *  - admin: read + manage + delete + rotateToken.
  */
 
-const app = createApp();
+const app = await createApp();
 let viewer = "";
 let editor = "";
 let admin = "";

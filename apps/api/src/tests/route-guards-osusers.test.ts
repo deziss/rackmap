@@ -37,7 +37,7 @@ async function restoreLicense(): Promise<void> {
  * not exist and the outcome is still deterministic.
  */
 
-const app = createApp();
+const app = await createApp();
 const MISSING_SERVER = 999_999;
 const PRIVILEGE_MESSAGE = /server:sudo/;
 

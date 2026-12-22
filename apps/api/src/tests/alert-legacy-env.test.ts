@@ -16,7 +16,7 @@ import { jsonHeaders, resetAlerts, restoreLicense, setLicenseTier, startReceiver
  * edits (name, events, enabled); the webhook keeps the exact legacy bodies.
  */
 
-const app = createApp();
+const app = await createApp();
 let admin = "";
 
 const HOOK = "https://hooks.example.com/legacy/abc123";

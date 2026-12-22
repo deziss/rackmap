@@ -1,3 +1,8 @@
 packages:
   - apps/*
   - packages/*
+  # RackMap Enterprise Edition (commercially licensed, ./ee/LICENSE). A workspace
+  # member so editors/typecheck/tests can see it, NOT a dependency of anything:
+  # @inv/api reaches it only via the guarded dynamic import in
+  # apps/api/src/lib/ee.ts (docs/open-core.md Appendix A).
+  - ee

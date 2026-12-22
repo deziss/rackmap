@@ -14,7 +14,7 @@ import { loginAs } from "./helpers.js";
  * guard fired, whereas a 400 would prove nothing.
  */
 
-const app = createApp();
+const app = await createApp();
 let viewer = "";
 let editor = "";
 

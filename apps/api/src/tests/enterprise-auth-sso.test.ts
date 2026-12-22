@@ -15,9 +15,20 @@ import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { loginAs, authHeader } from "./helpers.js";
 import { setOutboundPolicyForTests } from "../lib/outbound-http.js";
-import { signRs256Jws, extractGroups, matchGroup, computeMappedRole, verifyIdToken } from "../services/idp.service.js";
+// idp.service moved to the Enterprise tree with the rest of the SSO feature;
+// the repo (not a free install) has ee/ checked out beside apps/, and the
+// ee/tsconfig + vitest aliases map its `@inv/api/src/*` imports back onto this
+// package's own sources, so unit-testing it from here is the same process,
+// same module identities.
+import {
+  signRs256Jws,
+  extractGroups,
+  matchGroup,
+  computeMappedRole,
+  verifyIdToken,
+} from "../../../../ee/src/services/idp.service.js";
 
-const app = createApp();
+const app = await createApp();
 
 // ── fake IdP ─────────────────────────────────────────────────────────────────
 

@@ -1,11 +1,17 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// RackMap Enterprise Edition — commercially licensed. See ee/LICENSE at the
+// root of this tree. NOT AGPL. This file is part of the closed Enterprise
+// package; the AGPL open core imports it only through the guarded dynamic
+// import in apps/api/src/lib/ee.ts (docs/open-core.md Appendix A).
+// ─────────────────────────────────────────────────────────────────────────────
 import { Hono } from "hono";
 import { zValidator } from "@hono/zod-validator";
-import { requireSession } from "../../middleware/session.js";
-import { requirePermission } from "../../middleware/require-permission.js";
-import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
-import { prisma } from "../../db.js";
-import { env } from "../../env.js";
-import { conflict, forbidden, notFound, validationError } from "../../lib/errors.js";
+import { requireSession } from "@inv/api/src/middleware/session.js";
+import { requirePermission } from "@inv/api/src/middleware/require-permission.js";
+import { getAuditCtx, writeAuditDirect } from "@inv/api/src/lib/audit.js";
+import { prisma } from "@inv/api/src/db.js";
+import { env } from "@inv/api/src/env.js";
+import { conflict, forbidden, notFound, validationError } from "@inv/api/src/lib/errors.js";
 import {
   ensureDefaultTenant,
   isMspEnabled,
@@ -13,7 +19,7 @@ import {
   SLUG_RE,
   toTenantDto,
   tenantSetFor,
-} from "../../lib/tenant.js";
+} from "@inv/api/src/lib/tenant.js";
 import {
   DEFAULT_TENANT_SLUG,
   IdParam,

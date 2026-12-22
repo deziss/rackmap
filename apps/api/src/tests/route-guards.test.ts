@@ -14,7 +14,7 @@ import { loginAs } from "./helpers.js";
  * must reject on authorization, before any handler work happens.
  */
 
-const app = createApp();
+const app = await createApp();
 
 let viewerCookie = "";
 
