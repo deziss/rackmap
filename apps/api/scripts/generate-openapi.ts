@@ -411,8 +411,15 @@ function objectKeys(arg: string): string[] {
 process.env.DATABASE_URL ||= "postgresql://openapi:generator@127.0.0.1:5432/rackmap_gap_api_test";
 process.env.BETTER_AUTH_SECRET ||= "openapi-generation-secret-not-used-0001";
 process.env.APP_ENCRYPTION_KEY ||= Buffer.alloc(32, 7).toString("base64");
+// The spec documents the surface the artifact ships, which includes ee/ (SSO,
+// SCIM, admin auth policy, tenants): a free install answers those paths as a
+// free install would, but the contract is one document, and the test suite
+// boots with the same flags (tests/setup.ts) — a catalog generated without
+// them would fail the 1:1 check against the live table.
+process.env.ENTERPRISE_ENABLED ||= "true";
+process.env.ENTERPRISE_REQUIRE ||= "true";
 const { createApp } = await import(pathToFileURL(join(SRC, "app.ts")).href);
-const app: Hono = (createApp as () => Hono)();
+const app: Hono = await (createApp as () => Promise<Hono> | Hono)();
 
 /**
  * Hono keeps a route's regex constraint inside the pattern (`/:id{[0-9]+}`,
@@ -722,6 +729,29 @@ for (const { mount, ident } of routeGraph) {
   const file = imports[ident] ? resolve(SRC, imports[ident].replace(/\.js$/, ".ts")) : routeFileIndex.get(ident);
   if (file && readFileSyncExists(file)) walkFile(file, mount, ident, 0);
   else console.warn(`warn: mount ${ident} at ${mount} not followed`);
+}
+
+// ee/ mounts registerEnterprise() at runtime, so they are invisible to the
+// app.ts walk above. Read the same mount table off ee/src/index.ts. Without
+// this the live ee routes still enter the catalog (they come from the live
+// route table) but lose their source facts — the 1:1 check passes while the
+// status-code check silently loses e.g. DELETE /scim/v2/Users/:id → 204.
+const eeRoot = resolve(API_ROOT, "../../ee");
+const eeIndex = join(eeRoot, "src", "index.ts");
+if (readFileSyncExists(eeIndex)) {
+  const eeSrc = read(eeIndex);
+  const eeImports: Record<string, string> = {};
+  for (const m of eeSrc.matchAll(/import\s+(?:\{([^}]*)\}|([A-Za-z_$][\w$]*))\s+from\s+"(\.[^"]+)"/g))
+    for (const nm of (m[1] || m[2] || "").split(",").map((s) => s.trim().split(" as ").pop() ?? "")) if (nm) eeImports[nm] = m[3]!;
+  const eeBodyStart = eeSrc.indexOf("{", eeSrc.indexOf("export async function registerEnterprise")) + 1;
+  for (const call of topLevelCalls(eeSrc.slice(eeBodyStart))) {
+    if (call.name !== "route") continue;
+    const m = /^\(\s*"([^"]*)"\s*,\s*([A-Za-z_$][\w$]*)/.exec(call.args);
+    if (!m) continue;
+    const resolved = eeImports[m[2]!] ? resolve(eeIndex, "..", eeImports[m[2]!]!.replace(/\.js$/, ".ts")) : routeFileIndex.get(m[2]!);
+    if (resolved && readFileSyncExists(resolved)) walkFile(resolved, m[1]!, m[2]!, 0);
+    else console.warn(`warn: ee mount ${m[2]} at ${m[1]} not followed`);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

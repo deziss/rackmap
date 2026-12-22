@@ -7,6 +7,73 @@
  * Frozen here so `build.ts` never touches zod at request time.
  */
 export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
+ "_ee_src_modules_enterprise_auth_auth_admin_routes_ts_json_POST_api_v1_auth_admin_approvals_id": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "decision": {
+    "type": "string",
+    "enum": [
+     "approve",
+     "reject"
+    ]
+   }
+  },
+  "required": [
+   "decision"
+  ]
+ },
+ "_ee_src_modules_enterprise_auth_auth_admin_routes_ts_json_POST_api_v1_auth_admin_mappings_preview": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "idpId": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   },
+   "claimsJson": {
+    "default": "{}",
+    "type": "string",
+    "maxLength": 65536
+   },
+   "groups": {
+    "maxItems": 200,
+    "type": "array",
+    "items": {
+     "type": "string",
+     "maxLength": 255
+    }
+   }
+  },
+  "required": [
+   "idpId"
+  ]
+ },
+ "_ee_src_modules_enterprise_auth_sso_routes_ts_query_GET_api_v1_public_sso_callback": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "code": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 2048
+   },
+   "state": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 2048
+   },
+   "error": {
+    "type": "string",
+    "maxLength": 200
+   },
+   "error_description": {
+    "type": "string",
+    "maxLength": 500
+   }
+  }
+ },
  "AccessGrantExtendInput": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -2041,6 +2108,32 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
   "required": [
    "selection"
   ]
+ },
+ "ChangeRotationPasswordSchema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "passwordLength": {
+    "default": 24,
+    "type": "integer",
+    "minimum": 12,
+    "maximum": 128
+   },
+   "requireSymbols": {
+    "default": true,
+    "type": "boolean"
+   },
+   "updateStoredPassword": {
+    "default": true,
+    "type": "boolean"
+   },
+   "reason": {
+    "type": "string",
+    "minLength": 3,
+    "maxLength": 300
+   }
+  },
+  "additionalProperties": false
  },
  "CloudSyncConfigCreateInput": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4402,6 +4495,77 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
    }
   }
  },
+ "ListRotationHistoryQuerySchema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "kind": {
+    "type": "string",
+    "enum": [
+     "key",
+     "password"
+    ]
+   },
+   "status": {
+    "type": "string",
+    "enum": [
+     "current",
+     "previous",
+     "expired",
+     "void"
+    ]
+   },
+   "page": {
+    "default": 1,
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 9007199254740991
+   },
+   "pageSize": {
+    "default": 50,
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 200
+   }
+  }
+ },
+ "ListRotationPoliciesQuerySchema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "policyType": {
+    "type": "string",
+    "enum": [
+     "deploy_keypair",
+     "vault_password"
+    ]
+   },
+   "enabled": {
+    "type": "boolean"
+   },
+   "search": {
+    "type": "string",
+    "maxLength": 200
+   },
+   "tags": {
+    "description": "comma-separated tag names; host must carry ALL of them",
+    "type": "string",
+    "maxLength": 2000
+   },
+   "page": {
+    "default": 1,
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 9007199254740991
+   },
+   "pageSize": {
+    "default": 50,
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 200
+   }
+  }
+ },
  "localeSchema": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -6345,49 +6509,6 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
    "id"
   ]
  },
- "modules_enterprise_auth_auth_admin_routes_ts_json_POST_api_v1_auth_admin_approvals_id": {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "properties": {
-   "decision": {
-    "type": "string",
-    "enum": [
-     "approve",
-     "reject"
-    ]
-   }
-  },
-  "required": [
-   "decision"
-  ]
- },
- "modules_enterprise_auth_auth_admin_routes_ts_json_POST_api_v1_auth_admin_mappings_preview": {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "properties": {
-   "idpId": {
-    "type": "integer",
-    "exclusiveMinimum": 0,
-    "maximum": 9007199254740991
-   },
-   "claimsJson": {
-    "default": "{}",
-    "type": "string",
-    "maxLength": 65536
-   },
-   "groups": {
-    "maxItems": 200,
-    "type": "array",
-    "items": {
-     "type": "string",
-     "maxLength": 255
-    }
-   }
-  },
-  "required": [
-   "idpId"
-  ]
- },
  "modules_enterprise_auth_passkey_routes_ts_json_POST_api_v1_passkeys_authenticate_options": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -6404,30 +6525,6 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
      "minLength": 8,
      "maxLength": 1024
     }
-   }
-  }
- },
- "modules_enterprise_auth_sso_routes_ts_query_GET_api_v1_public_sso_callback": {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "properties": {
-   "code": {
-    "type": "string",
-    "minLength": 1,
-    "maxLength": 2048
-   },
-   "state": {
-    "type": "string",
-    "minLength": 1,
-    "maxLength": 2048
-   },
-   "error": {
-    "type": "string",
-    "maxLength": 200
-   },
-   "error_description": {
-    "type": "string",
-    "maxLength": 500
    }
   }
  },
@@ -8791,6 +8888,124 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
   "required": [
    "runId",
    "artifactId"
+  ]
+ },
+ "modules_rotation_rotation_routes_ts_param_DELETE_api_v1_rotation_policies_id": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "id": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   }
+  },
+  "required": [
+   "id"
+  ]
+ },
+ "modules_rotation_rotation_routes_ts_param_GET_api_v1_rotation_policies_id": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "id": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   }
+  },
+  "required": [
+   "id"
+  ]
+ },
+ "modules_rotation_rotation_routes_ts_param_GET_api_v1_rotation_policies_id_history": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "id": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   }
+  },
+  "required": [
+   "id"
+  ]
+ },
+ "modules_rotation_rotation_routes_ts_param_PATCH_api_v1_rotation_policies_id": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "id": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   }
+  },
+  "required": [
+   "id"
+  ]
+ },
+ "modules_rotation_rotation_routes_ts_param_POST_api_v1_rotation_policies_id_keys_keyId_remove": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "id": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   },
+   "keyId": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   }
+  },
+  "required": [
+   "id",
+   "keyId"
+  ]
+ },
+ "modules_rotation_rotation_routes_ts_param_POST_api_v1_rotation_policies_id_run": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "id": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   }
+  },
+  "required": [
+   "id"
+  ]
+ },
+ "modules_rotation_rotation_routes_ts_param_POST_api_v1_rotation_policies_id_sweep": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "id": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   }
+  },
+  "required": [
+   "id"
+  ]
+ },
+ "modules_rotation_rotation_routes_ts_param_POST_api_v1_rotation_servers_id_password": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "id": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   }
+  },
+  "required": [
+   "id"
   ]
  },
  "modules_runbooks_runbook_routes_ts_json_PUT_api_v1_runbooks_id_webhook_dispatchable": {
@@ -14091,6 +14306,177 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
     }
    }
   }
+ },
+ "UpdateRotationPolicySchema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "policyType": {
+    "type": "string",
+    "enum": [
+     "deploy_keypair",
+     "vault_password"
+    ]
+   },
+   "enabled": {
+    "type": "boolean"
+   },
+   "scheduleCron": {
+    "type": "string",
+    "minLength": 5,
+    "maxLength": 200,
+    "description": "Standard cron expression, 5 fields (minute hour dom month dow)"
+   },
+   "timezone": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 64,
+    "description": "IANA timezone name, e.g. \"Asia/Kolkata\" (croner handles DST)"
+   },
+   "graceMinutes": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 43200
+   },
+   "retention": {
+    "type": "string",
+    "enum": [
+     "count",
+     "days"
+    ]
+   },
+   "retentionCount": {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 1000
+   },
+   "retentionDays": {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 3650
+   },
+   "authorizedKeysPath": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 512,
+    "pattern": "^(?:~|%h)\\/[^\\s\"'`$\\\\]*$|^\\/[^\\s\"'`$\\\\]*$"
+   },
+   "sshPort": {
+    "anyOf": [
+     {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "expectedVersion": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 9007199254740991
+   },
+   "reason": {
+    "type": "string",
+    "minLength": 3,
+    "maxLength": 300
+   }
+  },
+  "required": [
+   "expectedVersion"
+  ],
+  "additionalProperties": false
+ },
+ "UpsertRotationPolicySchema": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "serverId": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 9007199254740991
+   },
+   "policyType": {
+    "default": "deploy_keypair",
+    "type": "string",
+    "enum": [
+     "deploy_keypair",
+     "vault_password"
+    ]
+   },
+   "enabled": {
+    "default": true,
+    "type": "boolean"
+   },
+   "scheduleCron": {
+    "type": "string",
+    "minLength": 5,
+    "maxLength": 200,
+    "description": "Standard cron expression, 5 fields (minute hour dom month dow)"
+   },
+   "timezone": {
+    "default": "UTC",
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 64,
+    "description": "IANA timezone name, e.g. \"Asia/Kolkata\" (croner handles DST)"
+   },
+   "graceMinutes": {
+    "default": 1440,
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 43200
+   },
+   "retention": {
+    "default": "count",
+    "type": "string",
+    "enum": [
+     "count",
+     "days"
+    ]
+   },
+   "retentionCount": {
+    "default": 5,
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 1000
+   },
+   "retentionDays": {
+    "default": 30,
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 3650
+   },
+   "authorizedKeysPath": {
+    "default": "%h/.ssh/authorized_keys",
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 512,
+    "pattern": "^(?:~|%h)\\/[^\\s\"'`$\\\\]*$|^\\/[^\\s\"'`$\\\\]*$"
+   },
+   "sshPort": {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 65535
+   },
+   "expectedVersion": {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 9007199254740991
+   },
+   "reason": {
+    "type": "string",
+    "minLength": 3,
+    "maxLength": 300
+   }
+  },
+  "required": [
+   "serverId",
+   "scheduleCron"
+  ],
+  "additionalProperties": false
  },
  "VaultInitInput": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -15,7 +15,7 @@ import { createApp } from "../app.js";
 import { API_VERSION, CATALOG } from "../openapi/catalog.generated.js";
 import { SCHEMA_SNAPSHOT } from "../openapi/schema-snapshot.generated.js";
 
-const app = createApp();
+const app = await createApp();
 
 type Doc = OpenAPIV3_1.Document & Record<string, never>;
 type PathsMap = Record<string, Record<string, OpenAPIV3_1.OperationObject>>;
