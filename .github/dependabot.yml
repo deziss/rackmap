@@ -7,6 +7,12 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
+    # Keep @types/node on the same major as the runtime (node:24-alpine in both
+    # images, node-version 24 in CI). A newer major typechecks against APIs the
+    # deployed runtime does not have; raise it by hand together with the images.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       dev-dependencies:
         dependency-type: "development"
