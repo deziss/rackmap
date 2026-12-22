@@ -9,6 +9,15 @@ except `/health/*`, `/api/auth/*`, `/api/v1/public/config`, and the heartbeat ch
 Role notes below are the minimum role; "Pro" marks a license feature. Root actions accept an optional
 `X-Sudo-Password` header (never stored) when the stored password is rejected by sudo.
 
+## Machine-readable spec and docs UI
+
+- `GET /api/openapi.json` — the OpenAPI 3.1 document for every route in the table below. Unauthenticated;
+  it contains no secrets (a test enforces that).
+- `GET /api/docs` — a self-hosted HTML reference for the same document. No CDN, no third-party assets.
+- The spec is generated from the live router, not handwritten: `pnpm --filter @inv/api openapi:generate`
+  (from the repo root; needs a dev database) regenerates it and fails if a mounted route would be dropped.
+  Regenerate it in the same PR as any route change.
+
 ```
 # Auth
 POST   /api/auth/sign-in/email
