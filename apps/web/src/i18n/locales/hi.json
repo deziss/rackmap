@@ -606,6 +606,7 @@
   "nav.item_ssh": "SSH टर्मिनल",
   "nav.item_ssh_ca": "SSH प्रमाणपत्र",
   "nav.item_ssh_sessions": "SSH रिकॉर्डिंग",
+  "nav.item_rotation": "क्रेडेंशियल रोटेशन",
   "nav.item_ssl": "SSL प्रमाणपत्र",
   "nav.item_status_pages": "स्टेटस पृष्ठ",
   "nav.item_tenants": "ग्राहक",

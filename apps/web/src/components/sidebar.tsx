@@ -55,6 +55,7 @@ type NavPath =
   | "/netbox"
   | "/ssh-ca"
   | "/ssh-sessions"
+  | "/rotation"
   | "/forecasts"
   | "/scheduled-reports"
   | "/discovery"
@@ -101,6 +102,9 @@ const navSections: NavSection[] = [
       { to: "/ssh", labelKey: "nav.item_ssh", icon: Terminal, roles: ["admin"] },
       { to: "/ssh-ca", labelKey: "nav.item_ssh_ca", icon: ShieldCheck, permission: "sshCa.read" },
       { to: "/ssh-sessions", labelKey: "nav.item_ssh_sessions", icon: FileClock, permission: "sshSession.read" },
+      // T1-2 credential rotation. Permission-gated (not role-gated) so the entry
+      // and the page's own rotation.read check can never disagree.
+      { to: "/rotation", labelKey: "nav.item_rotation", icon: KeyRound, permission: "rotation.read" },
     ],
   },
   {

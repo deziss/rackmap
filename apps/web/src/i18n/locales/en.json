@@ -606,6 +606,7 @@
   "nav.item_ssh": "SSH Terminal",
   "nav.item_ssh_ca": "SSH Certificates",
   "nav.item_ssh_sessions": "SSH Recordings",
+  "nav.item_rotation": "Credential rotation",
   "nav.item_ssl": "SSL Certs",
   "nav.item_status_pages": "Status Pages",
   "nav.item_tenants": "Tenants",
