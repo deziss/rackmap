@@ -135,6 +135,15 @@ describe("identity resolution", () => {
   it("a successful call bumps callCount and lastUsedAt", async () => {
     const t = await mintFor(adminId, `${P}-count`);
     await post(t.raw);
+    // resolveIdentity bumps the counters with `void` — deliberately off the
+    // response path, so the write lands some time after the 200. A single
+    // read back was green or red on scheduler luck depending on what other
+    // suites kept the event loop busy with. Poll instead.
+    for (let i = 0; i < 50; i++) {
+      const row = await prisma.mcpToken.findUniqueOrThrow({ where: { id: t.id } });
+      if (row.callCount >= 1 && row.lastUsedAt) return;
+      await new Promise((r) => setTimeout(r, 20));
+    }
     const row = await prisma.mcpToken.findUniqueOrThrow({ where: { id: t.id } });
     expect(row.callCount).toBeGreaterThanOrEqual(1);
     expect(row.lastUsedAt).not.toBeNull();
