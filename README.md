@@ -18,7 +18,28 @@ and compliance violations, and keep a complete audit trail — **without install
 
 [Quick Start](#-quick-start) · [Docs](#-documentation) · [Features](docs/features.md) · [User Guide](USER_GUIDE.md) · [Configuration](docs/CONFIGURATION.md) · [Deployment](docs/deployment.md) · [API](docs/api.md) · [Upgrading](MIGRATION.md) · [Contributing](CONTRIBUTING.md)
 
+[![RackMap 60-second demo — dashboard, server inventory and detail page, live SFTP browser, GPU fleet economics, custom cloud-sync provider form, compliance and audit log](docs/screenshots/README-demo.gif)](docs/screenshots/README-demo.webm)
+
+**60-second demo** (it runs 75 s — nothing is skipped): sign in, walk the fleet, open a server,
+browse a real host's filesystem over SFTP, price the GPU fleet, wire a custom cloud provider,
+read the audit trail. Recorded against a live instance; the [same run as WebM](docs/screenshots/README-demo.webm)
+is the crisp one.
+
 ![RackMap dashboard — fleet overview with live status, environment split, project allocation, and GPU inventory](docs/screenshots/dashboard.png)
+
+<details open>
+<summary><b>How it compares</b> — condensed from <a href="docs/why-rackmap.md#-how-it-compares">the full comparison in docs/why-rackmap.md</a>, which lists sources; ✅ yes, ✅✅ best-in-class here, — absent, "partially" means it exists but thin.</summary>
+
+| | Agentless SSH inventory | Agent-based inventory | Network / PDU DCIM | GPU fleet economics | Governance: SSH CA + session recording | Maintenance windows & escalation | Uptime monitoring | NetBox / upstream sync | Ops actions from inside the tool | Licence & self-host posture |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **RackMap** | ✅ core | — | ✅ racks, PDUs, ports | ✅ utilisation, idleness, right-sizing | ✅ short-lived certs + recorded, searchable sessions | ✅ | ✅ heartbeats + public status pages | ✅ optional | ✅ terminal, runbooks, SFTP, patching | AGPL-3.0 core, self-host |
+| **NetBox** | — | via plugins | ✅✅ the DCIM layer | — | — | — | — | it *is* the upstream | ❌ a data system, not a place you act | Apache-2.0, self-host |
+| **Lansweeper** | ✅ | ✅✅ core | — | — | — | — | — | ❌ | ✅ | Proprietary, freemium |
+| **Pulseway** | — | ✅✅ core | — | — | — | partially | ✅ | ❌ | ✅ | Proprietary, per-node pricing |
+| **JumpServer** | — | — | — | — | ✅✅ PAM is the whole product | — | — | ❌ | ✅✅ terminal is the whole UI | GPLv3, heavier to self-host |
+| **Uptime Kuma** | — | — | — | — | — | partially | ✅✅ that is what it is for | ❌ | ❌ | MIT, self-host |
+
+</details>
 
 </div>
 
