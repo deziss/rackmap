@@ -12,6 +12,7 @@ import { apiKeyAuth } from "./modules/api-keys/api-key.routes.js";
 import { metricsExportRoutes } from "./modules/metrics-export/metrics-export.routes.js";
 import { sshHostKeyRoutes } from "./modules/ssh-host-keys/ssh-host-key.routes.js";
 import { publicRoutes } from "./modules/public/public.routes.js";
+import { registerOpenApiDocsRoutes } from "./openapi/routes.js";
 import { healthRoutes } from "./modules/health/health.routes.js";
 import { meRoutes } from "./modules/me/me.routes.js";
 import { lookupRoutes } from "./modules/lookups/lookup.routes.js";
@@ -176,6 +177,12 @@ export function createApp() {
 
   // Health (no auth)
   app.route("/health", healthRoutes);
+
+  // API contract: the OpenAPI 3.1 document and its browser viewer. Unauthenticated
+  // by design (mounted before `apiKeyAuth`), because the document is generated from
+  // the router and its schemas and carries no deployment data — see
+  // `src/openapi/routes.ts` and `scripts/generate-openapi.ts`.
+  registerOpenApiDocsRoutes(app);
 
   // T4-MCP: /llms.txt and /llms-full.txt at the SITE ROOT, because that is the
   // only path an LLM crawler asks for. Unauthenticated by design — the content
