@@ -174,6 +174,7 @@ covers what Cockpit, Uptime Kuma, NetBox, JumpServer, Lansweeper, Pulseway and V
 | **[Deployment](docs/deployment.md)** | Docker Compose, external PostgreSQL, bare metal / PM2 / systemd, backups, replicas, CI |
 | **[Upgrading & migration](MIGRATION.md)** | Breaking changes between versions, SQLite → PostgreSQL, moving to a new server |
 | **[API overview](docs/api.md)** | Every REST endpoint group and the role or permission it demands |
+| **API reference (served)** | `GET /api/openapi.json` — OpenAPI 3.1 for every route; `GET /api/docs` — self-hosted browsable docs, no CDN |
 | **[Roles and permissions](docs/rbac.md)** | The full admin / editor / viewer matrix and the approval flows |
 | **[Encryption & vault](docs/encryption.md)** | At-rest encryption, envelope encryption, passphrase change and recovery |
 | **[Authentication](docs/auth.md)** | Passkeys, OIDC SSO (Keycloak/Entra/Google/Okta recipes), JIT + group mapping, SCIM 2.0, MFA enforcement, break-glass runbook |

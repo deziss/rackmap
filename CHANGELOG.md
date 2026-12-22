@@ -47,6 +47,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hosts with a create/edit dialog, enable toggle, rotate-now, sweep and key or
   password history.
 
+- **OpenAPI 3.1 spec and self-hosted API docs:** `GET /api/openapi.json`
+  serves a generated OpenAPI 3.1 document covering every route the API
+  actually mounts (490 operations, tags, security schemes, per-status
+  response shapes), and `GET /api/docs` serves a browsable HTML reference
+  for it with zero third-party assets — no CDN, no external fonts, inline
+  CSS/JS only. The spec is generated from the live router plus the zod
+  validators attached to each route (`pnpm --filter @inv/api
+  openapi:generate`); the generator refuses to ship a document that drops a
+  mounted route, and both endpoints are unauthenticated but tested to
+  contain no secret-shaped strings.
+
 ## [1.7.0] — 2026-12-21
 
 ### Added
