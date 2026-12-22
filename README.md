@@ -145,19 +145,21 @@ Nothing is installed on the machines you manage. That makes it a good fit for:
 | **Self-hosted, AGPL-3.0** | Your inventory stays on your infrastructure. One `make up`, PostgreSQL 18 included. |
 ---
 
-## 🆕 Since 1.7.0
+## 🆕 Since 1.8.0
 
-RackMap 1.7.0 teaches Cloud Inventory Sync a new dialect: **Custom**, a generic
-provider for any self-hosted control plane that answers with JSON. Give it an
-endpoint URL and token, describe the response with dot-separated field paths
-(`result.servers` / `uuid` / `label` / `ips.0` …) and — if you need them —
-`{{token}}` auth templates, custom headers, query params and opt-in
-pagination with safe stop conditions. HTTPS-only and the same SSRF policy as
-the vendor adapters, shipped as beta. Around it: dense toolbars (Servers,
-Services, Compliance, Reports, GPU Fleet, SSH CA, NetBox, Heartbeats) now keep
-their primary buttons visible and tuck low-frequency actions behind one
-permission-aware **⋯ menu**, and `/files/jobs` renders the jobs panel again
-instead of the file browser.
+RackMap 1.8.0 closes the launch gaps with three big additions. **Scheduled
+credential rotation** for legacy hosts: a policy per host that either deploys
+a freshly generated ed25519 deploy keypair into `authorized_keys` or changes a
+vault-backed password on a cron — the new credential is verified with a real
+login before the old one is removed after a grace window, everything audited,
+and the secret itself never stored. **An OpenAPI 3.1 document** served at
+`/api/openapi.json` with a self-hosted reference page at `/api/docs` (zero
+third-party assets), generated from the live router so it can't drift. And an
+**`ee/` tree**: SSO, SCIM and the MSP tenant console now live in a separately
+licensed enterprise package that the AGPL core loads only via a guarded
+dynamic import — a free install physically contains zero enterprise code.
+Behind the scenes the whole API gained integration tests for the spec, and the
+test suite is fully order-independent again.
 
 Details in the [Changelog](CHANGELOG.md).
 

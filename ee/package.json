@@ -1,6 +1,6 @@
 {
   "name": "@inv/ee",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": true,
   "type": "module",
   "description": "RackMap Enterprise Edition — commercially-licensed tenancy/branding, SSO, SCIM and sign-in enforcement surfaces. Proprietary; see ./LICENSE. The AGPL core (@inv/api) never lists this package as a dependency: it is reached ONLY through the guarded dynamic import in apps/api/src/lib/ee.ts (ENTERPRISE_ENABLED). The one dependency edge here (ee -> api) is deliberately one-way.",

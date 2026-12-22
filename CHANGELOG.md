@@ -5,9 +5,12 @@ All notable changes to RackMap are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.8.0] — 2026-12-22
 
 ### Added
+- **README demo reel:** a scripted 60-second tour of the live app captured as
+  `docs/screenshots/README-demo.gif` (with a smaller VP9 `.webm` beside it)
+  and an honest inline comparison table at the top of the README.
 - **Enterprise Edition package (`ee/`, `@inv/ee`).** Licence-tier-gated
   surfaces — SSO (OIDC/SAML engine + public flows), the SCIM 2.0 server, the
   admin Authentication configuration API, sign-in enforcement hooks
@@ -57,6 +60,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   openapi:generate`); the generator refuses to ship a document that drops a
   mounted route, and both endpoints are unauthenticated but tested to
   contain no secret-shaped strings.
+
+### Fixed
+- Two long-standing order-dependent test failures that only misfired in a
+  full-suite run: the rotation policy-list assertion now scopes its query to
+  the host it creates (`GET /rotation/policies` is host-centric by design),
+  and the MCP usage-counter check polls for the deliberate fire-and-forget
+  bump inside `resolveIdentity` instead of racing it.
+- The OpenAPI generator runs against the async enterprise-aware `createApp()`
+  and walks `ee/src/index.ts` mounts, so enterprise routes carry their real
+  status codes in the spec instead of placeholders.
 
 ## [1.7.0] — 2026-12-21
 
@@ -2503,7 +2516,8 @@ First release prepared for public distribution. No breaking changes to the API o
 - CPU/RAM column handling and GPU field synchronization on update
 - Background polling hardened against invalid ports
 
-[Unreleased]: https://github.com/deziss/rackmap/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/deziss/rackmap/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/deziss/rackmap/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/deziss/rackmap/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/deziss/rackmap/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/deziss/rackmap/compare/v1.4.0...v1.5.0

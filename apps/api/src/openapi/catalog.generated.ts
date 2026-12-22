@@ -5,7 +5,7 @@
 import type { CatalogEntry } from "./types.js";
 
 /** Mirrors `package.json` so `/api/openapi.json` and the app agree. */
-export const API_VERSION = "1.7.0";
+export const API_VERSION = "1.8.0";
 
 /** One entry per operation the router answers, in `createApp()`'s own words. */
 export const CATALOG: CatalogEntry[] = [
