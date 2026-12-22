@@ -15,8 +15,8 @@
     "e2e:ui": "playwright test --ui"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0",
-    "typescript": "^7.0.2"
+    "@playwright/test": "^1.66.1",
+    "typescript": "^7.1.2"
   },
   "license": "AGPL-3.0-only",
   "pnpm": {
