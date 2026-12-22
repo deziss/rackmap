@@ -5,6 +5,34 @@ All notable changes to RackMap are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Credential rotation for legacy hosts.** A policy per host (a unique index
+  enforces one) either deploys a freshly generated ed25519 keypair into the
+  host's `authorized_keys` (`%h`/`%u` escapes, configurable path, lines RackMap
+  did not write preserved byte for byte) or changes a vault-backed password.
+  The new credential is verified with a real login before the host is told
+  anything; the credential RackMap previously installed is then kept alive for
+  `graceMinutes` and removed automatically, never by comment or line number but
+  by algorithm + key material. Cron + IANA timezone per policy, retention by
+  count or age, an enable switch, and optional SSH-port rotation that is rolled
+  back (with a loud failure) if sshd does not accept a login on the new port.
+  A `rotation:tick` Postgres job lock means N API replicas never rotate twice,
+  and a tick passes `force: false` so a late or duplicated tick is a no-op;
+  policy writes are compare-and-set on `version` and answer `412` instead of
+  silently overwriting a schedule tightened elsewhere; an unreachable host comes
+  back as `ok:false` plus `lastStatus` / `lastError` rather than a 500; deleting
+  a policy deliberately leaves the host untouched. `rotation.read` /
+  `rotation.rotate` / `rotation.manage` under the `credential_rotation` plan
+  flag. Policy CRUD, manual runs, sweeps and admin key removals are audited with
+  the fingerprint or revision involved and never the secret itself, and
+  `GET /rotation/policies/:id/history` returns fingerprints only. New
+  **Credential rotation** page (`/rotation`) lists policies and policy-less
+  hosts with a create/edit dialog, enable toggle, rotate-now, sweep and key or
+  password history.
+
 ## [1.7.0] — 2026-12-21
 
 ### Added

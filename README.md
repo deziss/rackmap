@@ -152,7 +152,7 @@ The complete catalogue, with its caveats, is [docs/features.md](docs/features.md
 | **Monitoring** | TCP probes with history, agentless live CPU / memory / disk / network / per-process metrics, multi-vendor GPU metrics (NVIDIA, AMD, Intel), `journalctl` and ATOP forensics, disk-full forecasts, public status pages |
 | **Automation** | Per-host cron editor, cron heartbeats, parameterised runbooks with two-person approval, bulk fleet actions, systemd units, patch scan and apply, drift detection, compliance policies, container inventory, scheduled PDF/CSV reports |
 | **Alerting** | Slack, Teams, Discord, PagerDuty, Telegram, email and HMAC-signed webhooks; maintenance windows with escalation chains and quiet hours; inbound ingest; a Prometheus exporter and service discovery |
-| **Access** | RBAC with request-and-approve, TOTP, scoped API keys, an envelope-encrypted credential vault, an OpenSSH user CA minting short-lived certificates, a recorded browser terminal, a command deny-list, out-of-band BMC control |
+| **Access** | RBAC with request-and-approve, TOTP, scoped API keys, an envelope-encrypted credential vault, an OpenSSH user CA minting short-lived certificates, a recorded browser terminal, a command deny-list, out-of-band BMC control, scheduled credential rotation for legacy hosts (a fresh ed25519 deploy keypair or vault password on a cron, with a grace window before the old one is removed) |
 | **Governance** | An audit log of every mutation, root action and auth event with before/after state; access grants that expire on the host as well as in the database; time-boxed temporary accounts |
 
 RackMap is **Linux over SSH only**. Windows and macOS targets, Kubernetes orchestration, deep DCIM/IPAM,
