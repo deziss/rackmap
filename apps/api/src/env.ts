@@ -920,6 +920,13 @@ export const EnvSchema = z.object({
   REPORT_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(10_000).default(60_000),
   // How often expired access grants are revoked on their hosts.
   ACCESS_EXPIRY_SWEEP_INTERVAL_MS: z.coerce.number().int().min(10_000).default(60_000),
+  /**
+   * T1-2: how often the rotation scheduler looks for due policies. Kept coarse on
+   * purpose: a policy's own `nextRunAt` (derived from its cron expression and
+   * timezone) decides WHEN it fires, so this interval only bounds how late a run
+   * may start — it never makes rotation fire more often than the cron asked for.
+   */
+  ROTATION_TICK_INTERVAL_MS: z.coerce.number().int().min(15_000).default(60_000),
   // Default scrape port advertised by the Prometheus service-discovery endpoint (node_exporter).
   PROMETHEUS_SD_DEFAULT_PORT: z.coerce.number().int().min(1).max(65535).default(9100),
   // ── T4-MCP: Model Context Protocol server + llms.txt ───────────────────────

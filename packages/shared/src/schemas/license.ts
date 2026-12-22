@@ -16,6 +16,9 @@ export const LicenseFeatureSchema = z.enum([
   "patch_management",
   "drift_detection",
   "access_expiry",
+  // T1-2: scheduled SSH key / password rotation. Gated like the other remote
+  // ops features (patch_management, service_manager): off in Free.
+  "credential_rotation",
   // T4-MSP: per-client tenancy + white-labelling. Enterprise-only; every
   // other feature map in license.service.ts resolves it to false.
   "msp",

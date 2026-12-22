@@ -43,6 +43,10 @@ export const ErrorCode = z.enum([
    *  sentinel. 422, because the archive is fine for `tar`; it is our jail that
    *  says no, and the user deserves to know which. */
   "ARCHIVE_UNSUPPORTED",
+  /** T1-2: compare-and-set on a rotation policy's `version` refused — somebody
+   *  else rotated (or edited the policy) since the caller last read it. 412, so
+   *  a doubled "Rotate now" click cannot rotate the same host twice. */
+  "PRECONDITION_FAILED",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 

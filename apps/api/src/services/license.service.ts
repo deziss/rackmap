@@ -30,6 +30,9 @@ const FREE_FEATURES: Record<LicenseFeature, boolean> = {
   patch_management: false,
   drift_detection: false,
   access_expiry: false,
+  // T1-2: rotation edits sshd's authorized_keys, so it sits with the fleet ops
+  // features rather than Free. Read-only listing is not gated (see routes).
+  credential_rotation: false,
   // T4-MSP: per-client tenancy is Enterprise-only. Free and Pro never see it.
   msp: false,
 };
@@ -47,6 +50,7 @@ const PRO_FEATURES: Record<LicenseFeature, boolean> = {
   patch_management: true,
   drift_detection: true,
   access_expiry: true,
+  credential_rotation: true,
   msp: false,
 };
 
@@ -63,6 +67,7 @@ const ENTERPRISE_FEATURES: Record<LicenseFeature, boolean> = {
   patch_management: true,
   drift_detection: true,
   access_expiry: true,
+  credential_rotation: true,
   // The MSP gate. `featuresJson` on a license record can also switch it on
   // (custom ent), same mechanism every other flag has.
   msp: true,
@@ -388,6 +393,7 @@ export async function assertFeatureEnabled(feature: LicenseFeature): Promise<voi
       patch_management: "Fleet Patch Management",
       drift_detection: "Configuration Drift Detection",
       access_expiry: "Time-boxed Access Grants",
+      credential_rotation: "Scheduled SSH Credential Rotation",
       msp: "Multi-Tenant MSP Mode (per-client contexts + white-labelling)",
     };
     const humanName = featureNames[feature] || feature;

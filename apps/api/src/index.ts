@@ -17,6 +17,7 @@ import { startRunbookBackground, stopRunbookBackground } from "./services/runboo
 import { startPatchScheduler, stopPatchScheduler } from "./services/patch-scheduler.js";
 import { startDriftScheduler, stopDriftScheduler } from "./services/drift-scheduler.js";
 import { startAccessGrantSweeper, stopAccessGrantSweeper } from "./services/access-grant-sweeper.js";
+import { startRotationScheduler, stopRotationScheduler } from "./services/rotation-scheduler.js";
 import { startGpuScheduler, stopGpuScheduler } from "./services/gpu/gpu-sampler.service.js";
 import { startContainerScheduler, stopContainerScheduler } from "./services/containers/scheduler.js";
 import { startInferenceScheduler, stopInferenceScheduler } from "./services/gpu/inference-scheduler.js";
@@ -73,6 +74,7 @@ async function main() {
     startPatchScheduler();
     startDriftScheduler();
     startAccessGrantSweeper();
+    startRotationScheduler();
     startGpuScheduler();
     startContainerScheduler();
     startInferenceScheduler();
@@ -117,6 +119,7 @@ async function main() {
     stopHeartbeatScheduler();
     stopPatchScheduler();
     stopDriftScheduler();
+    stopRotationScheduler();
     stopAccessGrantSweeper();
     stopGpuScheduler();
     stopContainerScheduler();

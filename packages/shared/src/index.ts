@@ -32,6 +32,7 @@ export * from "./schemas/systemd.js";
 export * from "./schemas/patch.js";
 export * from "./schemas/drift.js";
 export * from "./schemas/access-grant.js";
+export * from "./schemas/rotation.js";
 export * from "./schemas/gpu.js";
 export * from "./schemas/prometheus.js";
 export * from "./schemas/maintenance.js";

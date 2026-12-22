@@ -403,6 +403,10 @@ model Server {
   fileRoots          FileRoot[]           @relation("FileRootServer")
   /// T5-FILES: hardened SFTP-only access provisioned onto this host (one row).
   sftpAccess         ServerSftpAccess?
+  /// T1-2: rotated login-password history (retention-bounded).
+  rotatedPasswords   ServerRotatedPassword[]
+  /// T1-2: rotation policy for this host (one per host).
+  rotationPolicy     RotationPolicy?
 
   @@index([cloudProviderId])
   @@index([gpuTypeId])
@@ -1934,6 +1938,148 @@ model UserSshPublicKey {
   @@map("user_ssh_public_key")
 }
 
+/// ─── T1-2 CREDENTIAL ROTATION ───────────────────────────────────────────────
+/// One policy per host: what to rotate, on which cron schedule, and how much
+/// history to keep. `policyType` decides the engine:
+///  - deploy_keypair: RackMap generates a NEW ed25519 keypair and installs its
+///    public half in the account's authorised_keys file. Only RackMap's own lines
+///    are ever touched — they are matched by the `rackmap-rotation` marker
+///    comment, exactly like access grants, so human keys in the same file are
+///    never removed.
+///  - vault_password: a strong password is generated, applied on-host with
+///    chpasswd, verified by reconnecting with it, and only then re-encrypted into
+///    Server.passwordEnc (history in server_rotated_password, because the Server
+///    row can only carry the CURRENT value).
+/// A failing rotation never removes anything: the old credential is only retired
+/// after the new one has been *verified* by a real authentication.
+model RotationPolicy {
+  id                 Int       @id @default(autoincrement())
+  tenantId           Int       @default(1)
+  tenant             Tenant    @relation("RotationPolicyTenant", fields: [tenantId], references: [id], onDelete: Restrict)
+  serverId           Int       @unique
+  server             Server    @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  /// deploy_keypair | vault_password
+  policyType         String    @default("deploy_keypair") @map("policy_type")
+  /// Standard Vixie/cron expression (validated by packages/shared validateCronExpression),
+  /// evaluated in `timezone` (UTC by default — croner handles the tz).
+  scheduleCron       String    @map("schedule_cron")
+  timezone           String    @default("UTC")
+  enabled            Boolean   @default(true)
+  /// How long the SUPERSEDED deploy key keeps working in authorised_keys after a
+  /// successful rotation. The old entry is only deleted once the new key has been
+  /// verified AND this window has passed (sweeper), so an unreachable host can
+  /// never be locked out by a rotation that half-succeeded.
+  graceMinutes       Int       @default(1440) @map("grace_minutes")
+  /// Retention of rotation history: 'count' keeps the newest retentionCount rows,
+  /// 'days' keeps everything newer than retentionDays. The row that is currently
+  /// installed ('current') is NEVER pruned.
+  retention          String    @default("count")
+  retentionCount     Int       @default(5) @map("retention_count")
+  retentionDays      Int       @default(30) @map("retention_days")
+  /// OpenSSH authorised_keys path with %-escapes (%h home, %u user, %f file name)
+  /// resolved at runtime. Validated against the host's own
+  /// `sshd -T | awk 'tolower($1)=="authorizedkeysfile"'` answer before writing.
+  authorizedKeysPath String    @default("%h/.ssh/authorized_keys") @map("authorized_keys_path")
+  /// Optional port rotation applied as part of the same run: authorised_keys is
+  /// written and verified on the OLD port first, then sshd_config is updated, and
+  /// Server.sshPort is only persisted after a verified connection on the NEW port
+  /// (rollback on failure).
+  sshPort            Int?
+  lastRotatedAt      DateTime? @map("last_rotated_at")
+  nextRunAt          DateTime? @map("next_run_at")
+  /// ok | failed | skipped — outcome of the last attempt.
+  lastStatus         String?   @map("last_status")
+  lastError          String?   @map("last_error")
+  /// Optimistic concurrency: a rotate request carrying a stale `expectedVersion`
+  /// is rejected with 412 instead of double-rotating the same host.
+  version            Int       @default(0)
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  keys RotationKey[]
+
+  @@index([enabled, nextRunAt])
+  @@index([tenantId])
+  @@map("rotation_policy")
+}
+
+/// One generated keypair per rotation of a `deploy_keypair` policy.
+/// `status` is current | previous | expired | void. Service-enforced invariant
+/// (Postgres partial uniques are not expressible in Prisma): at most ONE
+/// 'current' row per policy. `revision` is 1-based and monotonic, so "which
+/// rotation installed this" is always answerable.
+model RotationKey {
+  id                 Int       @id @default(autoincrement())
+  policyId           Int       @map("policy_id")
+  policy             RotationPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  revision           Int
+  /// current | previous | expired | void
+  status             String    @default("current")
+  /// Exact OpenSSH public key line installed into authorised_keys.
+  publicKey          String    @map("public_key")
+  /// authorised_keys path the key was actually installed to (escapes resolved).
+  authorizedKeysPath String    @map("authorized_keys_path")
+  /// OpenSSH-compatible SHA256:<base64> fingerprint (same format as ssh-keys).
+  fingerprint        String
+  keyType            String    @default("ssh-ed25519") @map("key_type")
+  /// Private key stored ENCRYPTED (encryptPassword envelope, v1:<iv>:<tag>:<ct>)
+  /// in the DB — same app-level envelope as Server.passwordEnc. It is also
+  /// mirrored into the existing ssh-keys storage dir so testServerSshKey and the
+  /// key picker work unchanged.
+  privateKeyEnc      String    @map("private_key_enc")
+  /// File-name stem inside the ssh-keys custom dir (no path separators), if mirrored.
+  keyFileId          String?   @map("key_file_id")
+  /// OpenSSH public key text also dropped next to the private key file.
+  publicKeyFileName  String?   @map("public_key_file_name")
+  /// RotationKey.id of the row that SUPERSEDED this one, set when it moves to
+  /// 'previous'. This is the grace-window bookkeeping: a 'previous' key is only
+  /// removed from authorised_keys once its successor is verified 'current'.
+  supersededBy       Int?      @map("superseded_by")
+  supersededAt       DateTime? @map("superseded_at")
+  /// End of the grace window (= supersededAt + policy.graceMinutes).
+  graceExpiresAt     DateTime? @map("grace_expires_at")
+  /// Port rotated together with this key (null = no port change in that run).
+  newSshPort         Int?      @map("new_ssh_port")
+  installedAt        DateTime  @default(now()) @map("installed_at")
+  removedAt          DateTime? @map("removed_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  /// No DB unique on status: partial uniques cannot be expressed in Prisma, so
+  /// "one current per policy" is enforced by the service inside a transaction.
+  @@unique([policyId, revision])
+  @@index([policyId, status])
+  @@map("rotation_key")
+}
+
+/// History of rotated LOGIN PASSWORDS (`vault_password` policies). A password has
+/// no fingerprint and no dual-validity window (chpasswd is cutover-immediate), so
+/// grace columns stay null; this table exists to satisfy the `retention` contract
+/// ("keep N previous keys/versions") and to let an operator see/roll back what the
+/// password used to be if a rotation raced with a human change.
+/// `fingerprint` is SHA256:<base64> over the password — that is what the UI and
+/// the audit trail show; `passwordEnc` uses the same AES-256-GCM envelope as
+/// Server.passwordEnc and is cleared when the row is pruned.
+model ServerRotatedPassword {
+  id           Int       @id @default(autoincrement())
+  tenantId     Int       @default(1)
+  serverId     Int       @map("server_id")
+  server       Server    @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  revision     Int
+  /// current | previous | expired | void
+  status       String    @default("current")
+  passwordEnc  String    @map("password_enc")
+  fingerprint  String
+  supersededBy Int?      @map("superseded_by")
+  supersededAt DateTime? @map("superseded_at")
+  rotatedAt    DateTime  @default(now()) @map("rotated_at")
+  removedAt    DateTime? @map("removed_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  @@unique([serverId, revision])
+  @@index([serverId, status])
+  @@map("server_rotated_password")
+}
+
 /// One recorded browser-terminal session. The bytes live on disk (recording
 /// dir); this row is the index, the search key and the access-control point.
 model SshSessionRecord {
@@ -3446,6 +3592,7 @@ model Tenant {
   fileEntries       FileEntry[]         @relation("FileEntryTenant")
   fileBackupJobs    FileBackupJob[]     @relation("FileBackupJobTenant")
   serverSftpAccess  ServerSftpAccess[]  @relation("ServerSftpAccessTenant")
+  rotationPolicies  RotationPolicy[]    @relation("RotationPolicyTenant")
   members           UserTenantRole[]
 
   @@map("tenant")
