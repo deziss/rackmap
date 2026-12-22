@@ -5,6 +5,24 @@ All notable changes to RackMap are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Enterprise Edition package (`ee/`, `@inv/ee`).** Licence-tier-gated
+  surfaces — SSO (OIDC/SAML engine + public flows), the SCIM 2.0 server, the
+  admin Authentication configuration API, sign-in enforcement hooks
+  (enforced-SSO, MFA deadline), and the MSP tenant console/branding/logo
+  routes — moved verbatim from the API into a new workspace package under its
+  own commercial licence (`ee/LICENSE`, per-file headers). The AGPL core
+  reaches it only through a guarded dynamic import
+  (`apps/api/src/lib/ee.ts`, `ENTERPRISE_ENABLED` / `ENTERPRISE_REQUIRE`
+  flags) that `createApp()` awaits as its last step; it never imports `ee/`
+  statically and lists it nowhere in its dependencies, so a free install
+  physically contains zero enterprise code. Gates themselves (licence + auth
+  policy services) stay core. `docs/open-core.md` was promoted from proposal
+  to policy with Appendix A, the gate inventory that pins every gate site and
+  the packaging contract. No free-tier behaviour change.
+
 ## [1.7.0] — 2026-12-21
 
 ### Added

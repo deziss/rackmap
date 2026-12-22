@@ -21,7 +21,7 @@ const { createApp } = await import("../app.js");
 const { loginAs } = await import("./helpers.js");
 const { prisma } = await import("../db.js");
 
-const app = createApp();
+const app = await createApp();
 const P = "gpu-guard";
 
 let viewerCookie = "";

@@ -45,7 +45,7 @@ const CTX = { actorId: null, actorEmail: "test@inventory.local", ip: "127.0.0.1"
 
 const LOOPBACK = { allowPrivate: true, allowHttp: true, allowlist: [] };
 
-const app = createApp();
+const app = await createApp();
 
 let fake: FakeS3;
 let dir = "";

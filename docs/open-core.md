@@ -1,17 +1,32 @@
-# Open-core model — **proposal, not policy**
+# The open-core model — **policy**
 
-> **Status: PROPOSAL. Nothing here is decided, and nothing in this document has been
-> implemented.** No `ee/` directory exists. No feature flag has moved. All twelve flags are
-> exactly where
-> [`apps/api/src/services/license.service.ts`](../apps/api/src/services/license.service.ts)
-> puts them today. The maintainer decides licensing and packaging; this file exists so that
-> decision is made against a written argument instead of vibes, and so that a future agent
-> does not "helpfully" move a flag on its own.
+> **Status: POLICY, adopted with the Enterprise packaging split (branch
+> `gap/ee-tree`, `ee/` workspace package).** The status of this file changed
+> from proposal to policy when the gated surfaces it argued for were moved
+> into `ee/` under a separate commercial licence and the core stopped
+> containing them. Concretely, what is now settled:
 >
-> This document describes (1) the current state, verified from code, and (2) a recommended
-> destination with reasoning. The two are clearly separated. If you are here to find out
-> what you get for free, read the
-> [Licensing Tiers](./licensing.md#-licensing-tiers-licencia) table — **that** is reality.
+> - the tier boundaries in §3–§4 (implemented by the feature tables in
+>   `apps/api/src/services/license.service.ts` and
+>   `apps/api/src/services/auth-policy.service.ts` — those two files, not
+>   prose, are the gate),
+> - the security position in §5 (authentication/authorisation/tenant isolation
+>   stay free; the *gates* are core code and read a licence they cannot
+>   self-issue),
+> - the packaging rule in **Appendix A**: enterprise-only code lives in `ee/`,
+>   the AGPL core never statically imports it, and a free install contains zero
+>   enterprise bytes. Appendix A is the enforceable contract; treat it as
+>   policy.
+>
+> Changing a tier boundary is a policy change, and it moves through the shared
+> tier tables (`packages/shared/src/schemas/license.ts`,
+> `packages/shared/src/schemas/auth.ts`) plus their tests — not by editing this
+> file. "Free forever" (§2) means what it says: the free tier is a complete
+> product, not a decayed trial.
+>
+> The sections below keep their proposal-era wording in places; where prose and
+> code disagree, the code plus Appendix A win. For end-user pricing, read the
+> [Licensing Tiers](./licensing.md#-licensing-tiers-licencia) table.
 
 ---
 
@@ -235,5 +250,240 @@ Rules that make the claim defensible:
 4. Whether to publish an FAQ sentence stating the truth plainly: today all functionality is
    AGPL and the paid tiers are support + scale + enterprise features behind a feature flag.
 
-Until 1–3 are decided, `README.md`'s licensing table remains the authoritative description of
-what ships, and this file is an argument, not a specification.
+Resolution of this list, at the time of the EE split: **(2) is decided — done.**
+`ee/` exists, carries its own commercial `LICENSE`, and the import boundary is enforced
+structurally (the core has no dependency edge on `ee/` and imports it only through the
+guarded dynamic loader), as specified in **Appendix A** below. (1) and (3) remain open
+questions of tier design and token binding, not of packaging; (4) is answered by
+[Licensing Tiers](./licensing.md) plus Appendix A, which now state plainly what ships
+where.
+
+
+---
+
+# Appendix A — The Enterprise packaging contract (**policy**)
+
+This appendix is the gate INVENTORY plus the mechanical rules that keep the
+free/open-source product 100% AGPL. Unlike the tier tables above (a commercial
+choice), this is a correctness statement about the build: it is either true in
+the code or the claim is false. Every claim below was verified against this
+tree; each has a check command.
+
+## A.1 Layout and dependency direction
+
+| | |
+|---|---|
+| Open core | `apps/api`, `apps/web`, `packages/shared` — AGPL-3.0-only, unchanged |
+| Enterprise | `ee/` — workspace package `@inv/ee`, proprietary licence ([`ee/LICENSE`](../ee/LICENSE)), per-file commercial headers |
+| Core → ee | **No dependency edge, ever.** `@inv/ee` appears in no `package.json` of the core. The only reference is the runtime dynamic import in [`apps/api/src/lib/ee.ts`](../apps/api/src/lib/ee.ts) |
+| ee → core | one-way (`@inv/ee` depends on `@inv/api` as the host it mounts into). Enterprise files import core modules as `@inv/api/src/<path>.js`, resolved to the core's own sources by tsconfig `paths` (type time, dev via pnpm workspace link) and by vitest aliases (tests) — one module instance per process, never a copy |
+
+The free-install audit, in one line:
+
+```bash
+grep -rn "@inv/ee" apps packages --include=package.json   # → no match
+grep -rln "ee/src\|@inv/ee" apps/api/src --include="*.ts" \
+  | grep -v "lib/ee.ts\|lib/ee-hooks.ts\|tests"          # → no match
+```
+
+## A.2 The load path (why the core is clean even when built)
+
+1. **Static boundary.** The core contains exactly one reference to the
+   package: `loadEnterprise()` in `apps/api/src/lib/ee.ts`. The import
+   specifier is *computed* (`"@inv/" + "ee"`), so bundlers never chase it into
+   a core artifact. Check: after `pnpm --filter @inv/api build`,
+   `grep -c "RackMap Enterprise Edition\|bindEnterpriseSignInEnforcement" apps/api/dist/index.js` → `0`
+   (the bundle contains the loader's strings, never ee's code).
+2. **Environment short-circuit.** `ENTERPRISE_ENABLED` (default `false`)
+   returns `null` before the module system is touched. On a free install the
+   package is also *physically absent* — two independent reasons a free
+   process cannot run enterprise code. The loader has a second resolution
+   path for a source checkout (a sibling `ee/src/index.ts` is imported only
+   after `existsSync` proves it is there, so running `pnpm dev`/`tsx` from
+   this repository needs no install step); the packaging rule in A.7 is what
+   keeps that fallback inert in a distributed artifact.
+3. **Graceful / strict modes.** A missing package on an
+   `ENTERPRISE_ENABLED=true` install logs `[ee] enterprise disabled: …` and
+   continues as the free product; with `ENTERPRISE_REQUIRE=true` the boot
+   aborts instead of silently serving free-mode answers on a paid deployment.
+4. **Registration point.** `createApp()` became `async` and awaits
+   `loadEnterprise()` + `registerEnterprise(app)` as its **last** step, before
+   the first request can be served (server boot, background dispatchers, and
+   vitest all construct the app before use).
+
+## A.3 Why registration is mounts + hooks only (Hono mechanics)
+
+Hono attaches middleware only to routes registered **after** it. Verified
+empirically on hono ^5.0.3 in this repo's setup:
+
+- a late `app.route(prefix, sub)` works — including re-mounting an
+  already-used prefix (`/api/v1/public`) and brand-new prefixes (`/scim/v2`);
+- a late `app.use(...)` **never fires for routes already registered** — it
+  silently guards nothing (probe: expected 403, got 200).
+
+Therefore:
+
+- `registerEnterprise()` performs **route mounts and hook binding only**; it
+  registers no middleware. Any middleware that must police enterprise routes
+  (`apiKeyAuth`, `captureRequestedTenant`, the `mspGuard` family, CORS,
+  logging) is core code registered earlier in `createApp()` — which also means
+  an enterprise mount **cannot escape a core guard**; it can only be wrapped
+  by one more than before.
+- The middleware an enterprise feature genuinely needs internally is mounted
+  *inside its own sub-app* (e.g. `tenantRoutes.use(requireSession)` before
+  its handlers) — same-prefix middleware runs before same-sub-app routes, so
+  ordering stays correct.
+- Behaviour deltas checked route-by-route: SSO public routes now run *under*
+  `apiKeyAuth` + `captureRequestedTenant`; both are inert for that traffic
+  (`apiKeyAuth` passes through anything that is not `Bearer sk_…` — SCIM
+  senders carry `Bearer scim_…` and live on `/scim/v2`, outside the wrap
+  before and after the split; `captureRequestedTenant` only reads an optional
+  header). SSO's protection is PKCE + server-side flow state inside the
+  service; SCIM authenticates its own bearer token; every admin surface keeps
+  `requireSession`/`requirePermission`.
+
+## A.4 Sign-in enforcement seam
+
+`apps/api/auth.ts` used to import the enterprise enforcement hooks directly.
+It now imports **`lib/ee-hooks.ts`** (core, no-ops by default); ee binds the
+real hooks inside `registerEnterprise()`, and auth.ts *resolves per request*,
+so module-evaluation order can never strand a stale no-op. A free install runs
+the no-ops; an enterprise install runs identical hooks to the pre-split core.
+
+## A.5 Gate inventory — licence-tier-gated features, exact gate sites
+
+Two independent gate systems, **both in AGPL core code**, and each feature's
+*own implementation* stays in core too — only the tenancy/SSO/SCIM *surfaces*
+moved (A.6). Both systems fail **closed for writes**; a missing/expired licence
+resolves to `free`. `license.service.ts` additionally enforces the
+`FREE_MAX_SERVERS = 10` cap (`services/license.service.ts:18` (in `apps/api/src/`)). Verified by grep, not by grep-and-trust: `grep -rn 'assertFeatureEnabled("\|assertAuthFeatureEnabled(' apps/api/src --include='*.ts'` reproduces the tables below (call-site lists as of this split; the gate *functions* are:
+
+- `assertFeatureEnabled(feature)` — `apps/api/src/services/license.service.ts:375`,
+  tables `FREE_FEATURES`/`PRO_FEATURES`/`ENTERPRISE_FEATURES` (:20/:37/:53;
+  every `LicenseFeature` in `packages/shared/src/schemas/license.ts:6`);
+  channel-count/template licensing resolves `multi_channel_alerts` in
+  `apps/api/src/services/alerting/license.ts:109` (`assertChannelAllowed`);
+- `assertAuthFeatureEnabled(feature)` — `apps/api/src/services/auth-policy.service.ts:105`
+  via `FEATURE_TABLES` (:47); the admin policy flips gate at :224–:228
+  (`sso_enforced`, `jit_provisioning`, `group_mapping`, `scim`, `mfa_enforced`);
+  tier lists in `packages/shared/src/schemas/auth.ts`
+  (`FREE_AUTH_FEATURES = ["passkeys"]` — passkeys are free by design, no gate,
+  routes stay in core).
+
+| Gated key | Enforced at (file:line, all `apps/api/src/`) | Code lives |
+|---|---|---|
+| `hardware_discovery` | `modules/servers/server.routes.ts:310` | core |
+| `atop_history` | `modules/servers/server.routes.ts:469` | core |
+| `remote_os_users` | `modules/servers/server.routes.ts:360,389,411` | core |
+| `auto_update` | `modules/servers/server.routes.ts:567` | core |
+| `multi_channel_alerts` | `services/alerting/license.ts:109` (write gate `assertChannelAllowed`, called from `services/alert-channel.service.ts:250,308`) | core |
+| `remote_cron` | `modules/cron/cron.routes.ts:76,98`; `modules/heartbeats/cron-monitor.routes.ts:58,74`; `modules/heartbeats/heartbeat.routes.ts:340` | core |
+| `runbooks` | `modules/runbooks/runbook.service.ts:272,517,652,923`; scheduled auto-runs degrade rather than throw: `services/runbook-scheduler.ts:94` | core |
+| `service_manager` | `modules/systemd/systemd.routes.ts:108` | core |
+| `patch_management` | `modules/patches/patch.routes.ts:37`; `modules/patches/server-patch.routes.ts:50,92` | core |
+| `drift_detection` | `modules/drift/server-drift.routes.ts:43,75` | core |
+| `access_expiry` | `modules/access-grants/access-grant.routes.ts:93,111,134` | core |
+| `msp` (tenancy + white-labelling — branding/tenants share this one key; there is no separate `branding`/`tenant_api` feature key) | `lib/tenant.ts` `isMspEnabled()` (licence `msp` flag ∧ `MSP_ENABLED` env), consumed by core row-guard middleware and by every ee handler via `requireMsp()` (`ee/src/modules/tenants/tenant.routes.ts:53`) | guard plumbing + row guards **core**; tenant console + public logo **`ee/`** |
+| `unlimited_servers` | enforced as the `FREE_MAX_SERVERS` counter, not a named call: `services/license.service.ts:84-85,103-104`; server-create handler consults `canAddServer` | core |
+| `sso_enforced` | gate: `services/auth-policy.service.ts:224` (flip); sign-in enforcement | gate core; enforcement `ee/` (`modules/enterprise-auth/enforcement.ts`) |
+| `jit_provisioning` | :225; JIT sign-up logic | gate core; `ee/` (`services/idp.service.ts`) |
+| `group_mapping` | :226; re-checked at connection level in `ee/src/modules/enterprise-auth/auth-admin.routes.ts` | gate core; `ee/` |
+| `scim` | :227; token mint re-checks the gate: `ee/src/services/scim.service.ts` `mintToken` | gate core; server `ee/` |
+| `mfa_enforced` | :228; deadline sign-in hook | gate core; `ee/` (enforcement hooks) |
+
+(`ee/` files re-check these gates themselves via dynamic import of the core
+gate service — enterprise code never trusts its own presence, and the gate
+decision is always read from core state per request.)
+
+## A.6 What moved, what stayed
+
+Note that the paid line runs *through* the auth features, so the two tables use
+different tiers: `sso_oidc` and `jit_provisioning` are **Pro**, while
+`sso_enforced`, `group_mapping`, `scim` and `mfa_enforced` are **Enterprise**
+(`packages/shared/src/schemas/auth.ts:38-50`). `ee/` is the commercially-licensed
+tree, i.e. the tree holding the surfaces of *both* paid tiers — a feature's tier
+still decides which licence unlocks it (A.4), nothing was promoted to a higher
+tier to justify the packaging.
+
+Moved (`git mv`, contents preserved — only imports repointed):
+
+| From (core) | To (`ee/`) | Why it is not in the free core |
+|---|---|---|
+| `modules/enterprise-auth/sso.routes.ts` | `ee/src/modules/enterprise-auth/sso.routes.ts` | SSO is §3's paid line; gated by `sso_oidc`/`sso_enforced` |
+| `modules/enterprise-auth/scim.routes.ts` | `ee/src/…same…` | `scim` key, enterprise tier |
+| `modules/enterprise-auth/auth-admin.routes.ts` | `ee/src/…same…` | admin surface that exists to configure gated features |
+| `modules/enterprise-auth/enforcement.ts` | `ee/src/…same…` | enforced-SSO / MFA-deadline hooks (`sso_enforced`, `mfa_enforced`) |
+| `modules/tenants/tenant.routes.ts` | `ee/src/modules/tenants/tenant.routes.ts` | tenant console + logo: `msp` (tenancy and white-labelling are one key; branding data is the `Tenant.brandingJson` column, not a licence key) |
+| `services/scim.service.ts` | `ee/src/services/scim.service.ts` | SCIM provisioning |
+| `services/idp.service.ts` | `ee/src/services/idp.service.ts` | OIDC/SAML federation engine |
+
+Deliberately **left in the core** (entanglement is accepted, with reasons):
+
+- `lib/tenant.ts` — tenancy *plumbing* (session scoping, `scopedRowGuard`,
+  `activeTenantId`, branding parse/DTO). ~40 core importers: every core module
+  query-scopes through it. Its gates (`isMspEnabled`) must remain core or the
+  guards an enterprise mount cannot bypass would move with the mount. §5.
+- The `mspGuard` `app.use(...)` family and `captureRequestedTenant` in
+  `app.ts` — core-mounted middleware is the *only* thing that can police both
+  core and ee routes (A.3).
+- `license.service.ts`, `auth-policy.service.ts`, the tier tables,
+  `/api/v1/license` routes — the gates themselves; a gate inside the paid
+  code could be removed by paying for it.
+- `passkeys`, all `enterprise-auth/passkey.*` — free tier.
+- Status pages, webhooks, alerting, discovery runbooks, web UI — features
+  whose *paid sub-capabilities* are flags checked at call sites above; moving
+  them would gut the free product §2 promises.
+- `packages/shared` SCIM/SSO/tenant DTO + feature-key schemas — small type
+  surface shared with the web UI's "render nothing on 404" handling; DTOs are
+  not the gated functionality. (The web app's tenant/SSO clients keep working
+  unchanged: on a free install the ee routes do not exist and those clients
+  already treat 404 as "feature not installed".)
+
+## A.7 Operations notes
+
+- Enterprise deployments set `ENTERPRISE_ENABLED=true` on the API, provide a
+  valid licence key (`msp` flag for the tenant console etc.); with
+  `ENTERPRISE_REQUIRE=true` a missing/broken ee package aborts boot loudly.
+- Tests (`apps/api/src/tests/setup.ts`) set both flags for the *repo* checkout,
+  which always contains `ee/`; production defaults stay `false`.
+- `apps/api/src/tests/ee-registration.test.ts` pins the two branches reachable
+  from a repo checkout: switch off → `loadEnterprise()` returns `null`; switch
+  on → `createApp()` answers on ee-owned paths with guard responses (401/403)
+  rather than a free-tier 404. The degrade-to-free branch and the
+  `ENTERPRISE_REQUIRE` abort branch need an ee-less filesystem, so they are
+  verified out-of-band: move `ee/` aside, boot the core, expect enterprise
+  paths to 404 and core paths to stay live.
+- `ee/` is a pnpm workspace member so editors, `pnpm -r typecheck` and vitest
+  aliases can see it; that is visibility, not a dependency. Free builds and
+  free installs never resolve a byte of it (A.2).
+
+### Packaging rules (what makes the claims hold for an artifact)
+
+- **`apps/api/Dockerfile` has two runtime stages.** `runtime` is the last
+  stage, so a plain `docker build apps/api` / `docker compose build api`
+  exports the free product: `ee/` is not copied, and although
+  `ee/package.json` must be present for `pnpm install --frozen-lockfile` to
+  accept the workspace importer, its entry point is not in the image.
+  `runtime-ee` (build explicitly with `--target runtime-ee`) adds `ee/` and
+  runs the server from source under `tsx`, because `ee` imports core modules
+  as `@inv/api/src/…`; compiling the core bundle *and* loading source core
+  would run two instances of every core module — two Prisma clients, two hook
+  registries — and the enforcement hooks ee binds would not be the ones core
+  reads. Do not move `runtime` above `runtime-ee`.
+- **Ship one product per artifact.** The fallback in A.2 keys off the
+  *existence* of `ee/src/index.ts`, not off a licence, so an artifact must
+  contain either the free tree or the enterprise tree, never both. A tarball
+  of this whole repository is an enterprise distribution, not a free one:
+  `docker build` with the default target stays correct, but running
+  `pnpm dev` against it comes up with enterprise surfaces mounted.
+- **`ENTERPRISE_ENABLED=true` is an opt-in, not a licence.** The gates stay in
+  AGPL core code (`license.service.ts`, `auth-policy.service.ts`), checked per
+  request, so an enterprise-capable image running without a valid
+  `msp`/`sso`/`scim` entitlement answers 403/404 on exactly the same routes a
+  free host does. The tree ships capabilities, not entitlements.
+- **Image builds were not executed** in the branch that introduced this split
+  (a `docker build` of the shared api tag would have overwritten the image the
+  running-stack containers use). Each mechanism it depends on was verified
+  directly instead: frozen-lockfile install with only the workspace manifests,
+  `NODE_OPTIONS=--import tsx` boot with the core seam resolving `@inv/ee`, and
+  the route-by-route behaviour in A.3.

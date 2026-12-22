@@ -9,7 +9,7 @@ import { prisma } from "../db.js";
  * tests pin down the behaviour now that it is wired up.
  */
 
-const app = createApp();
+const app = await createApp();
 
 let adminCookie = "";
 let viewerCookie = "";

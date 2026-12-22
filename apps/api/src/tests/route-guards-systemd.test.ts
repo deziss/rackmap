@@ -26,7 +26,7 @@ const { createApp } = await import("../app.js");
 const { loginAs } = await import("./helpers.js");
 const actualSsh = await vi.importActual<typeof import("../services/ssh.service.js")>("../services/ssh.service.js");
 
-const app = createApp();
+const app = await createApp();
 /** No server has this id in the test database. */
 const MISSING_SERVER = 987_654;
 

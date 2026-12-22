@@ -27,7 +27,7 @@ const { loginAs } = await import("./helpers.js");
 const { prisma } = await import("../db.js");
 const { waitForPatchScans } = await import("../services/patch.service.js");
 
-const app = createApp();
+const app = await createApp();
 let serverId = 0;
 let viewerCookie = "";
 let editorCookie = "";

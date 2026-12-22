@@ -1,0 +1,20 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"],
+    // Type-time only: the enterprise source is compiled against the open core
+    // it runs inside of. `@inv/api/src/...` names the core's OWN source files,
+    // so every shared module (env, prisma, rate-limit buckets, the ee-hooks
+    // registry) is a single instance per process — never a duplicated copy —
+    // in dev (tsx resolves the workspace link) and in tests (see the aliases
+    // in apps/api/vitest.config.ts). The dependency direction is strictly
+    // ee -> api; the AGPL core has no dependency edge on this package at all.
+    // See docs/open-core.md Appendix A. (TS 7: paths resolve relative to this
+    // file — no baseUrl.)
+    "paths": {
+      "@inv/api/src/*": ["../apps/api/src/*"]
+    }
+  },
+  "include": ["src"]
+}

@@ -42,7 +42,7 @@ const { loginAs } = await import("./helpers.js");
 const { prisma } = await import("../db.js");
 const { ensureDefaultTenant, invalidateMspFlagCache } = await import("../lib/tenant.js");
 
-const app = createApp();
+const app = await createApp();
 const PW = "Cov-Test-123!";
 
 async function seedEnterpriseLicense() {

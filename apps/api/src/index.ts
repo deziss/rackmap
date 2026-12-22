@@ -48,7 +48,7 @@ async function main() {
   // Mirror NOTIFY_* env configuration into env-managed alert channels.
   await syncEnvAlertChannels().catch((err) => console.error("[alerts] env channel sync failed:", err));
 
-  const app = createApp();
+  const app = await createApp();
 
   // Mount WebSocket route before catch-all
   const injectWebSocket = setupWebSocket(app);

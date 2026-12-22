@@ -78,20 +78,31 @@ import { mcpRoutes, llmsRoutes } from "./modules/mcp/mcp.routes.js";
 import { mcpAdminRoutes } from "./modules/mcp/mcp-admin.routes.js";
 
 // ── T4-AUTH enterprise auth ──────────────────────────────────────────────
-import { ssoPublicRoutes } from "./modules/enterprise-auth/sso.routes.js";
-import { scimRoutes } from "./modules/enterprise-auth/scim.routes.js";
-import { authAdminRoutes } from "./modules/enterprise-auth/auth-admin.routes.js";
+// Passkeys are licensed to the free tier, so their routes stay in the AGPL
+// core. The gated halves of this feature family — SSO (sso_saml), SCIM
+// (scim_provisioning), the admin Authentication surface, and the MSP tenant
+// console (tenant_api/branding domains) — moved to the separately-licensed
+// ee/ package and are mounted at runtime by registerEnterprise(); see
+// lib/ee.ts and docs/open-core.md Appendix A. The core never statically
+// imports them.
 import { passkeyRoutes } from "./modules/enterprise-auth/passkey.routes.js";
 
-import { tenantRoutes, tenantPublicLogoRoutes } from "./modules/tenants/tenant.routes.js";
 import { captureRequestedTenant, scopedRowGuard } from "./lib/tenant.js";
+import { loadEnterprise } from "./lib/ee.js";
 
 /** One-column existence probe used by the /api/v1/* tenant row guards. */
 function dbRow<T extends { findFirst: (a: any) => Promise<any> }>(model: T, id: number) {
   return model.findFirst({ where: { id }, select: { tenantId: true } });
 }
 
-export function createApp() {
+// Async because the enterprise registration step is a DYNAMIC import (see
+// lib/ee.ts): on a free install loadEnterprise() short-circuits on the
+// ENTERPRISE_ENABLED flag without touching the module system, and the core
+// binary/graph never contains an import of ee/ at build time — that is what
+// keeps the "100% free AGPL core" claim inspectable rather than aspirational
+// (docs/open-core.md Appendix A). Every caller already runs in an async
+// context (server boot, background dispatchers, vitest).
+export async function createApp() {
   const app = new Hono();
 
   app.use(logger());
@@ -191,10 +202,10 @@ export function createApp() {
   // rate limits — same shape as the ping surface below. They answer with a
   // projection that carries no hostname, IP or id of anything unlisted.
   app.route("/api/v1/public/status", publicStatusRoutes);
-  // T4-MSP: the tenant logo is the anonymous half of white-labelling — public
-  // status pages render it, so it is served pre-auth like the pages above.
-  // 404 unless MSP mode is on; only sniffed image types are ever stored.
-  app.route("/api/v1/public/tenant-logo", tenantPublicLogoRoutes);
+  // T4-MSP: the tenant logo (anonymous half of white-labelling) moved to ee/;
+  // registerEnterprise() mounts it here at /api/v1/public/tenant-logo when an
+  // enterprise licence is enabled. On free installs the route simply 404s, the
+  // same answer the core gave with MSP mode off.
 
   // Unauthenticated heartbeat check-ins from cron jobs on managed hosts. The
   // token in the path is the credential. Mounted before apiKeyAuth so a stray
@@ -214,16 +225,19 @@ export function createApp() {
   // 401 by RackMap's API-key layer before the ingest handler sees the token.
   app.route("/api/v1/events/ingest", webhookIngestRoutes);
 
-  // T4-AUTH SSO entry/callbacks: PUBLIC (an unauthenticated browser starts a
-  // sign-in), mounted before apiKeyAuth for the same reason as the three above.
-  app.route("/api/v1/public", ssoPublicRoutes);
-
-  // T4-AUTH SCIM 2.0 server: mounted BEFORE apiKeyAuth because SCIM senders
-  // carry their OWN Authorization header (the bearer token is the SCIM
-  // credential); RackMap's API-key layer must never see it first — same mount
-  // argument as the webhook ingest comment above. The gate inside re-checks
-  // licence/policy per request; a disabled server validates nothing at all.
-  app.route("/scim/v2", scimRoutes);
+  // T4-AUTH SSO entry/callbacks (/api/v1/public) and the SCIM 2.0 server
+  // (/scim/v2) moved to ee/. registerEnterprise() mounts both as the last
+  // step of createApp(). This is behaviourally identical on a free install
+  // (the routes simply do not exist) and on an enterprise install the two
+  // global /api/v1/* middlewares that now wrap the reused /api/v1/public
+  // prefix are provably inert for this traffic: apiKeyAuth passes anything
+  // that is not a well-formed `Bearer sk_...` header straight through (SCIM
+  // senders carry a `Bearer scim_...` token on a DIFFERENT prefix that is,
+  // and always was, outside the /api/v1/* wrap), and captureRequestedTenant
+  // only reads an optional header. Neither SSO nor SCIM relied on a core
+  // middleware for its own protection: SSO validates PKCE/state inside the
+  // flow, SCIM authenticates the sender's token, and the admin surfaces these
+  // sub-apps talk to carry `requireSession`. See docs/open-core.md Appendix A.
 
   // Accept `Authorization: Bearer sk_...` anywhere under /api/v1. This only
   // ATTACHES a user when a valid key is presented; `requireSession` on each
@@ -388,20 +402,29 @@ export function createApp() {
   // /`mcp:manage` per route; the machine-facing half is mounted above.
   app.route("/api/v1/mcp-admin", mcpAdminRoutes);
 
-  // T4-AUTH: admin Authentication page surface + the user-facing passkey list.
-  app.route("/api/v1/auth-admin", authAdminRoutes);
+  // T4-AUTH: the user-facing passkey list — free tier (see license.service).
+  // The admin Authentication surface (/api/v1/auth-admin) moved to ee/ and is
+  // mounted by registerEnterprise() below.
   app.route("/api/v1/passkeys", passkeyRoutes);
 
-  // T4-MSP: tenant console. Entirely 404s when the Enterprise `msp` licence
-  // flag (or MSP_ENABLED) is off — see modules/tenants/tenant.routes.ts.
-  app.route("/api/v1/tenants", tenantRoutes);
   // "under maintenance" badges, off the resource's own path.
   app.route("/api/v1/servers", serverMaintenanceRoutes);
   app.route("/api/v1/services", serviceMaintenanceRoutes);
 
   app.onError(onError);
 
+  // ── Enterprise Edition (ee/) ─────────────────────────────────────────────
+  // Last, so every enterprise mount sits after ALL core middleware (the
+  // `use()` guards above have already been registered and, crucially, so has
+  // the code that runs before them). Hono applies middleware only to routes
+  // registered after it, so this is also the only correct place: a guard that
+  // must wrap an ee route is registered here in core, before this call.
+  // registerEnterprise() contains route mounts and hook binding only — no
+  // middleware — and lives entirely in ee/ under a commercial licence.
+  const ee = await loadEnterprise();
+  if (ee) await ee.registerEnterprise(app);
+
   return app;
 }
 
-export type AppType = ReturnType<typeof createApp>;
+export type AppType = Awaited<ReturnType<typeof createApp>>;

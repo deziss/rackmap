@@ -37,7 +37,7 @@ const { recordHeartbeatPing } = await import("../services/heartbeat-ping.service
  * turn a long job log into a "down".
  */
 
-const app = createApp();
+const app = await createApp();
 let editorCookie = "";
 let viewerCookie = "";
 const created: number[] = [];

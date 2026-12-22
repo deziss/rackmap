@@ -22,7 +22,7 @@ import {
  * dispatcher can open them with no operator session and the vault locked.
  */
 
-const app = createApp();
+const app = await createApp();
 let admin = "";
 let editor = "";
 let rx: Receiver;

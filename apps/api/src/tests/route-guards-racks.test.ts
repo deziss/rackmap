@@ -11,7 +11,7 @@ import { loginAs } from "./helpers.js";
  * a 403 carries no validation error.
  */
 
-const app = createApp();
+const app = await createApp();
 let admin = "";
 let editor = "";
 let viewer = "";

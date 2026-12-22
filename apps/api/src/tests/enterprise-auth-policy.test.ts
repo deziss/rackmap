@@ -21,7 +21,7 @@ import {
 } from "../services/auth-policy.service.js";
 import { AppError } from "../lib/errors.js";
 
-const app = createApp();
+const app = await createApp();
 let adminCookie = "";
 let adminActor = { id: "00000000-0000-0000-0000-000000000000", email: "admin@inventory.local" };
 

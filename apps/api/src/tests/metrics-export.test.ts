@@ -9,7 +9,7 @@ import { prisma } from "../db.js";
  * fleet goes dark — so the format itself is asserted here, not just the status.
  */
 
-const app = createApp();
+const app = await createApp();
 let viewerCookie = "";
 
 beforeAll(async () => {

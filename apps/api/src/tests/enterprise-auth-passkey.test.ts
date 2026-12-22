@@ -16,7 +16,7 @@ import { prisma } from "../db.js";
 import { loginAs, authHeader } from "./helpers.js";
 import { rpIdFor, originFor } from "../modules/enterprise-auth/passkey.routes.js";
 
-const app = createApp();
+const app = await createApp();
 
 // The server derives rpId/origin per request; with no Origin header it falls
 // back to BETTER_AUTH_URL. Deriving them the same way here keeps the fake

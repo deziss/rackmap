@@ -1,11 +1,17 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// RackMap Enterprise Edition — commercially licensed. See ee/LICENSE at the
+// root of this tree. NOT AGPL. This file is part of the closed Enterprise
+// package; the AGPL open core imports it only through the guarded dynamic
+// import in apps/api/src/lib/ee.ts (docs/open-core.md Appendix A).
+// ─────────────────────────────────────────────────────────────────────────────
 import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
-import { AppError } from "../../lib/errors.js";
-import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { AppError } from "@inv/api/src/lib/errors.js";
+import { getAuditCtx, writeAuditDirect } from "@inv/api/src/lib/audit.js";
 import { startSsoFlow, completeSsoFlow } from "../../services/idp.service.js";
-import { mintOneTimeTokenForUser } from "../../lib/session-handoff.js";
-import { env } from "../../env.js";
+import { mintOneTimeTokenForUser } from "@inv/api/src/lib/session-handoff.js";
+import { env } from "@inv/api/src/env.js";
 
 /**
  * T4-AUTH SSO sign-in routes — PUBLIC, mounted under /api/v1/public before
@@ -44,7 +50,7 @@ ssoPublicRoutes.get("/sso/start/:providerId", async (c) => {
 });
 
 async function getIdpBySlug(slug: string) {
-  const { prisma } = await import("../../db.js");
+  const { prisma } = await import("@inv/api/src/db.js");
   const r = await prisma.idpConnection.findUnique({ where: { providerId: slug } });
   if (!r || !r.enabled) throw new AppError("NOT_FOUND", "SSO provider not found", 404);
   return r;

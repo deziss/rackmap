@@ -32,7 +32,7 @@ async function restoreLicense(): Promise<void> {
   savedLicense = undefined;
 }
 
-const app = createApp();
+const app = await createApp();
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIaRzUDCUCz5Uanal7pq91W1zKAxtET/tL5dSBAEtoMm fixture@example.com";
 
 let adminCookie = "";

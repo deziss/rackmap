@@ -10,7 +10,7 @@ const { env } = await import("../env.js");
 const { MCP_TOOLS } = await import("../modules/mcp/mcp-tools.js");
 const { renderLlmsTxt, renderLlmsFullTxt } = await import("../modules/mcp/llms-txt.js");
 
-const app = createApp();
+const app = await createApp();
 
 describe("public llms files", () => {
   it("GET /llms.txt is public text/plain and lists every registered tool", async () => {

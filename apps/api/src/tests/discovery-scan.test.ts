@@ -250,12 +250,12 @@ async function waitForScan(scanId: number, ms = 25_000) {
   }
 }
 
-let app: ReturnType<typeof createApp>;
+let app: Awaited<ReturnType<typeof createApp>>;
 let cookie: string;
 const bearer = () => authHeader(cookie);
 
 beforeAll(async () => {
-  app = createApp();
+  app = await createApp();
   cookie = await loginAs(app, "admin");
 });
 

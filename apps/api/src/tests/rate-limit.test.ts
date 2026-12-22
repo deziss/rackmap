@@ -143,8 +143,12 @@ describe("rateLimit middleware", () => {
  * the assertion is about which requests reach a handler at all, and an attempt
  * has to cost budget whether or not it succeeds.
  */
+// createApp() is async since the enterprise registration step; like every
+// other suite this builds the app once at module top level (top-level await is
+// fine in an ESM spec file — a describe() callback would not be).
+const app = await createApp();
+
 describe("credential endpoints are rate limited in the real app", () => {
-  const app = createApp();
   let adminCookie = "";
   let editorCookie = "";
 

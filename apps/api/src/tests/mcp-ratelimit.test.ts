@@ -13,7 +13,7 @@ const { loginAs } = await import("./helpers.js");
 const { prisma } = await import("../db.js");
 const { env } = await import("../env.js");
 
-const app = createApp();
+const app = await createApp();
 const P = "mcplimit";
 const MCP = "/api/v1/mcp";
 

@@ -17,7 +17,7 @@ import { invalidateCoverageCache } from "../services/maintenance/store.js";
  * from defaults-free fields; nothing else can distinguish "absent" from "default".
  */
 
-const app = createApp();
+const app = await createApp();
 let admin = "";
 
 /** Distinct from every default, so a reset is visible. */

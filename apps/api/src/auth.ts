@@ -2,7 +2,7 @@ import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { APIError, createAuthMiddleware, getIP } from "better-auth/api";
 import { admin, twoFactor, oneTimeToken } from "better-auth/plugins";
-import { signInEnforcement, signInEnforcementAfter } from "./modules/enterprise-auth/enforcement.js";
+import { resolveSignInEnforcement, resolveSignInEnforcementAfter } from "./lib/ee-hooks.js";
 import { prisma } from "./db.js";
 import { env } from "./env.js";
 import { ac, roles } from "@inv/shared";
@@ -80,14 +80,23 @@ function signInAccountRateLimit(ctx: any): void {
   );
 }
 
-/** T4-AUTH enforced-SSO before-half (thin path guard around the module). */
+/**
+ * T4-AUTH enforced-SSO before-half (thin path guard around the enterprise
+ * hook). The hook itself lives in ee/; it is resolved per request through the
+ * lib/ee-hooks.ts registry, so this file never imports the commercial package
+ * and a free install runs the no-op default.
+ */
 async function ssoEnforcementBefore(ctx: any): Promise<void> {
   if (ctx.path !== "/sign-in/email") return;
-  await signInEnforcement(ctx);
+  await resolveSignInEnforcement()(ctx);
 }
-/** T4-AUTH MFA-deadline after-half. */
-// (after-hook wrapper lives inline in hooks.after; this names the import use)
-const mfaEnforcementAfter = signInEnforcementAfter;
+/**
+ * T4-AUTH MFA-deadline after-half — resolved lazily for the same reason.
+ * (the wrapper itself lives inline in hooks.after; this function is that hook)
+ */
+async function mfaEnforcementAfter(ctx: any): Promise<void> {
+  await resolveSignInEnforcementAfter()(ctx);
+}
 
 export const auth = betterAuth({
   database: prismaAdapter(prisma, { provider: "postgresql" }),

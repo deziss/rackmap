@@ -19,7 +19,7 @@ import { renderGpuSeries } from "../modules/metrics-export/gpu-series.js";
  *     cannot read "no data" as "not idle".
  */
 
-const app = createApp();
+const app = await createApp();
 const P = "gpu-mx";
 let viewerCookie = "";
 

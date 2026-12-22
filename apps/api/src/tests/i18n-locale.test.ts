@@ -4,7 +4,7 @@ import { loginAs } from "./helpers.js";
 import { prisma } from "../db.js";
 import { SUPPORTED_LOCALES } from "@inv/shared";
 
-const app = createApp();
+const app = await createApp();
 
 let adminCookie = "";
 let viewerCookie = "";

@@ -14,7 +14,7 @@ import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { resetRateLimits } from "../middleware/rate-limit.js";
 
-const app = createApp();
+const app = await createApp();
 
 // Same real password hasher the app (and tests/setup.ts) uses — accounts here
 // must pass the real bcrypt check, not a mock.

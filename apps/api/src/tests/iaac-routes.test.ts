@@ -23,7 +23,7 @@ import { buildPermissionMap } from "../lib/permissions.js";
  *  - every mutating call leaves an audit row.
  */
 
-const app = createApp();
+const app = await createApp();
 let viewer = "";
 let editor = "";
 let admin = "";

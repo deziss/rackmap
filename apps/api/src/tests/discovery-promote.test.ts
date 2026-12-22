@@ -18,7 +18,7 @@ import { resetRateLimits } from "../middleware/rate-limit.js";
  *     which is the difference between an ignore set and a filter on one page.
  */
 
-const app = createApp();
+const app = await createApp();
 const cookies = {} as Record<Role, string>;
 const auth = async (role: Role = "admin") => authHeader((cookies[role] ??= await loginAs(app, role)));
 

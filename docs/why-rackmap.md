@@ -58,8 +58,8 @@ Two further honest notes:
 - A wave of young agentless-SSH consoles launched in 2026 (`pantau` 57★ MIT, `vortex` 111★
   MIT, `LiteDeck` 50★ Apache-2.0, `LemonSees` 48★ MIT, `suar` and `shelldeck` AGPL) — none with
   traction, most handing away for free what our paid tiers currently gate. If you are comparing us to those, read
-  [docs/open-core.md](./open-core.md) — the packaging argument there is a proposal the
-  maintainer has not yet accepted, and the
+  [docs/open-core.md](./open-core.md) — adopted as policy, with the enterprise-gated
+  surfaces packaged separately under `ee/` while the core stays 100% AGPL, and the
   [licensing table](./licensing.md#-licensing-tiers-licencia) is what actually ships today.
 
 ---

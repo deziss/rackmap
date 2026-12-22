@@ -26,7 +26,7 @@ const { env } = await import("../env.js");
 const { pruneReportArtifacts } = await import("../services/reports/run.js");
 const { adHocInputAcceptsRecipients } = await import("../modules/reports/report.routes.js");
 
-const app = createApp();
+const app = await createApp();
 const P = "rt";
 
 let viewer = "";

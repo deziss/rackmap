@@ -10,7 +10,7 @@ import { prisma } from "../db.js";
  * whatever answers — so it must stay admin-gated and audited.
  */
 
-const app = createApp();
+const app = await createApp();
 
 let adminCookie = "";
 let editorCookie = "";

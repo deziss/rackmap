@@ -15,7 +15,7 @@ import { loginAs } from "./helpers.js";
  *     runbook:read) and /tail hides behind OTEL_TAIL_RING_ENABLED with a 404.
  */
 
-const app = createApp();
+const app = await createApp();
 let seq = 0;
 const uniq = () => `${++seq}-${Math.random().toString(36).slice(2, 8)}`;
 

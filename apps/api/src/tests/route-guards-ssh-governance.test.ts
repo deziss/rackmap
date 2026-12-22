@@ -19,7 +19,7 @@ import { prisma } from "../db.js";
  *   - nobody mints a certificate without an approval, at the HTTP layer too.
  */
 
-const app = createApp();
+const app = await createApp();
 let viewer = "";
 let editor = "";
 let admin = "";

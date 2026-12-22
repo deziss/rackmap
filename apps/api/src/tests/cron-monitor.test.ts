@@ -36,7 +36,7 @@ const { unwrapHeartbeatCommand, parseCrontab } = await import("@inv/shared");
 const readCronTarget = vi.mocked(cron.readCronTarget);
 const writeCronTarget = vi.mocked(cron.writeCronTarget);
 
-const app = createApp();
+const app = await createApp();
 let adminCookie = "";
 let editorCookie = "";
 let serverId = 0;

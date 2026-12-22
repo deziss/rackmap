@@ -11,7 +11,7 @@ const { createApp } = await import("../app.js");
 const { loginAs } = await import("./helpers.js");
 const { prisma } = await import("../db.js");
 
-const app = createApp();
+const app = await createApp();
 const P = "mcpauth";
 const MCP = "/api/v1/mcp";
 const PING = { jsonrpc: "2.0", id: 1, method: "ping" };

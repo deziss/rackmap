@@ -18,7 +18,7 @@ import { resetRateLimits } from "../middleware/rate-limit.js";
  * process, so this file keeps its total sign-in count well under 60.
  */
 
-const app = createApp();
+const app = await createApp();
 
 function signIn(email: string, ip = "198.51.100.42") {
   return app.request("/api/auth/sign-in/email", {

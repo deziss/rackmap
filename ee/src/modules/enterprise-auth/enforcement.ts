@@ -1,8 +1,14 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// RackMap Enterprise Edition — commercially licensed. See ee/LICENSE at the
+// root of this tree. NOT AGPL. This file is part of the closed Enterprise
+// package; the AGPL open core imports it only through the guarded dynamic
+// import in apps/api/src/lib/ee.ts (docs/open-core.md Appendix A).
+// ─────────────────────────────────────────────────────────────────────────────
 import { APIError, getIP } from "better-auth/api";
 import { deleteSessionCookie } from "better-auth/cookies";
-import { prisma } from "../../db.js";
-import { writeAuditDirect } from "../../lib/audit.js";
-import { getEnforcementPolicy, ssoAppliesTo, mfaAppliesTo } from "../../services/auth-policy.service.js";
+import { prisma } from "@inv/api/src/db.js";
+import { writeAuditDirect } from "@inv/api/src/lib/audit.js";
+import { getEnforcementPolicy, ssoAppliesTo, mfaAppliesTo } from "@inv/api/src/services/auth-policy.service.js";
 
 /**
  * T4-AUTH sign-in enforcement — the better-auth hook pair around /sign-in/email.

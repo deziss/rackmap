@@ -36,7 +36,7 @@ async function jsonOf(res: Response | Promise<Response>): Promise<any> {
   return (await (await res).json()) as any;
 }
 
-const app = createApp();
+const app = await createApp();
 const cookies = {} as Record<Role, string>;
 const auth = async (role: Role = "admin") => authHeader((cookies[role] ??= await loginAs(app, role)));
 

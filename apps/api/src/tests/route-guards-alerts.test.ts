@@ -9,7 +9,7 @@ import { loginAs } from "./helpers.js";
  * a handler added without requirePermission fails here.
  */
 
-const app = createApp();
+const app = await createApp();
 let viewer = "";
 let editor = "";
 

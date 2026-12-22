@@ -1,7 +1,8 @@
 # 💳 Licensing Tiers (Licencia)
 
-What a licence request transmits is in [docs/SECURITY.md](./SECURITY.md); the
-[open-core proposal](./open-core.md) argues where the paid line should sit.
+What a licence request transmits is in [docs/SECURITY.md](./SECURITY.md);
+[open-core.md](./open-core.md) is the policy that decides where the paid line
+sits (and Appendix A there defines how the enterprise code is packaged).
 
 Subscription entitlements are backed by [Licencia](https://github.com/deziss/licencia). RackMap runs fully
 functional without it — the Free Community Edition is the default when no license is configured.
@@ -42,12 +43,24 @@ an offline signed Ed25519 lease token. Activating, deactivating, and checkout ar
 requires `BILLING_MODE=simulated`, because there is no payment gateway. In production, a license key is accepted only
 when Licencia can verify it.
 
-**Everything in this table is AGPL-3.0 source in this repository.** The table above describes
-which entitlements a *paid licence* enables; it does not describe a proprietary tree, and there
-is no separate enterprise codebase. Where the paid line *should* sit — and a proposal to move
-licensed functionality into a physically separate `ee/` tree with unlimited hosts on the free
-tier — is argued in [docs/open-core.md](./open-core.md). It is a proposal awaiting the
-maintainer's decision, not a description of current behaviour.
+**The table above is entitlement metadata read from a licence key, in the API's
+own gate services — which live in the AGPL core** (`apps/api/src/services/`).
+Since the Enterprise packaging split, the *paid tenancy and federation surfaces*
+(SSO/OIDC+SAML engine, the SCIM server, the admin Authentication API, sign-in
+enforcement hooks, the MSP tenant console/branding) have physically moved into a
+separate workspace package, [`ee/`](../ee) [`@inv/ee`], published under a
+commercial licence ([`ee/LICENSE`](../ee/LICENSE)). Two consequences, both
+deliberate and both stated as policy in
+[docs/open-core.md](./open-core.md) (Appendix A):
+
+- **the free tier is unchanged** — nothing was demoted to paid to fund the
+  split; the same features cost the same licences as before, and free hosts are
+  capped by the same quota (`FREE_MAX_SERVERS`), so
+- **the open-core tree is genuinely free.** A free install has no `ee/` at all:
+  the core does not depend on it and imports it only through a guarded dynamic
+  import, so 0 enterprise bytes are shipped, linked, or executed there. The
+  gates themselves stayed in the core so that enterprise code can never decide
+  whether it is licensed.
 
 For what a licence request actually transmits, see
 [docs/SECURITY.md — what the Licencia activation request sends](./SECURITY.md#3-field-by-field-what-the-licencia-activation-request-actually-sends).
