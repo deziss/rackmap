@@ -42,6 +42,7 @@ import { containerRoutes } from "./modules/containers/container.routes.js";
 import { driftRoutes } from "./modules/drift/drift.routes.js";
 import { serverDriftRoutes } from "./modules/drift/server-drift.routes.js";
 import { accessGrantRoutes } from "./modules/access-grants/access-grant.routes.js";
+import { rotationRoutes } from "./modules/rotation/rotation.routes.js";
 import { prometheusSdRoutes } from "./modules/prometheus/prometheus-sd.routes.js";
 import { cronRoutes } from "./modules/cron/cron.routes.js";
 import { alertChannelRoutes } from "./modules/alert-channels/alert-channel.routes.js";
@@ -359,6 +360,7 @@ export async function createApp() {
   app.route("/api/v1/containers", containerRoutes);
   app.route("/api/v1/drift", driftRoutes);
   app.route("/api/v1/access-grants", accessGrantRoutes);
+  app.route("/api/v1/rotation", rotationRoutes);
   app.route("/api/v1/prometheus", prometheusSdRoutes);
   app.route("/api/v1/alert-channels", alertChannelRoutes);
   app.route("/api/v1/alert-events", alertEventRoutes);

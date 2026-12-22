@@ -38,7 +38,11 @@ export function validationError(message: string) {
 
 export function onError(err: Error, c: Context) {
   if (err instanceof AppError) {
-    return c.json({ error: { code: err.code, message: err.message, details: err.details } }, err.status as 400 | 401 | 403 | 404 | 409 | 429 | 500);
+    return c.json(
+      { error: { code: err.code, message: err.message, details: err.details } },
+      // 412: T1-2 rotation compare-and-set (PRECONDITION_FAILED).
+      err.status as 400 | 401 | 403 | 404 | 409 | 412 | 429 | 500,
+    );
   }
   console.error("[unhandled]", err);
   return c.json({ error: { code: "INTERNAL", message: "Internal server error" } }, 500);

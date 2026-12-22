@@ -71,6 +71,7 @@ demands is the [API overview](./api.md); the honest limitations are in
 - **Credential vault** — envelope encryption (PBKDF2, 100k iterations, SHA-512) where the master passphrase is never stored in the database. Unlocking sends the passphrase to the server, which performs the key derivation, so run RackMap behind TLS. Opting in to auto-unlock writes the passphrase to `.env` on the host
 - **SSH dual-mode auth** — public key first, with automatic fallback to password and PAM keyboard-interactive; host keys are pinned per endpoint (`SSH_HOST_POLICY`)
 - **Browser SSH terminal** — full xterm.js terminal over WebSocket, admin-only, off by default behind `SSH_ENABLED`
+- **Credential rotation** — a scheduled fresh ed25519 deploy keypair (or a fresh vault-backed password) on hosts that still trust a static credential: install-and-verify, keep the previous credential alive for a grace window, remove it automatically, audit every run including failures. One policy per host, cron'd or on-demand
 - **SSH certificate authority** — OpenSSH user CA with short-lived certificates (`SSH_CA_DEFAULT_TTL_MINUTES`, default 8 h) instead of long-lived keys in `authorized_keys`. Operators register their own public key and prove possession by signing a challenge; the certificate is capped by the expiry of the access request it belongs to. On the host the only change is one `TrustedUserCAKeys` line — **no agent, no package, nothing installed**. `ssh-keygen` does all the crypto
 - **Session recording** — every browser terminal session is recorded server-side as asciicast v1.1 (`asciinema play` reads it; so can `grep`). Replayable in-app, searchable transcripts, download as `.cast`, an hourly retention sweep (`SSH_RECORDING_RETENTION_DAYS`, default 90 days), a per-file byte cap, and every read and search is itself audited
 - **Command filtering** — an optional deny-list evaluated on the command text in the terminal before it reaches the host, with every refusal recorded and the matching rule named. It is a policy signal that stops the obvious catastrophic typo, and the product says so in its own banner: it cannot see history recall or an interpreter, so it is **not** a sandbox
@@ -211,3 +212,56 @@ timeout / size-cap discipline as alert webhooks, under separate `INFERENCE_OUTBO
 switches, so monitoring a LAN inference server never widens what a webhook may reach.
 Prometheus series and the Grafana panels are documented in
 [contrib/README.md](../contrib/README.md).
+
+---
+
+## 🔐 Credential rotation for legacy hosts
+
+Certificate authorities and secrets managers are the right answer for hosts you
+control. Most fleets also carry the other kind: the box whose deploy key has been
+in `authorized_keys` since 2019, or the service account whose password has never
+changed. Rotation covers those hosts without an agent.
+
+A **policy** is per host (a unique index enforces it) and is one of two types:
+
+- **`deploy_keypair`** — RackMap generates a fresh ed25519 keypair, installs it in
+  the host's `authorized_keys` (`%h`/`%u` escapes supported, path configurable),
+  verifies a real login with the new key, *then* demotes the credential it
+  previously installed to `previous` and removes it once `graceMinutes` elapse.
+  Lines are matched on algorithm + key material, never on comment or line number,
+  and every line RackMap did not write is preserved byte for byte
+- **`vault_password`** — a new password generated to your length/symbol policy,
+  changed on the host, and stored in the credential vault; the previous password
+  stays usable for the same grace window and is never returned to the UI
+
+Everything else is scheduling hygiene: a standard 5-field cron in the policy's own
+IANA timezone, a retention limit (keep N keys or N days of history), optional SSH
+port rotation (new port verified with a real login before `Server.sshPort` is
+persisted, otherwise the old port is restored and the run fails loudly), and an
+enable switch per policy.
+
+**Why it cannot double-rotate or lock you out.** The scheduler ticks every
+`ROTATION_TICK_INTERVAL_MS` (default 60 s) inside `withJobLock("rotation:tick")`,
+so N API replicas race on one Postgres lock and only one of them runs a tick; a
+tick passes `force: false`, so a duplicated or late tick finds the policy not due
+and returns a no-op instead of rotating twice. A rotation authenticates as the
+account RackMap already has, and every failure mode — unreachable host, wrong
+sudo password, rollback that could not restore the previous port — is a
+result-shaped answer (`ok: false` + reason) persisted on the policy as
+`lastStatus` / `lastError`, never a thrown 500 or a silently half-installed key.
+Writes are compare-and-set on `version`, so a stale editor tab gets `412` instead
+of overwriting a schedule someone tightened a minute ago. Deleting a policy does
+**not** touch the host: installed keys stay installed until you remove them
+explicitly, because silently revoking access is worse than a stale schedule.
+
+**Audit.** Policy create/update/delete, every run (manual, scheduled or sweep) and
+every manual key removal write an audit entry with actor, ip, reason and the
+fingerprint / revision / superseded-fingerprint of what changed. Secret material
+is never placed in the audit payload, and `GET /rotation/policies/:id/history`
+returns fingerprints and revisions only.
+
+`rotation.read` sees the schedules and history, `rotation.rotate` runs them
+(editors have both, so an operator can fix a host whose credential is about to
+expire), `rotation.manage` writes the policies themselves — weakening a schedule
+is how rotation gets silently disabled, so that stays with admins. The feature is
+gated by the `credential_rotation` plan flag (Pro/Enterprise).

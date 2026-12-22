@@ -55,6 +55,13 @@ export interface ConnectOptions {
    * work after the server was removed from the inventory.
    */
   allowDeleted?: boolean;
+  /**
+   * T1-2 rotation: dial a port other than Server.sshPort. Credential rotation
+   * may move sshd to a new port, and the new port must be PROVEN reachable with
+   * the new key while Server.sshPort still holds the old one — so the verifying
+   * connection cannot simply read the port from the row.
+   */
+  overrideSshPort?: number;
 }
 
 // Root commands go through execAsRoot / execPreferRoot in ./remote-exec.service.ts.
@@ -230,12 +237,17 @@ function openSshConnection(
   hostKey?: HostKeyVerdict;
   passwordUnavailable?: "vault_locked" | "decrypt_failed";
 }> {
+  // T1-2: a port rotation verifies the NEW port before Server.sshPort is updated,
+  // so the port actually dialled (and the port the host key is recorded for) can
+  // differ from the row. The target reports the port we really connected to.
+  const connectPort = opts.overrideSshPort ?? server.sshPort;
+
   const target: SshTarget = {
     id: server.id,
     hostname: server.hostname,
     ip: server.ip,
     username: server.username,
-    sshPort: server.sshPort,
+    sshPort: connectPort,
   };
 
   const connectHost = resolveTargetHost(server.ip);
@@ -259,7 +271,7 @@ function openSshConnection(
 
     const connectOptions: any = {
       host: connectHost,
-      port: server.sshPort,
+      port: connectPort,
       username: server.username,
       readyTimeout: env.SSH_CONNECT_TIMEOUT_MS,
       // Host-key verification runs during key exchange, i.e. BEFORE any
@@ -268,7 +280,7 @@ function openSshConnection(
       // which echo that same password once per prompt) ever leaving this process.
       hostVerifier: createHostVerifier({
         host: connectHost,
-        port: server.sshPort,
+        port: connectPort,
         serverId: server.id,
         policy: env.SSH_HOST_POLICY,
         onVerdict: (verdict) => {
@@ -276,7 +288,7 @@ function openSshConnection(
           if (!verdict.accepted) {
             hostKeyFailure = new SshError(
               "host_key_changed",
-              verdict.message ?? `SSH host key verification failed for ${connectHost}:${server.sshPort}`,
+              verdict.message ?? `SSH host key verification failed for ${connectHost}:${connectPort}`,
             );
           }
         },

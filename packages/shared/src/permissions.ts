@@ -69,6 +69,18 @@ export const statement = {
   webhook: ["read", "manage", "delete", "rotateToken"],
   drift: ["read", "acknowledge"],
   accessGrant: ["read", "create", "revoke"],
+  /**
+   * T1-2 credential rotation. Deliberately its own family rather than reusing
+   * `server.sudo`:
+   *  - `read`   see policies and history (never key material or passwords).
+   *  - `rotate` run a rotation against a host.
+   *  - `manage` create/edit/delete the POLICIES — deciding what rotates how
+   *             often. Admin-only for the same reason `runbook:create` is:
+   *             weakening a schedule is the attack.
+   * A rotation authenticates as the account RackMap already has and only ever
+   * writes/removes RackMap-tagged lines, so `rotate` is not general shell access.
+   */
+  rotation: ["read", "rotate", "manage"],
   gpu: ["read", "manage", "delete"],
   /**
    * Container/workload inventory (T2-13). `read` sees the stored snapshot
@@ -425,6 +437,10 @@ export const editor = ac.newRole({
   // policies themselves (that is how a baseline gets quietly weakened).
   compliance: ["read", "scan"],
   accessGrant: ["read", "create"],
+  // T1-2: editors may see rotation history and trigger a rotation against hosts
+  // they can already administer; they cannot edit or delete the POLICIES —
+  // weakening a schedule is how rotation gets silently disabled.
+  rotation: ["read", "rotate"],
   gpu: ["read", "manage"],
   // Editors run the (read-only) container probe against hosts.
   container: ["read", "manage"],
@@ -514,6 +530,8 @@ export const admin = ac.newRole({
   drift: ["read", "acknowledge"],
   compliance: ["read", "manage", "delete", "scan"],
   accessGrant: ["read", "create", "revoke"],
+  // T1-2: admins own the policies (create/edit/delete schedules) and rotation.
+  rotation: ["read", "rotate", "manage"],
   gpu: ["read", "manage", "delete"],
   forecast: ["read", "manage"],
   sshCa: ["read", "manage", "sign"],

@@ -77,6 +77,12 @@ export function buildPermissionMap(role: string): Record<string, boolean> {
     ["accessGrant.read", "accessGrant", "read"],
     ["accessGrant.create", "accessGrant", "create"],
     ["accessGrant.revoke", "accessGrant", "revoke"],
+    // T1-2 credential rotation. `rotate` is deliberately separate from `manage`:
+    // running a rotation is an ops action, deciding WHAT rotates and how often is
+    // an admin action (weakening a schedule is how rotation gets disabled).
+    ["rotation.read", "rotation", "read"],
+    ["rotation.rotate", "rotation", "rotate"],
+    ["rotation.manage", "rotation", "manage"],
     ["lookup.create", "lookup", "create"],
     ["lookup.update", "lookup", "update"],
     ["lookup.delete", "lookup", "delete"],

@@ -152,6 +152,17 @@ export const AUDIT_ACTIONS = [
   "access_grant.create",
   "access_grant.extend",
   "access_grant.revoke",
+  // ── T1-2 credential rotation ──
+  // Policy CRUD is one action each; `rotation.run` covers BOTH a manual
+  // "Rotate now" and a scheduled run, because the audit question is "did this
+  // host's credential change and why", not "who clicked". The payload carries
+  // fingerprints only — never a key or a password.
+  "rotation.policy_create",
+  "rotation.policy_update",
+  "rotation.policy_delete",
+  "rotation.run",
+  "rotation.key_removed",
+  "rotation.key_expired",
   "maintenance_window.create",
   "maintenance_window.update",
   "maintenance_window.delete",
