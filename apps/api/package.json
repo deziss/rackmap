@@ -17,7 +17,8 @@
     "db:studio": "prisma studio",
     "db:import-infra": "tsx prisma/import-infrastructure-data.ts",
     "db:migrate:postgres": "tsx scripts/migrate-sqlite-to-postgres.ts",
-    "iaac": "tsx scripts/iaac.ts"
+    "iaac": "tsx scripts/iaac.ts",
+    "openapi:generate": "tsx scripts/generate-openapi.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.13",
@@ -43,6 +44,7 @@
     "@types/node": "^24.19.5",
     "@types/nodemailer": "^8.0.2",
     "@types/ssh2": "^1.15.6",
+    "openapi-types": "^13.1.1",
     "prisma": "^7.10.1",
     "tsup": "^9.0.0",
     "tsx": "^4.23.16",
