@@ -67,6 +67,9 @@ services:
       LICENCIA_API_KEY: ${LICENCIA_API_KEY:-}
       LICENCIA_PUBLIC_KEY: ${LICENCIA_PUBLIC_KEY:-}
       LICENCIA_LICENSE_KEY: ${LICENCIA_LICENSE_KEY:-}
+      # Enterprise tree (ee/). Opt-in: unset means core-only. See docs/open-core.md.
+      ENTERPRISE_ENABLED: ${ENTERPRISE_ENABLED:-false}
+      ENTERPRISE_REQUIRE: ${ENTERPRISE_REQUIRE:-false}
 
       # ── Passed through from .env only when set ────────────────────────────
       # A bare key (no value) forwards the variable if .env or the shell sets

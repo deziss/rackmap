@@ -28,7 +28,7 @@ const { encryptPasswordWithVault } = await import("../services/vault.service.js"
 const BASE = "/api/v1/rotation";
 const LICENSE_ID = 1;
 
-const app = createApp();
+const app = await createApp();
 
 async function setLicenseTier(tier: "pro" | "free") {
   const expiresAt = new Date(Date.now() + 365 * 24 * 3600 * 1000);
@@ -128,11 +128,15 @@ describe("rotation policy CRUD", () => {
   });
 
   it("lists the policy (policies + host-centric server view) and rejects a second policy for the same host", async () => {
-    const listRes = await req(adminCookie, "/policies?page=1&pageSize=50");
+    // Scoped to our host: the list is host-centric (`total` counts servers with
+    // deletedAt:null, not policies) and hostname-ordered, so a bare page-1
+    // assertion only holds on a pristine DB. With other suites' hosts present
+    // mid-suite, both `total` and page membership drift.
+    const listRes = await req(adminCookie, "/policies?page=1&pageSize=50&search=rot-legacy-01");
     expect(listRes.status).toBe(200);
     const page = (await listRes.json()) as RotationPolicyPage;
     expect(page.total).toBe(1);
-    expect(page.items.map((p) => p.id)).toContain(policyId);
+    expect(page.items.map((p) => p.id)).toEqual([policyId]);
 
     const serversRes = await req(adminCookie, "/servers");
     expect(serversRes.status).toBe(200);
