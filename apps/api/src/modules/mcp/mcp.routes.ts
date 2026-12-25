@@ -397,6 +397,20 @@ export const mcpRoutes = new Hono()
       if (parsed.length === 0) {
         return c.json(rpcError(null, -32600, "Invalid Request: batch must not be empty"));
       }
+      // Rejected before dispatch: `Promise.all` over an unbounded array turns one
+      // HTTP request into that many concurrent tool calls, each of which may open
+      // SSH sessions or queue runbook work. MCP_MAX_JSON_BYTES caps the body, not
+      // the concurrency, so a batch of small calls slipped straight through.
+      if (parsed.length > env.MCP_MAX_BATCH_SIZE) {
+        return c.json(
+          rpcError(
+            null,
+            -32600,
+            `Invalid Request: batch of ${parsed.length} exceeds MCP_MAX_BATCH_SIZE (${env.MCP_MAX_BATCH_SIZE})`,
+          ),
+          413,
+        );
+      }
       const responses = (await Promise.all(parsed.map((one) => dispatchRpc(one, c)))).filter((r) => r !== NOTIFICATION);
       if (responses.length === 0) return c.body(null, 202);
       return c.json(responses);

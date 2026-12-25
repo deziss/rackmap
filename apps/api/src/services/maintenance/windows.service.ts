@@ -161,8 +161,11 @@ export async function assertTenantTargets(input: WindowWriteInput, tenantId: num
   const serviceIds = [...new Set(input.targets.filter((t) => t.kind === "service").map((t) => t.targetId))];
   if (serverIds.length === 0 && serviceIds.length === 0) return;
   const [srv, svc] = await Promise.all([
-    serverIds.length ? prisma.server.count({ where: { id: { in: serverIds }, tenantId } }) : 0,
-    serviceIds.length ? prisma.service.count({ where: { id: { in: serviceIds }, tenantId } }) : 0,
+    // A soft-deleted host must not stay bindable: without `deletedAt: null` the
+    // count matched and a window could be aimed at a decommissioned server,
+    // which then silences alerts for an address that no longer exists.
+    serverIds.length ? prisma.server.count({ where: { id: { in: serverIds }, tenantId, deletedAt: null } }) : 0,
+    serviceIds.length ? prisma.service.count({ where: { id: { in: serviceIds }, tenantId, deletedAt: null } }) : 0,
   ]);
   if (srv !== serverIds.length || svc !== serviceIds.length) {
     throw validationError("One or more selected servers/services no longer exist");

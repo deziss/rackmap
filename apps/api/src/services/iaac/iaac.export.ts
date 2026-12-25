@@ -249,9 +249,15 @@ export async function exportRackmap(query: IacExportQuery): Promise<string> {
     .map((l) => ({ name: l.name }));
 
   // Windows: exported whole (they are small); targets map back to names.
+  //
+  // `deletedAt: null` on servers and services: the loop below promises that
+  // "a window pointing at a deleted row is exported without that target", but a
+  // soft-deleted row is still a row, so without the filter its hostname was
+  // resolved and written into the file anyway — and re-applying that plan would
+  // re-point a maintenance window at a host the operator had decommissioned.
   const [targetServers, targetServices, targetTags] = await Promise.all([
-    prisma.server.findMany({ select: { id: true, hostname: true } }),
-    prisma.service.findMany({ select: { id: true, serviceName: true } }),
+    prisma.server.findMany({ where: { deletedAt: null }, select: { id: true, hostname: true } }),
+    prisma.service.findMany({ where: { deletedAt: null }, select: { id: true, serviceName: true } }),
     prisma.tag.findMany({ select: { id: true, name: true } }),
   ]);
   const serverNameById = new Map(targetServers.map((s) => [s.id, s.hostname]));

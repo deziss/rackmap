@@ -1,0 +1,42 @@
+# Licensing metadata shipped in the image.
+#
+# The API image contains three differently-licensed trees: the AGPL-3.0-only core
+# (apps/api, packages/shared, packages/*), the proprietary `ee/` tree under its own
+# commercial terms, and every runtime dependency. AGPL-3.0 section 13 obliges anyone
+# who conveys the program to also make the Corresponding Source available, and the
+# practical way an operator (or their compliance team) discovers that obligation is
+# the license text sitting next to the binary they just pulled. Without it, the only
+# place the terms appear is the GitHub repo, and someone using an image digest with
+# no idea which tag it came from has no way to find it.
+#
+# This file states the terms and points at the source; it does not restate or
+# modify them.
+
+RackMap
+=======
+
+Core (apps/api, packages/*)
+  Copyright (C) RackMap contributors
+  AGPL-3.0-only -- see LICENSE in this directory, or
+  <https://www.gnu.org/licenses/agpl-3.0.txt>
+
+Enterprise extensions (ee/)
+  Proprietary. See ee/LICENSE. Requires a valid licence key; redistributing
+  this tree outside those terms is not permitted.
+  Not present in the RackMap web image, which builds only AGPL source; this
+  file is shipped in both images and describes that tree only where it exists.
+
+Third-party dependencies
+  Each keeps its own licence. `pnpm licenses list` (run from a source
+  checkout) enumerates them; the installed trees are in
+  /app/node_modules and /app/*/node_modules in this image.
+
+Corresponding Source for this image
+  <https://github.com/deziss/rackmap>
+
+  Which revision: images are additionally tagged `sha-<short-sha>` by
+  .github/workflows/docker-publish.yml, and OCI label
+  `org.opencontainers.image.source` names the repository. If this container was
+  reached by digest with no tag available, ask whoever deployed it for the tag or
+  request the source under AGPL-3.0 section 13, which the licence obliges them to
+  supply.

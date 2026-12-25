@@ -57,6 +57,18 @@ Upgrading between versions — including the 0.8.x and SQLite jumps — is
    terminal path WebSocket upgrade headers, and allow long reads: RackMap's own Nginx gives the terminal 24 hours and
    host actions such as patch apply 30 minutes.
 
+   The bundled Nginx sets the security response headers itself — CSP (with no `'unsafe-inline'` in `script-src`),
+   `frame-ancestors 'self'`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` — from
+   `apps/web/nginx-headers.conf`, and hides the Nginx version. **If you put your own proxy in front and add headers
+   there, do not simply re-declare them**: the CSP in particular must stay identical, or the stricter of the two wins
+   and a policy you did not test breaks the console. `frame-ancestors` is the one not to drop — without it any site a
+   signed-in operator visits can iframe the console and drive a clickjacked password reveal or root command.
+
+   Set `TRUST_PROXY=true` only on the API, and only for the hop you control, so audit rows and rate-limit buckets
+   record the real client (see [docs/CONFIGURATION.md](CONFIGURATION.md) and
+   [docs/SECURITY.md](SECURITY.md#5-threat-model-in-the-projects-own-words)). A wrong value here lets any caller pick
+   its own recorded IP and mint fresh throttling buckets.
+
 **External PostgreSQL.** Set `DOCKER_DATABASE_URL=postgresql://rackmap:<password>@db.example.com:5432/rackmap`. The
 bundled `postgres` service still starts and still needs `POSTGRES_PASSWORD`, but the API does not use it.
 

@@ -4,7 +4,7 @@ import { STATUS_PAGE_SLUG_PATTERN } from "@inv/shared";
 import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { fixedWindowCounter, rateLimit, callerIdentity } from "../../middleware/rate-limit.js";
-import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { getAuditCtx, writeAuditBestEffort } from "../../lib/audit.js";
 import { STATUS_PAGE_SELECT, buildPublicPage, hashStatusPageToken, type StatusPageRow } from "../../services/status-page.service.js";
 
 /**
@@ -82,15 +82,13 @@ const denialAuditBudget = fixedWindowCounter({ windowMs: MINUTE_MS, max: 1 });
 function hidden(c: Context, slug: string, reason: "missing" | "disabled" | "token") {
   const key = `${callerIdentity(c)}|${slugHash(c)}|${reason}`;
   if (denialAuditBudget.hit(key).allowed) {
-    void writeAuditDirect({
+    writeAuditBestEffort({
       ctx: getAuditCtx(c),
       category: "security",
       action: "status_page.access_denied",
       entity: "StatusPage",
       entityId: slug.slice(0, 60),
       after: { reason },
-    }).catch(() => {
-      /* never fail a request because the audit write failed */
     });
   }
   return c.json({ error: { code: "NOT_FOUND", message: "Status page not found" } }, 404);

@@ -41,6 +41,7 @@ import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAudit, writeAuditDirect } from "../../lib/audit.js";
+import { activeTenantId, tenantWhere } from "../../lib/tenant.js";
 import { AppError, validationError } from "../../lib/errors.js";
 import { assertFeatureEnabled } from "../../services/license.service.js";
 import {
@@ -116,7 +117,11 @@ rotationRoutes.get(
   zValidator("query", ListRotationPoliciesQuerySchema),
   async (c) => {
     const q = c.req.valid("query");
-    const where: Prisma.ServerWhereInput = { deletedAt: null };
+    // T4-MSP: this list runs against Server, so it scopes against Server. Every
+    // other list in the product gets this from `tenantWhere`; rotation shipped
+    // without it, which let one tenant enumerate (and then target) every other
+    // tenant's hosts.
+    const where: Prisma.ServerWhereInput = { deletedAt: null, ...(await tenantWhere(c)) };
     if (q.search) {
       where.OR = [
         { hostname: { contains: q.search, mode: "insensitive" } },
@@ -170,7 +175,7 @@ rotationRoutes.get(
  */
 rotationRoutes.get("/servers", readGuard, async (c) => {
   const search = c.req.query("search");
-  const where: Prisma.ServerWhereInput = { deletedAt: null };
+  const where: Prisma.ServerWhereInput = { deletedAt: null, ...(await tenantWhere(c)) };
   if (search) {
     where.OR = [
       { hostname: { contains: search, mode: "insensitive" } },
@@ -275,9 +280,9 @@ rotationRoutes.post("/policies", manageGuard, zValidator("json", UpsertRotationP
   await assertFeatureEnabled("credential_rotation");
   const body = c.req.valid("json");
 
-  const server = await prisma.server.findUnique({
-    where: { id: body.serverId },
-    select: { id: true, hostname: true, deletedAt: true },
+  const server = await prisma.server.findFirst({
+    where: { id: body.serverId, ...(await tenantWhere(c)) },
+    select: { id: true, hostname: true, deletedAt: true, tenantId: true },
   });
   if (!server || server.deletedAt) {
     throw new AppError("NOT_FOUND", `Server ${body.serverId} does not exist.`, 404);
@@ -291,6 +296,10 @@ rotationRoutes.post("/policies", manageGuard, zValidator("json", UpsertRotationP
   try {
     created = await prisma.rotationPolicy.create({
       data: {
+        // Stamped from the host, never from the request: the policy belongs to
+        // whichever tenant owns the server it covers (the column defaults to 1,
+        // so omitting it silently filed every tenant's policy under tenant 1).
+        tenantId: server.tenantId,
         serverId: body.serverId,
         policyType: body.policyType,
         scheduleCron: body.scheduleCron,

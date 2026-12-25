@@ -123,6 +123,9 @@ COPY apps/api/package.json ./apps/api/package.json
 COPY apps/api/src ./apps/api/src
 COPY --chmod=755 apps/api/entrypoint.sh ./apps/api/entrypoint.sh
 COPY ee ./ee
+COPY LICENSE ./LICENSE
+COPY ee/LICENSE ./ee/LICENSE
+COPY LICENSE-image.txt ./LICENSE.txt
 
 # tsx must be importable before node evaluates the entry point, and the
 # ee/api packages resolve TypeScript sources rather than a bundle.

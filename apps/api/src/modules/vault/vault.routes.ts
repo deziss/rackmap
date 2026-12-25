@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { getVaultSessionToken } from "../../lib/vault-session.js";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { requireSession } from "../../middleware/session.js";
@@ -15,22 +16,6 @@ import {
   unlockVaultGlobal,
   lockVaultGlobal,
 } from "../../services/vault.service.js";
-
-/**
- * Identify the caller's vault session.
- *
- * Returns the raw Better Auth session cookie value, which vault.service.ts hashes before
- * using it as a key. There is deliberately no shared fallback bucket: a request we cannot
- * attribute to one session gets no vault session at all (requireSession has already proven
- * the caller is authenticated, so this only trips on an unexpected cookie shape).
- */
-function getSessionToken(c: any): string | null {
-  // Better-auth uses cookie better-auth.session_token (or __Secure-better-auth.session_token)
-  const cookies = c.req.header("cookie") || "";
-  const match = cookies.match(/better-auth\.session_token=([^;]+)/);
-  if (match && match[1]) return match[1];
-  return null;
-}
 
 function noSessionTokenResponse(c: any) {
   return c.json(
@@ -49,8 +34,8 @@ export const vaultRoutes = new Hono()
 
   // GET /vault/status
   .get("/status", async (c) => {
-    const token = getSessionToken(c);
-    const status = await getVaultStatus(token ?? undefined);
+    const token = getVaultSessionToken(c);
+    const status = await getVaultStatus(token);
     return c.json(status);
   })
 
@@ -61,7 +46,7 @@ export const vaultRoutes = new Hono()
     zValidator("json", VaultInitInput),
     async (c) => {
       const { passphrase } = c.req.valid("json");
-      const token = getSessionToken(c);
+      const token = getVaultSessionToken(c);
       if (!token) return noSessionTokenResponse(c);
       const user = c.get("user");
       try {
@@ -86,7 +71,7 @@ export const vaultRoutes = new Hono()
     zValidator("json", VaultUnlockInput),
     async (c) => {
       const { passphrase } = c.req.valid("json");
-      const token = getSessionToken(c);
+      const token = getVaultSessionToken(c);
       if (!token) return noSessionTokenResponse(c);
       const user = c.get("user");
       try {
@@ -162,7 +147,7 @@ export const vaultRoutes = new Hono()
     zValidator("json", VaultResetInput),
     async (c) => {
       const { newPassphrase, currentPassphrase, forceDestroy } = c.req.valid("json");
-      const token = getSessionToken(c);
+      const token = getVaultSessionToken(c);
       if (!token) return noSessionTokenResponse(c);
       const user = c.get("user");
 
@@ -193,7 +178,7 @@ export const vaultRoutes = new Hono()
 
   // POST /vault/lock
   .post("/lock", async (c) => {
-    const token = getSessionToken(c);
+    const token = getVaultSessionToken(c);
     if (!token) return noSessionTokenResponse(c);
     const user = c.get("user");
     const result = lockVault(token);

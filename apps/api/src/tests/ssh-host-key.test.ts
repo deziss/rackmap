@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 import { prisma } from "../db.js";
+import { env, EnvSchema } from "../env.js";
 import {
   createHostVerifier,
   normalizeHost,
@@ -184,18 +185,47 @@ describe("ssh-host-key.service", () => {
       expect(errorSpy).toHaveBeenCalled();
     });
 
-    it("WARNS but accepts under accept-any", async () => {
+    // A changed key is the one signal that means "someone is intercepting your
+    // credentials", and this codebase answers keyboard-interactive with the
+    // plaintext password — so `accept-any` on its own must still refuse. Accepting
+    // a mismatch requires the second, explicit opt-in.
+    it("is REJECTED under accept-any alone (no repin opt-in)", async () => {
+      env.SSH_HOST_KEY_ALLOW_REPIN = false;
       const verdict = await verifyHostKey({ host: HOST, port: PORT, keyBlob: ED25519_B, serverId: 3, policy: "accept-any" });
 
-      expect(verdict.accepted).toBe(true);
+      expect(verdict.accepted).toBe(false);
       expect(verdict.decision).toBe("mismatch");
-      expect(verdict.knownFingerprint).toBe(ED25519_A_FINGERPRINT);
       expect(verdict.message).toContain("SSH HOST KEY CHANGED");
-      expect(verdict.message).toContain("ALLOWED anyway");
-      expect(verdict.message).toContain("switch to tofu");
-      // Loud: it goes to console.error, not console.log.
-      expect(errorSpy).toHaveBeenCalled();
-      expect(String(errorSpy.mock.calls[0]?.[0])).toContain("SSH HOST KEY CHANGED");
+      expect(verdict.message).toContain("REFUSED");
+    });
+
+    it("accepts only with the explicit SSH_HOST_KEY_ALLOW_REPIN escape hatch, and says so", async () => {
+      env.SSH_HOST_KEY_ALLOW_REPIN = true;
+      try {
+        const verdict = await verifyHostKey({ host: HOST, port: PORT, keyBlob: ED25519_B, serverId: 3, policy: "accept-any" });
+
+        expect(verdict.accepted).toBe(true);
+        expect(verdict.decision).toBe("mismatch");
+        expect(verdict.knownFingerprint).toBe(ED25519_A_FINGERPRINT);
+        expect(verdict.message).toContain("SSH HOST KEY CHANGED");
+        expect(verdict.message).toContain("ALLOWED anyway");
+        expect(verdict.message).toContain("SSH_HOST_KEY_ALLOW_REPIN=true");
+        // Loud: it goes to console.error, not console.log.
+        expect(errorSpy).toHaveBeenCalled();
+        expect(String(errorSpy.mock.calls[0]?.[0])).toContain("SSH HOST KEY CHANGED");
+      } finally {
+        env.SSH_HOST_KEY_ALLOW_REPIN = false;
+      }
+    });
+
+    it("still refuses a mismatch under accept-any when repin is set (tofu wins)", async () => {
+      env.SSH_HOST_KEY_ALLOW_REPIN = true;
+      try {
+        const verdict = await verifyHostKey({ host: HOST, port: PORT, keyBlob: ED25519_B, policy: "tofu" });
+        expect(verdict.accepted).toBe(false);
+      } finally {
+        env.SSH_HOST_KEY_ALLOW_REPIN = false;
+      }
     });
 
     it("never self-heals the pinned row, under either policy", async () => {
@@ -267,11 +297,24 @@ describe("ssh-host-key.service", () => {
       expect(verdicts[0]?.message).toContain("SSH HOST KEY CHANGED");
     });
 
-    it("answers true for a changed key under accept-any", async () => {
+    it("answers false for a changed key under accept-any without the repin opt-in", async () => {
+      env.SSH_HOST_KEY_ALLOW_REPIN = false;
       await verifyHostKey({ host: HOST, port: PORT, keyBlob: ED25519_A, policy: "accept-any" });
       const verifier = createHostVerifier({ host: HOST, port: PORT, policy: "accept-any" });
       const permitted = await new Promise<boolean>((resolve) => verifier(ED25519_B, resolve));
-      expect(permitted).toBe(true);
+      expect(permitted).toBe(false);
+    });
+
+    it("answers true for a changed key only with accept-any + SSH_HOST_KEY_ALLOW_REPIN", async () => {
+      env.SSH_HOST_KEY_ALLOW_REPIN = true;
+      try {
+        await verifyHostKey({ host: HOST, port: PORT, keyBlob: ED25519_A, policy: "accept-any" });
+        const verifier = createHostVerifier({ host: HOST, port: PORT, policy: "accept-any" });
+        const permitted = await new Promise<boolean>((resolve) => verifier(ED25519_B, resolve));
+        expect(permitted).toBe(true);
+      } finally {
+        env.SSH_HOST_KEY_ALLOW_REPIN = false;
+      }
     });
 
     it("answers exactly once even if ssh2 is called back twice", async () => {
@@ -287,4 +330,54 @@ describe("ssh-host-key.service", () => {
       expect(answers).toEqual([true]);
     });
   });
+
+  // An unavailable key store must not become a way to route credentials around
+  // verification. The same failure also prevents the caller from reading the
+  // server's own stored credential, so refusing costs nothing real.
+  describe("store unavailable", () => {
+    it("fails closed for both policies and reports decision=error", async () => {
+      const findUnique = prisma.sshHostKey.findUnique;
+      (prisma.sshHostKey as unknown as { findUnique: unknown }).findUnique = async () => {
+        throw new Error("pool timeout");
+      };
+      try {
+        for (const policy of ["tofu", "accept-any"] as const) {
+          const verdict = await verifyHostKey({ host: `10.98.0.${policy === "tofu" ? 1 : 2}`, port: PORT, keyBlob: ED25519_A, policy });
+          expect(verdict.decision).toBe("error");
+          expect(verdict.accepted).toBe(false);
+          expect(verdict.message).toContain("store unavailable");
+        }
+      } finally {
+        (prisma.sshHostKey as unknown as { findUnique: unknown }).findUnique = findUnique;
+      }
+    });
+
+    it("fails closed even with the repin hatch set, unless accept-any is explicit", async () => {
+      env.SSH_HOST_KEY_ALLOW_REPIN = true;
+      const findUnique = prisma.sshHostKey.findUnique;
+      (prisma.sshHostKey as unknown as { findUnique: unknown }).findUnique = async () => {
+        throw new Error("pool timeout");
+      };
+      try {
+        const tofu = await verifyHostKey({ host: "10.98.0.3", port: PORT, keyBlob: ED25519_A, policy: "tofu" });
+        expect(tofu.accepted).toBe(false);
+        const loose = await verifyHostKey({ host: "10.98.0.4", port: PORT, keyBlob: ED25519_A, policy: "accept-any" });
+        expect(loose.accepted).toBe(true);
+      } finally {
+        (prisma.sshHostKey as unknown as { findUnique: unknown }).findUnique = findUnique;
+        env.SSH_HOST_KEY_ALLOW_REPIN = false;
+      }
+    });
+  });
+
+  // Regression guard for the shipped configuration: an operator who sets nothing
+  // must land on the fail-closed settings, not on a documented-but-unenforced
+  // recommendation.
+  describe("shipped defaults", () => {
+    it("defaults SSH_HOST_POLICY to tofu and the repin hatch to off", () => {
+      expect(EnvSchema.shape.SSH_HOST_POLICY.parse(undefined)).toBe("tofu");
+      expect(EnvSchema.shape.SSH_HOST_KEY_ALLOW_REPIN.parse(undefined)).toBe(false);
+    });
+  });
+
 });

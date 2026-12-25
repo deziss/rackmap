@@ -15,7 +15,7 @@ import { env } from "../../env.js";
 import { requireSession } from "../../middleware/session.js";
 import { callerIdentity, rateLimit } from "../../middleware/rate-limit.js";
 import { requirePermission } from "../../middleware/require-permission.js";
-import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { getAuditCtx, writeAuditBestEffort } from "../../lib/audit.js";
 import { forbidden, notFound, validationError } from "../../lib/errors.js";
 import type { Prisma } from "@prisma/client";
 import { applyByDocument, applyByPlanId } from "../../services/iaac/iaac.apply.js";
@@ -159,7 +159,7 @@ export const iaacRoutes = new Hono()
       const { doc, warnings, prune } = readDocument(body);
       const result = await buildPlan(doc, { prune });
       const { planId } = await savePlanRecord({ doc, prune, requestedByEmail: getAuditCtx(c).actorEmail ?? null });
-      void writeAuditDirect({
+      writeAuditBestEffort({
         ctx: getAuditCtx(c),
         category: "data",
         action: "iaac.plan",
@@ -209,7 +209,7 @@ export const iaacRoutes = new Hono()
     featureEnabled();
     const query = c.req.valid("query");
     const text = await exportRackmap(query);
-    void writeAuditDirect({
+    writeAuditBestEffort({
       ctx: getAuditCtx(c),
       category: "data",
       action: "iaac.export",

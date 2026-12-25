@@ -82,6 +82,29 @@ export async function writeAuditDirect(args: WriteAuditArgs) {
   return writeAudit(args);
 }
 
+/**
+ * Fire-and-forget audit write that cannot take the process down.
+ *
+ * Audit is deliberately off the request's critical path (a slow audit insert must
+ * not hold a terminal open), but the old `void writeAuditDirect(...)` shape meant
+ * a pool timeout or FK error surfaced as an *unhandled rejection*, which on Node
+ * 22 aborts the process: a transient DB blip while an SSH session closed killed
+ * every live terminal, scheduler and dispatcher. Failures are logged with enough
+ * context to reconstruct the row by hand instead.
+ *
+ * Only use this where losing the row is acceptable. Anything a user is told
+ * happened should `await writeAudit(...)`.
+ */
+export function writeAuditBestEffort(args: WriteAuditArgs): void {
+  void writeAudit(args).catch((err: unknown) => {
+    console.error(
+      `[audit] DROPPED ${args.category ?? "?"}.${args.action ?? "?"}` +
+        `${args.entity ? ` ${args.entity}#${args.entityId ?? "?"}` : ""}: ` +
+        `${(err as Error)?.message ?? String(err)}`,
+    );
+  });
+}
+
 export function getAuditCtx(c: { req: { header: (k: string) => string | undefined }; get: (k: string) => unknown }): AuditCtx {
   const user = c.get("user") as { id?: string; email?: string } | undefined;
   // T4-MSP: pick up the resolved tenant lazily — routes that scoped their

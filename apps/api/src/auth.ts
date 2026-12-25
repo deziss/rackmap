@@ -6,7 +6,7 @@ import { resolveSignInEnforcement, resolveSignInEnforcementAfter } from "./lib/e
 import { prisma } from "./db.js";
 import { env } from "./env.js";
 import { ac, roles } from "@inv/shared";
-import { writeAuditDirect } from "./lib/audit.js";
+import { writeAuditBestEffort, writeAuditDirect } from "./lib/audit.js";
 import { signInAccountKey, signInAccountLimit } from "./middleware/rate-limit.js";
 
 // Better Auth otherwise infers the cookie "secure" flag from baseURL. Set it explicitly so an
@@ -50,7 +50,7 @@ function signInAccountRateLimit(ctx: any): void {
 
   if (hit.firstRejection) {
     const normalized = email.trim().toLowerCase();
-    void writeAuditDirect({
+    writeAuditBestEffort({
       ctx: {
         actorId: null,
         actorEmail: normalized,
@@ -65,8 +65,6 @@ function signInAccountRateLimit(ctx: any): void {
         limit: signInAccountLimit.max,
         windowMs: signInAccountLimit.windowMs,
       },
-    }).catch(() => {
-      /* never fail a request because the audit write failed */
     });
   }
 

@@ -589,6 +589,26 @@ describe("small correctness helpers", () => {
     expect(cidrOf("")).toBeUndefined();
   });
 
+  it("pins whole addresses only, in the spelling getClientIp produces", () => {
+    // `source-address` is a critical option on a credential: a pin built from
+    // anything other than a complete address is wrong in whichever direction it
+    // errs, so anything ambiguous has to yield no pin (the caller then refuses
+    // to sign rather than issuing an un-pinned or mis-pinned certificate).
+    expect(cidrOf("::1")).toBe("::1/128");
+    expect(cidrOf("fe80::1")).toBe("fe80::1/128");
+    expect(cidrOf("2001:0db8:0000:0000:0000:0000:0000:0001")).toBe("2001:db8::1/128");
+    // The socket on a dual-stack listener reports IPv4 peers this way.
+    expect(cidrOf("::ffff:203.0.113.9")).toBe("203.0.113.9/32");
+    expect(cidrOf("fe80::1%eth0")).toBe("fe80::1/128");
+
+    // Rejected: not addresses at all, or not *complete* ones. The `2001:db8`
+    // case used to produce a /128 pin for a fragment, and `010.1.1.1` used to be
+    // pinned while some resolvers read it as octal.
+    for (const bad of ["2001:db8", "010.1.1.1", "1.2.3", "256.1.1.1", "unknown", "1.2.3.4:80", "::1/24"]) {
+      expect(cidrOf(bad), bad).toBeUndefined();
+    }
+  });
+
   it("labels certificate times without inventing a precision it does not have", () => {
     const d = new Date("2026-12-17T19:59:00Z");
     expect(certificateTimeLabel(d)).toMatch(/2026/);

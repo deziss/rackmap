@@ -5,6 +5,131 @@ All notable changes to RackMap are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] — 2026-12-25
+
+**Security release. Upgrading is recommended for all deployments.** A full review
+of the codebase — code quality, security, and compliance/governance — found two
+critical and three high-severity issues, all now fixed and covered by tests.
+Nothing here required a database migration.
+
+**Action required on upgrade — see "Breaking defaults" below.** One shipped default
+changed and two response-header behaviours are new; both can affect a working
+deployment that was not configured for them.
+
+### Security
+- **Client IP was forgeable (`X-Forwarded-For`).** The left-most entry of the
+  header chain was taken as the caller's address. `nginx` appends the real peer
+  (`$proxy_add_x_forwarded_for`), so the left-most entry is whatever the client
+  typed. That value keys the sign-in and vault-reveal rate limiters, is recorded
+  as the actor address in every audit row, and pins issued SSH CA certificates
+  when `requireSourceIp` is set — so anyone could attribute an action to an
+  innocent host, rotate the header to mint unlimited throttling buckets, and
+  shift the source-IP boundary of a credential. The **right-most** entry is now
+  used, `TRUSTED_PROXY_CIDRS` is honoured properly (IPv4, IPv6, CIDR,
+  IPv4-mapped), and hops are peeled right-to-left so a CDN-then-nginx chain
+  resolves to the actual client instead of the CDN's egress.
+- **Constant vault-key bucket for unattributable requests.** Two duplicated
+  helpers fell back to the literal `"anonymous"` as the vault session token when
+  no session cookie was present. That hashes to a fixed, publicly derivable
+  bucket shared by every unattributable request, so a DEK stored under it is
+  usable by all of them. Replaced by a single `getVaultSessionToken()` that
+  returns `undefined`, with no placeholder available to hash.
+- **No Content-Security-Policy and no frame protection.** The console — whose
+  ordinary affordances are "show this host's root password" and "run this as
+  root" — sent no CSP and no `frame-ancestors`, so any site a signed-in operator
+  visited could iframe it and drive a clickjacked reveal or command. The bundled
+  Nginx now sends CSP (`script-src` has **no** `'unsafe-inline'`),
+  `frame-ancestors 'self'`, `X-Content-Type-Options`, `Referrer-Policy`, and
+  `Permissions-Policy`, and stops advertising its version. Verified in headless
+  Chrome against the production bundle, not merely inspected.
+- **Licence server cap was not enforced** on three of the paths that create a
+  server: direct create, spreadsheet import, and cloud sync. `assertCanAddServer`
+  now runs on all of them, per row on import and per instance on sync (reported
+  in the sync result rather than aborting the run). Unlimited (`-1`) is honoured.
+- **`sortBy` reached Prisma `orderBy` unvalidated** on the server list, so an
+  unknown key produced a 500. A field allowlist now ignores anything else.
+- **Unbounded JSON-RPC batches** on the MCP endpoint. `MCP_MAX_BATCH_SIZE`
+  (default 10) caps members per request, rejected before any member dispatches —
+  the body-size cap alone still permitted dozens of small calls per request.
+- **Prisma failures surfaced as 500** and echoed database internals. Mapped to
+  409 / 400 / 404 as appropriate, naming a column rather than a table, with
+  anything genuinely unexpected still a 500.
+- **Public status pages kept publishing soft-deleted servers and services**, and
+  the IaC export and maintenance-window target checks read deleted rows. All
+  filtered on `deletedAt`.
+- **Compliance policy names could be squatted.** A soft-deleted policy kept its
+  unique name, so anyone who learned it could claim it; deletion now releases the
+  name, matching the existing `deleteRunbook()` convention. No schema change.
+- **`revealRotationPrivateKey()` removed.** A live decrypt primitive for a key the
+  rotation engine only ever writes; unreachable, but it should not have existed.
+- **SSH host-key pinning got its own hardening** as a side effect of the IP work:
+  `cidrOf()` accepted the fragment `2001:db8` as a complete `/128` pin, pinned
+  `010.1.1.1` (octal to some resolvers), and rejected the canonical `::1`. On a
+  dual-stack listener the peer arrives as `::ffff:1.2.3.4`, whose dots produced no
+  pin at all, so IP-pinned certificate issuance failed closed with a misleading
+  "could not determine client IP". Both `getClientIp` and `cidrOf` now share one
+  strict parser.
+
+### Breaking defaults
+1. **`SSH_HOST_POLICY` now defaults to `tofu` instead of `accept-any`.** The old
+   default was a MITM-by-default posture on the wire to your fleet until an
+   operator happened to read the hardening checklist — and this product answers
+   `keyboard-interactive` with the decrypted root password, so accepting a changed
+   key hands credentials to whoever is intercepting. Behaviour is unchanged if you
+   already set the value explicitly. **If you upgraded previously and never pinned
+   your hosts, set `SSH_HOST_POLICY=accept-any` for one full contact cycle, review
+   the pins, then return to `tofu`** — flipping straight to `tofu` with an empty
+   pin store pins whatever answers first, impostor included. The full procedure is
+   in [docs/CONFIGURATION.md](docs/CONFIGURATION.md). `SSH_HOST_KEY_ALLOW_REPIN`
+   (default `false`) is the escape hatch inside `accept-any`.
+2. **Client-IP answers are canonicalised.** Rate-limit buckets, audit rows and
+   cert pins now see one spelling per host (`fe80::1`, `2001:db8::1`,
+   `1.2.3.4`) rather than the caller's own. Two visible consequences: existing
+   throttle buckets keyed on an old spelling start fresh (a window of looser
+   limiting, not tighter), and **a request that arrives with no socket peer address
+   is reported as `unknown` instead of trusting its forwarded header**. The latter
+   fails closed: an SSH CA that pins to the requesting IP refuses to sign rather
+   than pinning a header nobody vouched for. If a legitimate path of yours relies
+   on forwarded headers with no peer (a unix-socket upstream), configure
+   `TRUSTED_PROXY_CIDRS` for the real hop.
+3. **Static assets and every document now carry security headers.** If you serve
+   the web image behind your own proxy and add headers there, keep the CSP
+   identical rather than adding a second, stricter one.
+
+### Added
+- `MCP_MAX_BATCH_SIZE`, `SHUTDOWN_DRAIN_MS` (graceful-shutdown drain so in-flight
+  audit rows and the SSH session row land before the pool closes), and
+  `SSH_HOST_KEY_ALLOW_REPIN`. All three documented.
+- `SECURITY-REVIEW.md` — this review, its findings, and the list of reported
+  issues that turned out to be false on inspection, so they are not "fixed" again.
+- `LICENSE-image.txt` shipped in both images with the Corresponding-Source offer
+  the AGPL requires of a distributed binary.
+- Tests: `client-ip` (intended behaviour) and `client-ip-adversarial` (30 hostile
+  inputs across both `TRUST_PROXY` modes and several CIDR configurations),
+  `error-translation`, `server-list-sort`, and `server-cap`.
+
+### Fixed
+- The import wizard reported **"Imported undefined servers"** and advanced to its
+  success screen on 403, 413 and 500 responses; it now reads `res.ok`.
+- The server detail page never displayed CPU cores — the extraction regex was
+  double-escaped and could not match.
+- The file browser's cache key ignored the "show hidden" flag, so toggling it
+  re-used the previous listing.
+- A theme read from `localStorage` at module scope could blank the entire app in
+  Safari private mode or any storage-disabled context; it now fails quietly.
+- `docker-compose.yml` now spells `TRUSTED_PROXY_CIDRS` as `${TRUSTED_PROXY_CIDRS:-}`
+  and explains when to set it. Behaviour is unchanged — a `KEY:`-only entry already
+  passes the value through from `.env` or the shell (verified, not assumed) — but the
+  bare form reads like a hard-coded empty value, and this is the one variable whose
+  omission decides whether the client IP can be forged, so it should read unambiguously.
+- `ci.yml` ran with the workflow token's default write permissions; the top-level
+  default is now `contents: read`.
+- `docs/CONFIGURATION.md` documented `TRUSTED_PROXY_CIDRS` as defaulting to
+  loopback plus RFC1918. It defaults to empty — and the documented default would
+  have been the unsafe choice, since those are the ranges a local attacker is in.
+- `docs/SECURITY.md` still listed "No OpenAPI spec" as an open item; the document
+  shipped in 1.8.0.
+
 ## [1.8.0] — 2026-12-22
 
 ### Added
@@ -2516,7 +2641,8 @@ First release prepared for public distribution. No breaking changes to the API o
 - CPU/RAM column handling and GPU field synchronization on update
 - Background polling hardened against invalid ports
 
-[Unreleased]: https://github.com/deziss/rackmap/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/deziss/rackmap/compare/v1.9.0...HEAD
+[1.9.0]: https://github.com/deziss/rackmap/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/deziss/rackmap/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/deziss/rackmap/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/deziss/rackmap/compare/v1.5.0...v1.6.0

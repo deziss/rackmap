@@ -1,7 +1,7 @@
 import type { Context, Next } from "hono";
 import { env } from "../env.js";
 import { getClientIp } from "../lib/client-ip.js";
-import { getAuditCtx, writeAuditDirect } from "../lib/audit.js";
+import { getAuditCtx, writeAuditBestEffort } from "../lib/audit.js";
 
 /**
  * Small, dependency-free, fixed-window rate limiter for the handful of
@@ -192,14 +192,12 @@ export function rateLimit(opts: RateLimitOptions) {
       c.header("X-RateLimit-Reset", resetAtSec);
       // Audit the first block per bucket only (see FixedWindowHit.firstRejection).
       if (hit.firstRejection) {
-        void writeAuditDirect({
+        writeAuditBestEffort({
           ctx: getAuditCtx(c),
           category: "security",
           action: "security.rate_limited",
           entity: "RateLimit",
           after: { route: `${c.req.method} ${c.req.path}`, limit: max, windowMs },
-        }).catch(() => {
-          /* never fail a request because the audit write failed */
         });
       }
 

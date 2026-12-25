@@ -154,7 +154,15 @@ export const filesKeys = {
   all: ["files"] as const,
   roots: () => ["files", "roots"] as const,
   defaults: () => ["files", "roots", "defaults"] as const,
-  list: (ident: string, dir: string, token?: string) => ["files", "list", ident, dir, token ?? ""] as const,
+  /**
+   * `hidden` is part of the identity of the result, not a modifier of it:
+   * `browseList` sends `?hidden=true`, which returns dotfiles. Keying without it
+   * meant the "show hidden" toggle re-ran the queryFn against a cache entry that
+   * already existed, so React Query served the previous (hidden-less) listing and
+   * the switch appeared to do nothing.
+   */
+  list: (ident: string, dir: string, token?: string, hidden = false) =>
+    ["files", "list", ident, dir, token ?? "", hidden ? "hidden" : ""] as const,
   stat: (ident: string, path: string) => ["files", "stat", ident, path] as const,
 };
 

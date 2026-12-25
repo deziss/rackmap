@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { assertCanAddServer, getLicenseStatus } from "../../services/license.service.js";
 import { prisma } from "../../db.js";
 import type { Prisma } from "@prisma/client";
 import { encryptSecret } from "../../lib/crypto.js";
@@ -79,6 +80,14 @@ export async function importServers(
   const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: null });
 
   const result: ImportResult = { total: rows.length, created: 0, skipped: 0, errors: [] };
+
+  // The licence cap normally lives inside `createServer` (server.service.ts),
+  // which this loop cannot use: it inserts in its own transaction with its own
+  // tenant and lookup resolution. Resolved once here because `getLicenseStatus`
+  // costs two queries, and the unlimited case (-1) then needs no per-row check at
+  // all on a 500-row sheet. Checked per row rather than up front because rows that
+  // turn out to be duplicates are skipped and must not consume headroom.
+  const licenceMaxServers = (await getLicenseStatus()).maxServers;
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i] as Record<string, unknown>;
@@ -162,6 +171,8 @@ export async function importServers(
       }
 
       if (!dryRun) {
+        if (licenceMaxServers !== -1) await assertCanAddServer();
+
         const [cloudProviderId, gpuTypeId, allocatedToId, locationId, serverTypeId] = await Promise.all([
           resolveOrCreate(prisma.cloudProvider, cloudProviderName),
           resolveOrCreate(prisma.gpuType, gpuTypeName),

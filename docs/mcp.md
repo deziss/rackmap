@@ -150,7 +150,7 @@ What the server implements, and what it consciously does not:
 | Errors | JSON-RPC family (`-32700` parse → HTTP 400, `-32600`, `-32601`, `-32602`) and MCP `isError: true` *results* for tool-domain failures (permission refusal, unreachable host) — a model can read and route around those; they are not transport faults. |
 | Rate limit | `tools/call`-only per-token budget (`MCP_MAX_CALLS_PER_MINUTE`; initialize/ping/tools-list spend nothing, so a liveness probe cannot starve). Exhaustion → HTTP 429 + JSON-RPC `-32003` + `Retry-After`. |
 | Body cap | `MCP_MAX_JSON_BYTES`, measured in bytes → 413. |
-| Batch | JSON-RPC batch arrays are honoured. |
+| Batch | JSON-RPC batch arrays are honoured, capped at `MCP_MAX_BATCH_SIZE` members (default 10) → 413 + `-32600` if exceeded, rejected before any member runs. The body cap alone cannot bound a batch: a 64 KB array still fits dozens of small calls, each opening a connection and dispatching a tool. |
 | Not implemented | Resources, prompts, roots, sampling, completion, `outputSchema`. Everything agent-relevant is a tool over live data; static "resources" would duplicate the REST API and rot. `structuredContent` is untyped on purpose so DTO evolution never breaks the protocol. |
 
 ## What the audit log shows

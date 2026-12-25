@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { generateId } from "better-auth";
 import { createRequire } from "node:module";
+import { env } from "../env.js";
 
 /**
  * T4-MSP guard COVERAGE (the brief's "test that iterates the route table to
@@ -83,6 +84,7 @@ async function cleanup() {
   await prisma.complianceCheckResult.deleteMany({ where: { policy: { tenantId: { in: COV_IDS } } } });
   await prisma.runbookHostResult.deleteMany({ where: { run: { tenantId: { in: COV_IDS } } } });
   await prisma.runbookRun.deleteMany({ where: { tenantId: { in: COV_IDS } } });
+  await prisma.rotationPolicy.deleteMany({ where: { tenantId: { in: COV_IDS } } });
   await prisma.runbook.deleteMany({ where: { tenantId: { in: COV_IDS } } });
   await prisma.alertDelivery.deleteMany({ where: { event: { tenantId: { in: COV_IDS } } } });
   await prisma.alertEvent.deleteMany({ where: { tenantId: { in: COV_IDS } } });
@@ -139,9 +141,14 @@ async function seedPair(tenantId: number, bag: Record<string, number>, tag: stri
   const page = await prisma.statusPage.create({
     data: { tenantId, name: `g2-page-${tag}`, slug: `g2-page-${tag}`, visibility: "public", components: { create: [{ kind: "server", serverId: srv.id, displayName: "Host" }] } },
   });
+  // Rotation policy on the host: its routes reach SSH and can change the host's
+  // login password, so cross-tenant access here is credential-grade.
+  const rot = await prisma.rotationPolicy.create({
+    data: { tenantId, serverId: srv.id, policyType: "deploy_keypair", scheduleCron: "0 3 * * *", timezone: "UTC", enabled: false },
+  });
   Object.assign(bag, {
     loc: loc.id, rack: rack.id, srv: srv.id, bmc: bmc.id, svc: svc.id, hb: hb.id,
-    ch: ch.id, win: win.id, rb: rb.id, run: run.id, scan: scan.id, cfg: cfg.id, pol: pol.id, page: page.id,
+    ch: ch.id, win: win.id, rb: rb.id, run: run.id, scan: scan.id, cfg: cfg.id, pol: pol.id, page: page.id, rot: rot.id,
   });
 }
 
@@ -172,6 +179,10 @@ beforeAll(async () => {
   });
   await seedPair(T1.id, F, "one");
   await seedPair(T2.id, G, "two");
+  // The /files probe would otherwise answer filesOff()'s 404 and be
+  // indistinguishable from the guard's 404. The seam under test is tenancy, and
+  // the guard runs before the feature switch either way.
+  env.FILES_ENABLED = true;
 }, 120_000);
 
 afterAll(async () => {
@@ -222,6 +233,11 @@ const COVERAGE: { guard: string; entity: string; cross: Probe; own: Probe }[] = 
   { guard: "heartbeat", entity: "heartbeat", cross: ["GET", `/api/v1/heartbeats/@G.hb}`], own: ["GET", `/api/v1/heartbeats/@F.hb}`] },
   { guard: "heartbeat", entity: "heartbeat pause (sub-path)", cross: ["POST", `/api/v1/heartbeats/@G.hb}/pause`], own: ["POST", `/api/v1/heartbeats/@F.hb}/pause`] },
   { guard: "serverId", entity: "compliance scan by server", cross: ["POST", `/api/v1/compliance/scan/@G.srv}`], own: ["POST", `/api/v1/compliance/scan/@F.srv}`] },
+  { guard: "rotationPolicy", entity: "rotation policy", cross: ["GET", `/api/v1/rotation/policies/@G.rot}`], own: ["GET", `/api/v1/rotation/policies/@F.rot}`] },
+  { guard: "rotationPolicy", entity: "rotation run (sub-path)", cross: ["POST", `/api/v1/rotation/policies/@G.rot}/run`], own: ["POST", `/api/v1/rotation/policies/@F.rot}/run`] },
+  // The route that changes the LOG IN PASSWORD on a host: without this guard a
+  // tenant's `rotation:rotate` holder could target another tenant's server.
+  { guard: "rotationServer", entity: "host password rotation", cross: ["POST", `/api/v1/rotation/servers/@G.srv}/password`], own: ["POST", `/api/v1/rotation/servers/@F.srv}/password`] },
 ];
 
 /** Resolve `@F.key` / `@G.key` placeholders at CALL time (fixtures are built
@@ -292,6 +308,31 @@ describe("2. every guard answers the seam's 404 for a foreign row — through ro
     // RBAC may still refuse (editor), but that is 403/400/200/... — never the
     // seam's 404. If this ever 404s, either the mount broke or the route moved.
     expect(res.status, path).not.toBe(404);
+  });
+});
+
+/**
+ * `/api/v1/files/servers/:id/sftp-setup` needs its own test rather than a
+ * COVERAGE row: with no `ServerSftpAccess` row seeded, the OWN-row probe also
+ * 404s (the route's "SFTP access" notFound), so `not.toBe(404)` can never hold,
+ * and provisioning a real account would run a root script over SSH. What is
+ * provable cheaply is the discriminator that matters — WHICH 404 answers. The
+ * guard's says "Server"; the route's, only reachable once tenancy passed, says
+ * "SFTP access". If the mount were removed, the foreign probe would answer like
+ * the own-row probe and this fails.
+ */
+describe("2b. files/servers/:id/sftp-setup is guarded by the server row", () => {
+  it("foreign host -> the guard's Server 404, not the route's own 404", async () => {
+    env.FILES_ENABLED = true;
+    const res = await asOne("GET", `/api/v1/files/servers/${G.srv}/sftp-setup`);
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as any)?.error?.message).toMatch(/Server/);
+  });
+
+  it("own host -> reaches the route, which 404s for SFTP access instead", async () => {
+    env.FILES_ENABLED = true;
+    const res = await asOne("GET", `/api/v1/files/servers/${F.srv}/sftp-setup`);
+    expect(((await res.json()) as any)?.error?.message).toMatch(/SFTP access/);
   });
 });
 

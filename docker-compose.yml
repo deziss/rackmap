@@ -26,7 +26,14 @@ services:
       # nginx (the web service) terminates in front of the API, so forwarding
       # headers come from a proxy we control and can be trusted here.
       TRUST_PROXY: ${TRUST_PROXY:-true}
-      TRUSTED_PROXY_CIDRS:
+      # Set this ONLY when another hop sits in front of the bundled nginx (a CDN,
+      # cloud LB or corporate ingress) and name the addresses that may stamp
+      # X-Forwarded-For — e.g. TRUSTED_PROXY_CIDRS=10.0.0.0/8,172.16.0.0/12.
+      # Left empty, the API takes the RIGHTMOST XFF entry, which the bundled
+      # nginx appends from the socket and a client cannot forge. Listing ranges
+      # you do not actually run behind lets an attacker pick their own client IP
+      # (rate-limit buckets, audit provenance, SSH CA source pins).
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
       # Must list every origin the UI is actually reached at. Defaults to
       # WEB_ORIGIN; set explicitly if you browse by host IP as well as by name.
       TRUSTED_ORIGINS: ${TRUSTED_ORIGINS:-}

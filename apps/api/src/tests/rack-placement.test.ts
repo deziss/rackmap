@@ -9,6 +9,7 @@ import {
   deleteRack,
 } from "../modules/racks/rack.service.js";
 import { createServer, updateServer } from "../modules/servers/server.service.js";
+import { setLicenseTier, restoreLicense } from "./alert-test-utils.js";
 
 /**
  * DCIM-lite placement rules and elevation projection (T2-12).
@@ -53,6 +54,8 @@ async function errMsg(fn: () => Promise<unknown>): Promise<string> {
 }
 
 beforeAll(async () => {
+  // createServer() enforces the licence server cap centrally; this suite creates through it.
+  await setLicenseTier("pro");
   const loc = await prisma.location.create({ data: { name: "Rack Test DC" }, select: { id: true } });
   locationId = loc.id;
   const other = await prisma.location.create({ data: { name: "Rack Test DC 2" }, select: { id: true } });
@@ -68,6 +71,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await restoreLicense();
   await prisma.server.deleteMany({ where: { id: { in: serverIds } } });
   await prisma.rack.deleteMany({ where: { id: { in: rackIds } } });
   await prisma.location.deleteMany({ where: { id: { in: [locationId, otherLocationId] } } });

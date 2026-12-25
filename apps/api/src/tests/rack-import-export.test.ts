@@ -3,6 +3,7 @@ import * as XLSX from "xlsx";
 import { prisma } from "../db.js";
 import { importServers, exportServers } from "../modules/import-export/import.service.js";
 import { createRack } from "../modules/racks/rack.service.js";
+import { setLicenseTier, restoreLicense } from "./alert-test-utils.js";
 
 /**
  * Rack columns on the existing server import/export (T2-12). Only the new
@@ -28,6 +29,9 @@ const MAPPING = {
 };
 
 beforeAll(async () => {
+  // importServers enforces the licence server cap (it inserts directly, so the
+  // check in createServer does not cover it); this suite imports rows.
+  await setLicenseTier("pro");
   const loc = await prisma.location.create({ data: { name: "Import DC" }, select: { id: true } });
   locationId = loc.id;
   const rack = await createRack({ name: "Imp-1", locationId, heightU: 10 });
@@ -35,6 +39,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await restoreLicense();
   await prisma.server.deleteMany({ where: { hostname: { in: hostnames } } });
   await prisma.rack.deleteMany({ where: { id: rackId } });
   await prisma.location.deleteMany({ where: { id: locationId } });

@@ -141,8 +141,13 @@ export async function exportServices(filters: Record<string, string | undefined>
     } : {}),
   };
 
+  // MSP: exports honour the active tenant; `filters.tenantId` empty/absent is
+  // flag-off and leaves the query exactly as it was (mirrors import.routes.ts).
+  const tenantId = filters.tenantId ? Number(filters.tenantId) : null;
+  const scopedWhere = tenantId !== null ? { ...where, tenantId } : where;
+
   const services = await prisma.service.findMany({
-    where,
+    where: scopedWhere,
     orderBy: { id: "asc" },
   });
 
@@ -186,8 +191,13 @@ export async function exportServicesJson(filters: Record<string, string | undefi
     } : {}),
   };
 
+  // MSP: exports honour the active tenant; `filters.tenantId` empty/absent is
+  // flag-off and leaves the query exactly as it was (mirrors import.routes.ts).
+  const tenantId = filters.tenantId ? Number(filters.tenantId) : null;
+  const scopedWhere = tenantId !== null ? { ...where, tenantId } : where;
+
   const services = await prisma.service.findMany({
-    where,
+    where: scopedWhere,
     orderBy: { id: "asc" },
   });
 

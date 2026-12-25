@@ -282,6 +282,10 @@ export async function createApp() {
     bmcCredential: scopedRowGuard((id) => dbRow(prisma.bmcCredential, id), "BMC credential"),
     service: scopedRowGuard((id) => dbRow(prisma.service, id), "Service"),
     heartbeat: scopedRowGuard((id) => dbRow(prisma.heartbeat, id), "Heartbeat"),
+    rotationPolicy: scopedRowGuard((id) => dbRow(prisma.rotationPolicy, id), "Rotation policy"),
+    // /rotation/servers/:id/password names the host param `id`, not `serverId`,
+    // so it needs its own key rather than reusing the `serverId` guard.
+    rotationServer: scopedRowGuard((id) => dbRow(prisma.server, id), "Server", "id"),
   };
   app.use("/api/v1/servers/:id/*", mspGuard.server);
   app.use("/api/v1/servers/:id", mspGuard.server);
@@ -312,6 +316,19 @@ export async function createApp() {
   app.use("/api/v1/bmc-credentials/:id", mspGuard.bmcCredential);
   app.use("/api/v1/heartbeats/:id/*", mspGuard.heartbeat);
   app.use("/api/v1/heartbeats/:id", mspGuard.heartbeat);
+  // Credential rotation (added in v1.8.0) was the one module whose routes were
+  // written without any tenant predicate. Its `:id` is a RotationPolicy for
+  // everything under /policies, but a Server for /servers/:id/password — which
+  // changes the *login password on a host*, so it needed its own row guard.
+  app.use("/api/v1/rotation/policies/:id/*", mspGuard.rotationPolicy);
+  app.use("/api/v1/rotation/policies/:id", mspGuard.rotationPolicy);
+  app.use("/api/v1/rotation/servers/:id/*", mspGuard.rotationServer);
+  app.use("/api/v1/rotation/servers/:id", mspGuard.rotationServer);
+  // SFTP provisioning runs a root script on the host and writes a FileRoot row,
+  // and its service loaded the server with a bare `findUnique`. The other
+  // /files/servers/:serverId/* route (mounts) scopes via scopedTenantId instead.
+  app.use("/api/v1/files/servers/:id/*", mspGuard.server);
+  app.use("/api/v1/files/servers/:id", mspGuard.server);
 
   // Authenticated app routes
   app.route("/api/v1/metrics", metricsExportRoutes);

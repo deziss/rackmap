@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { ALERT_DELIVERY_STATUSES, HEARTBEAT_STATUSES, RUNBOOK_RUN_STATUSES } from "@inv/shared";
 import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
+import { tenantWhere } from "../../lib/tenant.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { byStatus, escapeLabel, renderMetric, type Sample } from "./prom-format.js";
 import { otelStats } from "../../lib/otel.js";
@@ -56,6 +57,20 @@ export const metricsExportRoutes = new Hono()
   .get("/", async (c) => {
     const now = Date.now();
     const since = new Date(now - RECENT_WINDOW_MS);
+    // T4-MSP: every series below describes hosts, and hostnames are the payload.
+    // None of these queries carried a tenant predicate, so `/metrics` disclosed
+    // one tenant's fleet (hostnames + private IPs, in labels) to any caller with
+    // `server:read` in another.
+    const tw = await tenantWhere(c);
+    // Neither SslStatus nor AccessGrant carries tenantId, so scoping goes through
+    // the host. SslStatus.serverId is NULLABLE (a manually added domain, or a
+    // service-only cert), and `server: {}` means "has a server" in Prisma — so
+    // spreading an empty scope there would silently drop exactly those rows.
+    // Build the relation filters conditionally instead.
+    const sslScope = "tenantId" in tw
+      ? { OR: [{ server: tw }, { service: tw }] }
+      : {};
+    const grantScope = "tenantId" in tw ? { server: tw } : {};
     const [
       serversByStatus,
       servicesByStatus,
@@ -70,11 +85,11 @@ export const metricsExportRoutes = new Hono()
       openDrift,
       activeGrants,
     ] = await Promise.all([
-      prisma.server.groupBy({ by: ["lastStatus"], where: { deletedAt: null }, _count: { _all: true } }),
-      prisma.service.groupBy({ by: ["lastStatus"], where: { deletedAt: null }, _count: { _all: true } }),
-      prisma.sslStatus.groupBy({ by: ["status"], where: { deletedAt: null }, _count: { _all: true } }),
+      prisma.server.groupBy({ by: ["lastStatus"], where: { deletedAt: null, ...tw }, _count: { _all: true } }),
+      prisma.service.groupBy({ by: ["lastStatus"], where: { deletedAt: null, ...tw }, _count: { _all: true } }),
+      prisma.sslStatus.groupBy({ by: ["status"], where: { deletedAt: null, ...sslScope }, _count: { _all: true } }),
       prisma.server.findMany({
-        where: { deletedAt: null },
+        where: { deletedAt: null, ...tw },
         select: {
           id: true,
           hostname: true,
@@ -87,7 +102,7 @@ export const metricsExportRoutes = new Hono()
         },
       }),
       prisma.sslStatus.findMany({
-        where: { deletedAt: null, daysRemaining: { not: null } },
+        where: { deletedAt: null, daysRemaining: { not: null }, ...sslScope },
         select: { domain: true, daysRemaining: true },
         orderBy: { daysRemaining: "asc" },
         take: 200,
@@ -95,16 +110,17 @@ export const metricsExportRoutes = new Hono()
       // Heartbeats are configuration rows (one per monitored job), not events,
       // so one sample each is bounded the same way servers are.
       prisma.heartbeat.findMany({
+        where: { ...tw },
         select: { id: true, name: true, status: true, lastPingAt: true, server: { select: { hostname: true } } },
         orderBy: { id: "asc" },
       }),
-      prisma.heartbeat.groupBy({ by: ["status"], _count: { _all: true } }),
+      prisma.heartbeat.groupBy({ by: ["status"], where: { ...tw }, _count: { _all: true } }),
       // Both event tables grow without bound; aggregate over the window only.
       prisma.runbookRun.groupBy({ by: ["status"], where: { createdAt: { gte: since } }, _count: { _all: true } }),
       prisma.alertDelivery.groupBy({ by: ["status"], where: { createdAt: { gte: since } }, _count: { _all: true } }),
       // At most one row per server (serverId is unique).
       prisma.serverPatchStatus.findMany({
-        where: { server: { deletedAt: null } },
+        where: { server: { deletedAt: null, ...tw } },
         select: {
           serverId: true,
           securityCount: true,
@@ -116,10 +132,10 @@ export const metricsExportRoutes = new Hono()
       }),
       prisma.driftEvent.groupBy({
         by: ["serverId", "severity"],
-        where: { acknowledgedAt: null, server: { deletedAt: null } },
+        where: { acknowledgedAt: null, server: { deletedAt: null, ...tw } },
         _count: { _all: true },
       }),
-      prisma.accessGrant.count({ where: { status: "active" } }),
+      prisma.accessGrant.count({ where: { status: "active", ...grantScope } }),
     ]);
 
     const blocks: string[] = [];

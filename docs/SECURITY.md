@@ -21,8 +21,8 @@ can honour it with a company behind it; we cannot say that yet, so we do not.
 
 | Version line | Status | Security-fix commitment |
 |---|---|---|
-| **Latest minor** (currently 1.2.x) | ✅ Active | Fixed regardless of severity. Critical/High target: **7 days** from a reproducible report or public disclosure. Medium: next scheduled release. Low: best effort. |
-| **Previous minor** (currently 1.1.x) | ⚠️ Security fixes only | Critical and High only, target **21 days**. Apply the upgrade path instead when you can. |
+| **Latest minor** (currently 1.9.x) | ✅ Active | Fixed regardless of severity. Critical/High target: **7 days** from a reproducible report or public disclosure. Medium: next scheduled release. Low: best effort. |
+| **Previous minor** (currently 1.8.x) | ⚠️ Security fixes only | Critical and High only, target **21 days**. Apply the upgrade path instead when you can. |
 | **Older 1.x and 0.8.x** | ⚠️ Best effort | Critical only, no deadline. 1.0.0 dropped SQLite — [upgrade notes](../MIGRATION.md). |
 | **< 0.8** | ❌ | Not supported. |
 
@@ -325,7 +325,7 @@ one box that would hurt most to lose, which you should firewall hardest".
 | Attacker who owns the database dump alone | Passwords are AES-256-GCM under `APP_ENCRYPTION_KEY`, and vault-wrapped secrets additionally need `VAULT_PASSPHRASE`, which is *not* in the DB (only salt + verifier). Keep either key out of the backup set — and remember the dump now usually exists in **two** places, `BACKUP_DIR` and the bucket, with RackMap holding no encryption key of its own for the copy |
 | SSRF via alert webhooks | Pin-to-resolved-IP, no redirects, private/link-local/metadata refused by default, explicit narrow allowlists; webhook signing with an `X-Rackmap-Delivery` id |
 | Command injection into managed hosts | Root work runs as a script uploaded over **stdin** (`X-Sudo-Password` reaches only sudo's stdin; nothing sensitive goes on a remote command line) plus shell-escaping helpers (`services/shell-escape.ts`); runbook scripts are authored only by admins, optionally gated on a second admin's approval, with before/after audit state |
-| Rogue/changed SSH server | Per-endpoint host-key pinning, `SSH_HOST_POLICY=accept-any|tofu` — pin everything once then switch to `tofu`; the default is `accept-any`, so the hardening checklist tells you to change it |
+| Rogue/changed SSH server | Per-endpoint host-key pinning, `SSH_HOST_POLICY=accept-any|tofu`. The default is `tofu`, so a changed key aborts the handshake before any credential is offered; `accept-any` is an explicit opt-in and prints a startup warning |
 | Supply chain | Dependabot, pinned lockfile, multi-stage non-root images (API runs as `node`, uid 1000). No SBOM artefact is published yet — see open items |
 
 **Trust boundaries you own:** the reverse proxy in front of RackMap, anything that can read
@@ -353,8 +353,10 @@ Not a disclosure — an admission of what is missing, so nobody has to discover 
 
 1. **No SBOM, no published pen test, no OpenSSF Scorecard badge yet.** Nothing to point at;
    each is a documentation-grade trust artefact we intend to produce.
-2. **No OpenAPI spec**, so the "machine-readable contract" answer to "how do I audit your
-   auth surface?" is currently the prose table in [docs/api.md](api.md).
+2. **No SBOM / pen test tooling behind the artefacts in item 1.** The machine-readable
+   contract answer to "how do I audit your auth surface?" is now the OpenAPI 3.1 document
+   served at `/api/openapi.json` (reference UI at `/api/docs`), generated from the live
+   router so it cannot drift; [docs/api.md](api.md) remains the prose narrative.
 3. **Install binding for offline licences and dropping `deviceName`** (§3.5, §4) — the two
    changes that would make the licence ping match the promise in §3 verbatim. Code changes,
    intentionally not made in a docs slice.
@@ -370,8 +372,13 @@ Not a disclosure — an admission of what is missing, so nobody has to discover 
    monitoring system paging RackMap directly bypasses the window.
 7. **No MFA enforcement policy** (TOTP exists but cannot be mandated per role), no SSO, and
    no IP allowlists at the application layer.
-8. **Host-key policy defaults to `accept-any`** for a first-run-friendly experience. That is
-   a MITM-by-default posture on the wire to your fleet until an operator sets `tofu`.
+8. **Host-key pinning still has no visual diff for a rebuilt fleet.** The default is now
+   `tofu` (it used to be `accept-any`, which was a MITM-by-default posture until an
+   operator noticed the checklist), so a changed key is refused before any credential is
+   offered. The remaining sharp edge is operational rather than cryptographic: a fleet
+   that legitimately rebuilds its hosts has to re-pin deliberately, and `accept-any` +
+   `SSH_HOST_KEY_ALLOW_REPIN=true` is still available as the deliberately-insecure escape
+   hatch that makes exactly that class of mistake invisible.
 
 ## 7. Attesting this page for your own review
 

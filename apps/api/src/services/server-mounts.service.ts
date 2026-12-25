@@ -346,8 +346,14 @@ interface CacheRow {
   at: number;
   value: ServerMountsResult;
 }
-const cache = new Map<number, CacheRow>();
-const lastProbeStarted = new Map<number, number>();
+/**
+ * Keyed `${tenantId}:${serverId}`, NOT serverId alone. The hit below is returned
+ * BEFORE the tenant-scoped `findFirst`, so a bare-id key let tenant A read
+ * tenant B's mount table (hostnames + every mount path) for up to CACHE_TTL_MS
+ * simply by asking for the same numeric id.
+ */
+const cache = new Map<string, CacheRow>();
+const lastProbeStarted = new Map<string, number>();
 
 /** Test seam: drop every cached probe and spacing stamp. */
 export function clearMountsCache(): void {
@@ -363,6 +369,11 @@ export class ServerNotFoundError extends Error {
   }
 }
 
+/**
+ * `tenantId === 0` is this module's sentinel for "MSP off, no scoping" (see
+ * `scopedTenantId` in modules/files/shared.ts), so the falsy test is load-bearing
+ * rather than a bug — a tenant can never actually be numbered 0.
+ */
 function tenantFilter(tenantId: number) {
   return tenantId ? { tenantId } : {};
 }
@@ -374,9 +385,10 @@ function tenantFilter(tenantId: number) {
  */
 export async function getServerMounts(serverId: number, tenantId: number, opts: { refresh?: boolean } = {}): Promise<ServerMountsResult> {
   const now = Date.now();
-  const hit = cache.get(serverId);
+  const key = `${tenantId}:${serverId}`;
+  const hit = cache.get(key);
   if ((!opts.refresh || !hit) && hit && now - hit.at < CACHE_TTL_MS) return { ...hit.value, cached: true };
-  if (hit && now - (lastProbeStarted.get(serverId) ?? 0) < MIN_PROBE_SPACING_MS) {
+  if (hit && now - (lastProbeStarted.get(key) ?? 0) < MIN_PROBE_SPACING_MS) {
     // A probe just ran (or someone refresh-hammers): serve what we have.
     return { ...hit.value, cached: true };
   }
@@ -385,7 +397,7 @@ export async function getServerMounts(serverId: number, tenantId: number, opts: 
     select: { id: true, hostname: true },
   });
   if (!server) throw new ServerNotFoundError();
-  lastProbeStarted.set(serverId, now);
+  lastProbeStarted.set(key, now);
   const target = { id: server.id, hostname: server.hostname };
   try {
     const { client } = await connectToServer(serverId);
@@ -401,7 +413,7 @@ export async function getServerMounts(serverId: number, tenantId: number, opts: 
     }
     const built = buildMountsResult(target, stdout);
     const row: CacheRow = { at: Date.now(), value: { ...built, cached: false } };
-    cache.set(serverId, row);
+    cache.set(key, row);
     return row.value;
   } catch (err) {
     const note = safeErrorDetail(err, "mount probe failed");
@@ -410,7 +422,7 @@ export async function getServerMounts(serverId: number, tenantId: number, opts: 
         at: hit.at,
         value: { ...hit.value, transport: "error", note: `${note} (showing the last good snapshot)` },
       };
-      cache.set(serverId, stale);
+      cache.set(key, stale);
       return { ...stale.value, cached: true };
     }
     const row: CacheRow = {
@@ -427,7 +439,7 @@ export async function getServerMounts(serverId: number, tenantId: number, opts: 
         devices: [],
       },
     };
-    cache.set(serverId, row);
+    cache.set(key, row);
     return row.value;
   }
 }

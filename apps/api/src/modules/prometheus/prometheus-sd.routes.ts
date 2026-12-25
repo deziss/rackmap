@@ -6,6 +6,7 @@ import { prisma } from "../../db.js";
 import { env } from "../../env.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
+import { tenantWhere } from "../../lib/tenant.js";
 
 /**
  * Prometheus HTTP service discovery.
@@ -68,7 +69,10 @@ export const prometheusSdRoutes = new Hono()
     const q = c.req.valid("query");
     const port = q.port ?? env.PROMETHEUS_SD_DEFAULT_PORT;
 
-    const and: Prisma.ServerWhereInput[] = [{ deletedAt: null }];
+    // Every other list funnels through tenantWhere; this one built its own
+    // `and` array and dropped it, so a viewer in one tenant received every
+    // tenant's hostnames AND private addresses as scrape targets.
+    const and: Prisma.ServerWhereInput[] = [{ deletedAt: null }, await tenantWhere(c)];
     if (q.environment) {
       and.push({ environment: { equals: q.environment, mode: "insensitive" } });
     }

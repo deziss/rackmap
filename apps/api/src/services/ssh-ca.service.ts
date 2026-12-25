@@ -19,6 +19,7 @@ import { decryptPasswordWithVault, encryptPasswordWithVault } from "./vault.serv
 import type { AuditCtx } from "../lib/audit.js";
 import { writeAudit } from "../lib/audit.js";
 import { can } from "../lib/permissions.js";
+import { canonicalAddress } from "../lib/client-ip.js";
 import type { AuditAction, AuditCategory } from "@inv/shared";
 
 /**
@@ -1251,23 +1252,15 @@ function localPart(email: string): string {
 export function cidrOf(ip: string | null | undefined): string | undefined {
   const value = (ip ?? "").trim();
   if (!value) return undefined;
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(value)) {
-    const octets = value.split(".").map(Number);
-    if (octets.every((o) => o <= 255)) return `${value}/32`;
-  }
-  if (/^[0-9A-Fa-f:]+$/.test(value) && value.includes(":")) {
-    const withoutZone = value.split("%")[0] ?? value;
-    if (isIpv6(withoutZone)) return `${withoutZone}/128`;
-  }
-  return undefined;
-}
-
-function isIpv6(value: string): boolean {
-  const parts = value.split("::");
-  if (parts.length > 2) return false;
-  const groups = parts.flatMap((p) => (p === "" ? [""] : p.split(":")));
-  if (groups.some((g) => g !== "" && !/^[0-9A-Fa-f]{1,4}$/.test(g))) return false;
-  return groups.filter((g) => g !== "").length >= 2;
+  // One strict parser for the whole app rather than a second, looser one here:
+  // the local regexes this replaces pinned `010.1.1.1` (which resolvers read as
+  // octal) and pinned `2001:db8` — not a complete address — as a /128, while
+  // rejecting the canonical `::1` that getClientIp now emits. Pinning is a
+  // credential decision, so an address this function is unsure about must yield
+  // no pin at all, which the caller turns into a refusal to sign.
+  const parsed = canonicalAddress(value);
+  if (!parsed) return undefined;
+  return `${parsed.text}/${parsed.family === 4 ? 32 : 128}`;
 }
 
 /**

@@ -13,9 +13,9 @@ are taken seriously.
 
 | Version | Supported |
 |---------|:---------:|
-| 1.2.x   | ✅ Security fixes and bug fixes |
-| 1.1.x   | ⚠️ Critical and High security fixes only |
-| 1.0.x   | ⚠️ Critical security fixes only — please plan your [upgrade](MIGRATION.md#upgrading-08x--100) |
+| 1.9.x   | ✅ Security fixes and bug fixes |
+| 1.8.x   | ⚠️ Critical and High security fixes only |
+| 1.0.x – 1.7.x | ⚠️ Critical security fixes only — please plan your [upgrade](MIGRATION.md#upgrading-08x--100) |
 | 0.8.x   | ⚠️ Critical security fixes only, no deadline |
 | < 0.8   | ❌ |
 
@@ -78,7 +78,9 @@ RackMap is self-hosted, so deployment configuration is part of your security pos
 - [ ] Keep `SSH_ENABLED=false` unless the browser terminal is actually needed (note: this gates only the interactive
       terminal — metrics, discovery, logs, ATOP, OS users, cron, systemd, patches, drift, access grants, and runbooks
       still run commands over SSH)
-- [ ] Once every server has been contacted, switch to `SSH_HOST_POLICY=tofu` (see the README)
+- [ ] Leave `SSH_HOST_POLICY=tofu` (the default) — it refuses a changed host key before any
+      credential is offered. Only set `accept-any` temporarily, to populate pins on an
+      existing fleet; see docs/CONFIGURATION.md
 - [ ] Set `WEB_ORIGIN` (and `TRUSTED_ORIGINS` if needed) explicitly; never use `TRUSTED_ORIGINS="*"` on an untrusted network
 - [ ] Enable `TRUST_PROXY` only behind a reverse proxy you control
 - [ ] Leave `ALERT_OUTBOUND_ALLOW_PRIVATE` / `ALERT_OUTBOUND_ALLOW_HTTP` off unless a webhook really needs them; prefer

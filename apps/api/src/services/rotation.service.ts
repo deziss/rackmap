@@ -53,7 +53,7 @@ import {
 } from "./rotation-host-script.js";
 import { fingerprintOfPublicKey, sshKeygenPresent } from "../lib/ssh-keygen.js";
 import { decryptPasswordWithVault, encryptPasswordWithVault } from "./vault.service.js";
-import { decryptSecret, getAppEncryptionKey } from "../lib/crypto.js";
+import { getAppEncryptionKey } from "../lib/crypto.js";
 import { connectToServer, sshErrorToHttp } from "./ssh.service.js";
 import { describeRemoteFailure, execPreferRoot, type RemoteScriptResult } from "./remote-exec.service.js";
 import { prisma } from "../db.js";
@@ -340,6 +340,12 @@ export async function hostPassword(serverId: number): Promise<string | null> {
 function fingerprintKey(): Buffer {
   return getAppEncryptionKey();
 }
+
+// Rotation private keys are write-only by design: generated here, encrypted into
+// `rotationKey.privateKeyEnc`, and only ever read back by the deploy path that
+// signs with them in-process. There is deliberately no endpoint or helper that
+// returns a decrypted private key to a caller — any such addition needs a
+// permission check, its own audit action, and an expiry, not just a decrypt call.
 
 // ── the engine ─────────────────────────────────────────────────────────────
 
@@ -1302,10 +1308,3 @@ export async function changeServerPasswordNow(input: {
  * vault session key nor the app key can open it. Callers MUST audit the fetch and
  * must never store the value.
  */
-export async function revealRotationPrivateKey(keyId: number): Promise<string | null> {
-  const key = await prisma.rotationKey.findUnique({ where: { id: keyId }, select: { privateKeyEnc: true } });
-  if (!key) throw new RotationError("NOT_FOUND", `Rotation key ${keyId} does not exist.`);
-  const viaVault = await decryptPasswordWithVault(key.privateKeyEnc).catch(() => null);
-  if (viaVault) return viaVault;
-  return decryptSecret(key.privateKeyEnc);
-}

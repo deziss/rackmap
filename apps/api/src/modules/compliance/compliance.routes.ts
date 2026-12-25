@@ -164,7 +164,22 @@ export const complianceRoutes = new Hono()
     const { id } = c.req.valid("param");
     const row = await loadLivePolicy(id);
     const now = new Date();
-    await prisma.compliancePolicy.update({ where: { id }, data: { deletedAt: now, enabled: false } });
+    // `@@unique([tenantId, name])` is a plain unique index and knows nothing about
+    // `deletedAt`, so releasing the name is required or a deleted policy squats it
+    // forever: the next create with that name passes the `deletedAt: null`
+    // duplicate check above and then dies on the database constraint (previously a
+    // 500, now a 409 — still permanently unfixable from the UI). Suffixing matches
+    // deleteRunbook(), which already solves this for the only other soft-deleted
+    // model with a tenant-unique name.
+    const suffix = `~deleted-${id}`;
+    await prisma.compliancePolicy.update({
+      where: { id },
+      data: {
+        deletedAt: now,
+        enabled: false,
+        name: `${row.name.slice(0, 200 - suffix.length)}${suffix}`,
+      },
+    });
     const closed = await closeViolationsForPolicy(id, "deleted");
     await writeAuditDirect({
       ctx: getAuditCtx(c),

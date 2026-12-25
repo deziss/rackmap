@@ -145,25 +145,19 @@ Nothing is installed on the machines you manage. That makes it a good fit for:
 | **Self-hosted, AGPL-3.0** | Your inventory stays on your infrastructure. One `make up`, PostgreSQL 18 included. |
 ---
 
-## 🆕 Since 1.8.0
+## 🆕 Since 1.9.0
 
-RackMap 1.8.0 closes the launch gaps with three big additions. **Scheduled
-credential rotation** for legacy hosts: a policy per host that either deploys
-a freshly generated ed25519 deploy keypair into `authorized_keys` or changes a
-vault-backed password on a cron — the new credential is verified with a real
-login before the old one is removed after a grace window, everything audited,
-and the secret itself never stored. **An OpenAPI 3.1 document** served at
-`/api/openapi.json` with a self-hosted reference page at `/api/docs` (zero
-third-party assets), generated from the live router so it can't drift. And an
-**`ee/` tree**: SSO, SCIM and the MSP tenant console now live in a separately
-licensed enterprise package that the AGPL core loads only via a guarded
-dynamic import — a free install physically contains zero enterprise code.
-Behind the scenes the whole API gained integration tests for the spec, and the
-test suite is fully order-independent again.
-
-Details in the [Changelog](CHANGELOG.md).
-
----
+**RackMap 1.9.0 is a security release — upgrade recommended.** A full review of
+the codebase (code, security, compliance) found two critical and three high
+issues, all fixed and tested, with no database migration required. The client IP
+is no longer forgeable — it drove rate-limit buckets, audit provenance and SSH CA
+certificate pins. Unattributable requests no longer share one constant vault-key
+bucket. The console now ships a Content-Security-Policy with no
+`'unsafe-inline'` and `frame-ancestors`, verified in a real browser against the
+production bundle. Licence server caps are enforced on every creation path, and
+`SSH_HOST_POLICY` now defaults to `tofu`, so a changed host key is refused before
+any credential is offered. **Read the upgrade notes in the
+[Changelog](CHANGELOG.md) if you ran an older default.**
 
 ## ✨ What you get
 

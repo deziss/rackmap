@@ -8,6 +8,11 @@ configDotenv({ override: process.env.NODE_ENV !== "test" });
 export const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().default(3000),
+  // How long a graceful shutdown waits after closing the listener, so in-flight
+  // best-effort writes (audit rows, usage counters, the SSH session row) can land
+  // before the pool closes. Keep it well under `docker stop`'s grace period /
+  // systemd's TimeoutStopSec, or the drain is killed mid-flight anyway.
+  SHUTDOWN_DRAIN_MS: z.coerce.number().int().min(0).max(20_000).default(750),
   // The localhost default is kept: a bare-metal `pnpm dev` against a local
   // PostgreSQL relies on it, and removing it would break that path for everyone
   // to catch one Docker misconfiguration. The FORMAT is now strict instead, so a
@@ -508,12 +513,22 @@ export const EnvSchema = z.object({
   // (see services/ssh-host-key.service.ts).
   //   "accept-any" — record + log, never refuse. First sightings are pinned and a
   //                  changed key logs a loud warning but the connection proceeds.
-  //                  Rollout default so an existing fleet keeps working while the
-  //                  host-key store is populated and reviewed.
+  //                  Legacy rollout mode, kept so an existing fleet can be
+  //                  migrated to pinned keys without the store going read-only.
   //   "tofu"       — trust on first use. First sighting is pinned and accepted; a
   //                  later mismatch aborts the handshake before authentication, so
-  //                  no password is ever offered to the impostor.
-  SSH_HOST_POLICY: z.enum(["accept-any", "tofu"]).default("accept-any"),
+  //                  no password is ever offered to the impostor. THE SAFE DEFAULT.
+  // A changed host key is the signature of a machine-in-the-middle, and this
+  // product answers `keyboard-interactive` with the decrypted root password, so
+  // accepting a mismatch hands out credentials. `accept-any` therefore only
+  // licenses a migration window; set SSH_HOST_KEY_ALLOW_REPIN=true as well if you
+  // genuinely need rebuilt hosts to re-pin without operator action.
+  SSH_HOST_POLICY: z.enum(["accept-any", "tofu"]).default("tofu"),
+  // Escape hatch for `accept-any` only: when true, a host key that does not match
+  // the pinned one is accepted (and re-pinned is still left to the operator).
+  // Ignored under `tofu`, which always refuses a mismatch. Deployments that
+  // recreate hosts freely should pin keys deliberately instead of enabling this.
+  SSH_HOST_KEY_ALLOW_REPIN: z.coerce.boolean().default(false),
   // Absolute path to a private key tried first when opening SSH connections (optional).
   SSH_PRIVATE_KEY_PATH: z.string().optional(),
   // ── T1-2: SSH certificate authority ───────────────────────────────────────
@@ -980,6 +995,13 @@ export const EnvSchema = z.object({
   /** Hard cap on one JSON-RPC request body. The MCP spec sets no limit; 64 KB is generous for a tool call and cheap to enforce. */
   MCP_MAX_JSON_BYTES: z.coerce.number().int().min(1024).max(1_048_576).default(65_536),
   /**
+   * Cap on a JSON-RPC *batch* array length. MCP_MAX_JSON_BYTES limits the body
+   * size, but 64 KB of small calls is still ~30 concurrent tool invocations from
+   * one request, and each one fans out to SSH/dispatch work. Batches are not
+   * something MCP clients send, so the default is deliberately low.
+   */
+  MCP_MAX_BATCH_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+  /**
    * Whether GET /llms.txt and /llms-full.txt are served. Purely public product
    * documentation (the same facts README.md states); an operator who does not
    * want LLM crawlers pointed at the deployment can set this false.
@@ -1421,6 +1443,26 @@ if (resolvedTrustedOrigins === "*") {
       "hand it the responses. Only acceptable on a trusted private network — set " +
       "TRUSTED_ORIGINS to an explicit comma-separated origin list for anything reachable " +
       "from an untrusted network.",
+  );
+}
+
+// The default host-key policy is `tofu`, which refuses a changed host key before
+// any credential is offered. Reaching `accept-any` needs an explicit opt-in, and
+// accepting a *mismatch* needs a second one (SSH_HOST_KEY_ALLOW_REPIN) because
+// that is the state that specifically means someone is intercepting credentials:
+// ssh2's keyboard-interactive responder re-answers every prompt with the
+// decrypted server password.
+if (parsed.data.SSH_HOST_POLICY === "accept-any") {
+  console.warn(
+    parsed.data.SSH_HOST_KEY_ALLOW_REPIN
+      ? "[security] SSH_HOST_POLICY=accept-any + SSH_HOST_KEY_ALLOW_REPIN=true: RackMap " +
+        "connects to SSH hosts whose key changed AND offers the stored password to them. " +
+        "That is credential disclosure on the first ARP/DNS spoof. Unset " +
+        "SSH_HOST_KEY_ALLOW_REPIN, then remove SSH_HOST_POLICY, as soon as the fleet's " +
+        "host keys are pinned."
+      : "[security] SSH_HOST_POLICY=accept-any: a *new* host key is trusted on first sight. " +
+        "A changed key still refuses the connection. Remove the variable to use the default " +
+        "(tofu) once the ssh_host_key table is populated.",
   );
 }
 

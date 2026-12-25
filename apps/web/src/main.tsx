@@ -11,8 +11,18 @@ if (import.meta.env.VITE_SECURITY_LOCK === "true") {
   initSecurityLock();
 }
 
-// Persist theme across page loads before first paint
-const savedTheme = localStorage.getItem("theme");
+// Persist theme across page loads before first paint.
+//
+// Wrapped because this runs at module scope: Safari in private mode and any
+// storage-disabled or sandboxed-iframe context throw outright on `localStorage`,
+// and an exception here happens before React mounts, so it would blank the whole
+// app over a cosmetic preference.
+let savedTheme: string | null = null;
+try {
+  savedTheme = localStorage.getItem("theme");
+} catch {
+  savedTheme = null;
+}
 document.documentElement.classList.toggle(
   "dark",
   savedTheme === "dark" || (!savedTheme && window.matchMedia("(prefers-color-scheme: dark)").matches),

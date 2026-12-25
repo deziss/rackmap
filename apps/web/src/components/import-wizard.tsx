@@ -54,6 +54,28 @@ interface ImportWizardProps {
 
 type Step = "upload" | "map" | "preview" | "done";
 
+/**
+ * Parses an import response as an ImportResult, or throws with the server's
+ * message.
+ *
+ * Without the `res.ok` check a 403/413/500 body (`{ error: { code, message } }`)
+ * still parsed as JSON and the cast `as ImportResult` silenced the mismatch, so
+ * the wizard reported "Imported undefined servers" and advanced to the success
+ * step after an import that never ran. FormData uploads cannot go through
+ * `apiFetch` (which pins a JSON content type), hence this local variant.
+ */
+async function readImportResponse(res: Response): Promise<ImportResult> {
+  const data: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    const message = (data as { error?: { message?: string } } | null)?.error?.message;
+    throw new Error(message || `Import failed (${res.status})`);
+  }
+  if (data === null || typeof data !== "object" || typeof (data as ImportResult).created !== "number") {
+    throw new Error("Import failed: unexpected response from the server");
+  }
+  return data as ImportResult;
+}
+
 export function ImportWizard({ onImported, trigger }: ImportWizardProps) {
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<Step>("upload");
@@ -96,7 +118,7 @@ export function ImportWizard({ onImported, trigger }: ImportWizardProps) {
       fd.append("mapping", JSON.stringify(mapping));
       fd.append("dryRun", "true");
       const res = await fetch("/api/v1/servers/import", { method: "POST", body: fd });
-      const data = await res.json() as ImportResult;
+      const data = await readImportResponse(res);
       setDryResult(data);
       setStep("preview");
     } catch (e: unknown) {
@@ -115,7 +137,7 @@ export function ImportWizard({ onImported, trigger }: ImportWizardProps) {
       fd.append("mapping", JSON.stringify(mapping));
       fd.append("dryRun", "false");
       const res = await fetch("/api/v1/servers/import", { method: "POST", body: fd });
-      const data = await res.json() as ImportResult;
+      const data = await readImportResponse(res);
       toast.success(`Imported ${data.created} servers`);
       setStep("done");
       onImported();

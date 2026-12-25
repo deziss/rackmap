@@ -342,15 +342,20 @@ export async function buildPublicPage(row: StatusPageRow): Promise<PublicBuildRe
   // `select` on every query below: the columns that must never leave the process
   // are not even fetched, so they cannot be leaked by a careless spread later.
   const [servers, services, heartbeats, serverChecks, serviceChecks, ssl, coverage] = await Promise.all([
+    // `deletedAt: null`: a soft-deleted source stops being probed, so its final
+    // `lastStatus` is frozen and would otherwise stay published — a page keeps
+    // advertising a decommissioned host as "Up", and its historical checks keep
+    // counting toward the uptime bar. `withSourceNames` above deliberately does
+    // the opposite (it shows "(deleted)" to admins editing the page).
     serverIds.length
       ? prisma.server.findMany({
-          where: { id: { in: serverIds } },
+          where: { id: { in: serverIds }, deletedAt: null },
           select: { id: true, lastStatus: true, lastCheckedAt: true },
         })
       : Promise.resolve([]),
     serviceIds.length
       ? prisma.service.findMany({
-          where: { id: { in: serviceIds } },
+          where: { id: { in: serviceIds }, deletedAt: null },
           select: { id: true, lastStatus: true, lastCheckedAt: true },
         })
       : Promise.resolve([]),
@@ -425,8 +430,13 @@ export async function buildPublicPage(row: StatusPageRow): Promise<PublicBuildRe
     }
   }
 
-  const checksByServer = groupBy(serverChecks, (r) => r.serverId);
-  const checksByService = groupBy(serviceChecks, (r) => r.serviceId);
+  // Only rows for sources the lookups above returned get their history
+  // aggregated; anything for a deleted (or since-hard-purged) source is dropped
+  // here rather than being bucketed into a component with no live subject.
+  const liveServerIds = new Set(servers.map((r) => r.id));
+  const liveServiceIds = new Set(services.map((r) => r.id));
+  const checksByServer = groupBy(serverChecks.filter((r) => r.serverId !== null && liveServerIds.has(r.serverId)), (r) => r.serverId);
+  const checksByService = groupBy(serviceChecks.filter((r) => r.serviceId !== null && liveServiceIds.has(r.serviceId)), (r) => r.serviceId);
   const sslByServer = groupBy(ssl.filter((s) => s.serverId !== null), (r) => r.serverId);
   const sslByService = groupBy(ssl.filter((s) => s.serviceId !== null), (r) => r.serviceId);
 

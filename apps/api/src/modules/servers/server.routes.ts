@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { getVaultSessionToken } from "../../lib/vault-session.js";
 import { zValidator } from "@hono/zod-validator";
 import { z } from "zod";
 import { requireSession } from "../../middleware/session.js";
@@ -58,13 +59,6 @@ function shouldAuditMetrics(userId: string, serverId: number): boolean {
   return true;
 }
 
-function getSessionToken(c: any): string {
-  const cookies = c.req.header("cookie") || "";
-  const match = cookies.match(/better-auth\.session_token=([^;]+)/);
-  if (match) return match[1];
-  return c.get("session")?.token || "anonymous";
-}
-
 const idParamSchema = z.object({ id: z.coerce.number().int().positive() });
 
 export const serverRoutes = new Hono()
@@ -86,7 +80,7 @@ export const serverRoutes = new Hono()
     async (c) => {
       await assertCanAddServer();
       const input = c.req.valid("json");
-      const token = getSessionToken(c);
+      const token = getVaultSessionToken(c);
       const dto = await createServer(input, getAuditCtx(c), token, await activeTenantId(c));
       return c.json(dto, 201);
     },
@@ -107,7 +101,7 @@ export const serverRoutes = new Hono()
     async (c) => {
       const { id } = c.req.valid("param");
       const input = c.req.valid("json");
-      const token = getSessionToken(c);
+      const token = getVaultSessionToken(c);
       return c.json(await updateServer(id, input, getAuditCtx(c), token));
     },
   )
@@ -167,7 +161,7 @@ export const serverRoutes = new Hono()
         if (!req) return c.json({ error: { code: "FORBIDDEN", message: "Request access to reveal this password" } }, 403);
       }
 
-      const token = getSessionToken(c);
+      const token = getVaultSessionToken(c);
       try {
         const password = await revealServerPassword(id, getAuditCtx(c), token);
         return c.json({ password });

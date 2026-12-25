@@ -138,11 +138,27 @@ async function main() {
     // Bounded by one export timeout; never blocks shutdown longer than that.
     await shutdownOtel();
     (server as unknown as Server).close();
+    // Best-effort writes (audit rows, MCP/API-key counters, the SSH session row
+    // and its recording) are deliberately not awaited on the request path. They
+    // settle in milliseconds, but a SIGTERM that races them used to `process.exit`
+    // with the pool already closed, which left a permanent hole in audit_log and
+    // mcp_token.callCount on every rolling restart. Give in-flight writes a bounded
+    // grace, then disconnect; a wedged pool can still only cost this many ms.
+    await new Promise((r) => setTimeout(r, env.SHUTDOWN_DRAIN_MS));
     await prisma.$disconnect().catch(() => {});
     process.exit(0);
   };
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
   process.once("SIGINT", () => void shutdown("SIGINT"));
+
+  // Backstop, not a handler: every fire-and-forget call site is expected to catch
+  // its own failure (see writeAuditBestEffort). On Node's default mode an
+  // unhandled rejection aborts the process, which would take every live SSH
+  // terminal, scheduler and dispatcher with it — so log loudly and stay up. The
+  // rejection is still surfaced with its stack for alerting to pick up.
+  process.on("unhandledRejection", (reason) => {
+    console.error("[fatal] unhandled promise rejection (recovered):", reason);
+  });
 }
 
 main().catch((e) => {

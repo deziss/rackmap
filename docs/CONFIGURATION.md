@@ -206,6 +206,7 @@ WEB_ORIGIN=http://localhost:5173
 | `NODE_ENV` | `development` (Compose: `production`) | `production` enables the seed's password check, skips demo data, and refuses unverified license keys |
 | `WEB_ORIGIN` | `http://localhost:5173` (Compose: `http://localhost:8080`) | URL the web app is reached at, used for CORS and auth cookies. It must agree with `PORT`, or sign-in is rejected |
 | `BETTER_AUTH_URL` | `http://localhost:5173` (Compose: `http://api:3001`) | Base URL Better Auth uses. Compose sets it; bare metal usually matches `WEB_ORIGIN` |
+| `SHUTDOWN_DRAIN_MS` | `750` | How long a graceful shutdown waits after closing the listener so in-flight best-effort writes (audit rows, usage counters, the SSH session row) can land before the pool closes. Keep it well under `docker stop`'s grace period / systemd's `TimeoutStopSec`, or the drain is killed mid-flight anyway |
 
 ### Public URL
 
@@ -244,11 +245,19 @@ TRUSTED_ORIGINS=
 # deployment wants TRUST_PROXY=true — and Compose already defaults it to true.
 TRUST_PROXY=false
 
-# CIDRs of the proxies in front of RackMap (comma-separated). Only used when
-# TRUST_PROXY=true. Defaults to loopback + RFC1918, which covers the bundled
-# nginx and a typical ingress. Set explicitly when a CDN with public egress
-# (Cloudflare, Fastly) is in front, otherwise its address is treated as the
-# client and every caller shares one rate-limit bucket.
+# CIDRs of the proxies in front of RackMap (comma-separated, any order). Only
+# consulted when TRUST_PROXY=true. There is NO default: empty means "single hop,
+# the proxy immediately in front", and the right-most X-Forwarded-For entry is
+# taken as the client. That is correct for the bundled nginx and for any
+# single-proxy setup, and it is deliberately not pre-populated with loopback or
+# RFC1918 — those ranges are where an attacker standing on your LAN would have
+# to be, so trusting them by default would hand the header to them.
+#
+# Set this explicitly when there is more than one hop (CDN with public egress,
+# an ingress in front of nginx, a corporate LB). List every hop, or the hop that
+# is not listed becomes the recorded client and everyone behind it shares one
+# rate-limit bucket. Example for Cloudflare in front of nginx:
+#   TRUSTED_PROXY_CIDRS=172.64.0.0/13,173.245.48.0/20,10.0.0.0/8
 TRUSTED_PROXY_CIDRS=
 ```
 
@@ -1159,16 +1168,32 @@ against the hosts directly.
 
 | Value | Behaviour |
 |-------|-----------|
-| `accept-any` (default) | Record and log, never refuse. A first sighting is pinned with a warning; a CHANGED key logs a loud error and the connection is still allowed. Use this to populate and review the store |
-| `tofu` | Trust on first use. A first sighting is pinned and accepted; a later mismatch aborts the handshake during key exchange, BEFORE any authentication method is offered — so the stored password is never sent to the impostor. (The auth chain falls back to keyboard-interactive and answers every prompt with that password, so a spoofed host would otherwise harvest it once per prompt) |
+| `tofu` **(default)** | Trust on first use. A first sighting is pinned and accepted; a later mismatch aborts the handshake during key exchange, BEFORE any authentication method is offered — so the stored password is never sent to the impostor. (The auth chain falls back to keyboard-interactive and answers every prompt with that password, so a spoofed host would otherwise harvest it once per prompt) |
+| `accept-any` | Record and log, never refuse. A first sighting is pinned with a warning; a CHANGED key logs a loud error and the connection is still allowed. Use this to populate and review the store, or to ride out a fleet rebuild. Not the default: this product answers `keyboard-interactive` with the decrypted root password, so accepting a mismatched key means handing credentials to whoever is intercepting. Setting it prints a startup warning |
 
-**Migration path** — do not flip straight to `tofu` on an existing fleet; you have
-no pinned keys yet and every connection would be a "first sighting" of whatever
-answers.
+`SSH_HOST_KEY_ALLOW_REPIN` (default `false`) is the escape hatch *inside*
+`accept-any`: when true, a key that does not match the pinned one is accepted
+rather than merely logged. It is ignored under `tofu`, which always refuses a
+mismatch — that refusal is the entire point of the setting. Both flags set
+together is the credential-disclosure configuration the startup warning shouts
+about; treat it as a temporary migration state only.
 
-1. Deploy with `accept-any` (the default). Leave it running until every server has
-   been contacted at least once — a full metrics/ping cycle plus one manual
-   terminal or "test connection" per server that is not polled.
+**Why the default changed.** Earlier releases shipped `accept-any` to be
+first-run-friendly, with the hardening checklist telling you to switch. That
+puts the insecure setting in the default install and makes safety an action
+nobody took. `tofu` is now the default, so a fresh install is safe by default
+and `accept-any` is a deliberate opt-in.
+
+**Migration path for an existing fleet** — if you upgraded from a release that
+defaulted to `accept-any` and never pinned your hosts, moving to `tofu` is
+still the right end state, but do it in order. Do not flip straight to `tofu`
+on a fleet with no pinned keys: every connection would be a "first sighting" of
+whatever answers, which pins the impostor instead of catching it.
+
+1. Set `SSH_HOST_POLICY=accept-any` explicitly for the duration. Leave it
+   running until every server has been contacted at least once — a full
+   metrics/ping cycle plus one manual terminal or "test connection" per server
+   that is not polled.
 2. Review what got pinned:
 
    ```sql
@@ -1208,8 +1233,16 @@ DELETE FROM ssh_host_key WHERE host='192.0.2.10' AND port=22;
 A mismatch never rewrites the stored row — not even `last_seen_at` — so the
 evidence survives until you clear it deliberately.
 
+Keep `SSH_HOST_POLICY=tofu` and delete the row, above. Setting the policy down
+to `accept-any` (optionally with `SSH_HOST_KEY_ALLOW_REPIN=true` to accept the
+mismatch outright) is the shortcut, but it disables the check fleet-wide rather
+than for one endpoint, so anything else being intercepted at that moment is
+missed too:
+
 ```ini
+# Temporary, and only if you cannot delete the row:
 SSH_HOST_POLICY=accept-any
+SSH_HOST_KEY_ALLOW_REPIN=true
 ```
 
 ### SSH certificate authority
@@ -1636,6 +1669,12 @@ MCP_RUNBOOK_DISPATCH_ENABLED=false
 # Hard cap on one JSON-RPC request body. The MCP spec sets no limit; 64 KB is
 # generous for a tool call and cheap to enforce. Oversize → 413.
 MCP_MAX_JSON_BYTES=65536
+# Hard cap on the number of requests inside one JSON-RPC *batch* array. The body
+# cap alone is not enough: a 64 KB batch can still carry dozens of small calls,
+# each of which opens a DB connection and performs tool dispatch, so one request
+# multiplies into many. Oversize → 413 + JSON-RPC -32600, rejected before any
+# member is dispatched. Raise it only if a real client batches legitimately.
+MCP_MAX_BATCH_SIZE=10
 # Serve the public /llms.txt and /llms-full.txt (plain-text descriptions of
 # what RackMap is and which MCP tools exist — the same facts README.md states).
 # No personal data, no endpoints, no tokens. Operators who do not want LLM

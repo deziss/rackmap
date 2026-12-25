@@ -294,12 +294,12 @@ const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferen
   const token = dir in tokens ? tokens[dir] : undefined;
   const baseKey = searchQueryKey(root.slug, serverQuery);
   const first = useQuery({
-    queryKey: filesKeys.list(root.slug, dir),
+    queryKey: filesKeys.list(root.slug, dir, undefined, hidden),
     queryFn: () => browseList(root.slug, dir, undefined, hidden),
     enabled: !searchActive,
   });
   const next = useQuery({
-    queryKey: filesKeys.list(root.slug, dir, token),
+    queryKey: filesKeys.list(root.slug, dir, token, hidden),
     queryFn: () => browseList(root.slug, dir, token, hidden),
     enabled: !!token && !searchActive,
   });

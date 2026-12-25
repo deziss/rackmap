@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import {
@@ -15,6 +15,7 @@ import { prisma } from "../../db.js";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
+import { tenantWhere } from "../../lib/tenant.js";
 import { validationError, conflict, notFound } from "../../lib/errors.js";
 import { acknowledgeRun, stepTimeline } from "../../services/maintenance/escalation.js";
 
@@ -112,12 +113,17 @@ async function toPolicyDto(row: PolicyRow, opts: { withTimeline?: boolean; start
  * tolerated at run time (skipped, with the reason recorded) but a typo at create
  * time must fail loudly, or the chain silently never pages anyone.
  */
-async function assertStepsResolve(steps: { targetKind: "user" | "channel"; userId?: string; channelId?: number }[]): Promise<void> {
+async function assertStepsResolve(
+  c: Context,
+  steps: { targetKind: "user" | "channel"; userId?: string; channelId?: number }[],
+): Promise<void> {
   const userIds = steps.map((s) => s.userId).filter((x): x is string => !!x);
   const channelIds = steps.map((s) => s.channelId).filter((x): x is number => x !== undefined);
+  // The channel filter is scoped: alert channels carry their own credentials, and
+  // without this a policy could be bound to another tenant's Slack webhook.
   const [users, channels] = await Promise.all([
     userIds.length ? prisma.user.count({ where: { id: { in: userIds } } }) : 0,
-    channelIds.length ? prisma.alertChannel.count({ where: { id: { in: channelIds } } }) : 0,
+    channelIds.length ? prisma.alertChannel.count({ where: { id: { in: channelIds }, ...(await tenantWhere(c)) } }) : 0,
   ]);
   if (users !== new Set(userIds).size) throw validationError("One or more escalation users no longer exist");
   if (channels !== new Set(channelIds).size) throw validationError("One or more escalation channels no longer exist");
@@ -166,7 +172,7 @@ export const escalationPolicyRoutes = new Hono()
     zValidator("json", EscalationPolicyCreateInput),
     async (c) => {
       const body = c.req.valid("json");
-      await assertStepsResolve(body.steps);
+      await assertStepsResolve(c, body.steps);
       const ctx = getAuditCtx(c);
       const created = await prisma.escalationPolicy.create({
         data: {
@@ -211,7 +217,7 @@ export const escalationPolicyRoutes = new Hono()
       const { id } = c.req.valid("param");
       const body = c.req.valid("json");
       const before = await loadPolicy(id);
-      if (body.steps) await assertStepsResolve(body.steps);
+      if (body.steps) await assertStepsResolve(c, body.steps);
 
       const steps = body.steps ?? before.steps.map((s) => ({
         targetKind: s.targetKind === "channel" ? ("channel" as const) : ("user" as const),

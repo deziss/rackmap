@@ -94,6 +94,18 @@ export interface VerifyHostKeyArgs {
   policy?: HostKeyPolicy;
 }
 
+/**
+ * Whether an unverifiable endpoint key (a mismatch with the pinned row, or a
+ * store we cannot consult) may be accepted anyway.
+ *
+ * Refusing a mismatch is the entire point of the feature, so it needs two
+ * independent opt-ins: the legacy `accept-any` policy *and* the explicit
+ * `SSH_HOST_KEY_ALLOW_REPIN` flag. `tofu` never gets here.
+ */
+export function unverifiedKeyAllowed(policy: HostKeyPolicy): boolean {
+  return policy !== "tofu" && env.SSH_HOST_KEY_ALLOW_REPIN;
+}
+
 function mismatchMessage(v: {
   host: string;
   port: number;
@@ -105,10 +117,11 @@ function mismatchMessage(v: {
   policy: HostKeyPolicy;
 }): string {
   const where = endpointLabel(v.host, v.port);
-  const action =
-    v.policy === "tofu"
-      ? "Connection REFUSED (SSH_HOST_POLICY=tofu)."
-      : "Connection ALLOWED anyway because SSH_HOST_POLICY=accept-any — switch to tofu to refuse it.";
+  const action = unverifiedKeyAllowed(v.policy)
+    ? "Connection ALLOWED anyway because SSH_HOST_POLICY=accept-any with " +
+      "SSH_HOST_KEY_ALLOW_REPIN=true — this hands a stored credential to an " +
+      "unverified host. Remove either setting to refuse it."
+    : "Connection REFUSED before authentication, so no credential was offered.";
   return (
     `SSH HOST KEY CHANGED for ${where}. ` +
     `Pinned key was ${v.knownFingerprint} (${v.knownKeyType}, first seen ${v.knownFirstSeenAt.toISOString()}); ` +
@@ -166,18 +179,20 @@ export async function verifyHostKey(args: VerifyHostKeyArgs): Promise<HostKeyVer
 
     return compareKnown(known, { ...base, publicKey, serverId });
   } catch (err) {
-    // The store could not be consulted. Under "tofu" that is fail-closed: we
-    // cannot assert the endpoint is the one we pinned, so we refuse rather than
-    // hand a password to an unverified host. Under "accept-any" the documented
-    // contract is "never refuse", so we accept — loudly.
+    // The store could not be consulted, so we cannot assert the endpoint is the
+    // one we pinned. Fails closed unless the operator has opted out of host-key
+    // verification entirely (`accept-any` + SSH_HOST_KEY_ALLOW_REPIN). Refusing
+    // costs nothing here: the same store failure means the caller cannot read the
+    // server's own credential either, so the connection was going to fail.
+    const allow = unverifiedKeyAllowed(policy);
     const message =
       `SSH host-key store unavailable for ${endpointLabel(host, port)} ` +
-      `(${(err as Error)?.message ?? String(err)}). ` +
-      (policy === "tofu"
-        ? "Refusing the connection (SSH_HOST_POLICY=tofu fails closed)."
-        : "Accepting unverified (SSH_HOST_POLICY=accept-any).");
+      `${(err as Error)?.message ?? String(err)}. ` +
+      (allow
+        ? "Accepting unverified (SSH_HOST_POLICY=accept-any + SSH_HOST_KEY_ALLOW_REPIN=true)."
+        : "Refusing the connection: an unverifiable host key must not be handed a stored credential.");
     console.error(`[ssh-host-key] ${message}`);
-    return { ...base, accepted: policy !== "tofu", decision: "error", message };
+    return { ...base, accepted: allow, decision: "error", message };
   }
 }
 
@@ -240,7 +255,7 @@ async function compareKnown(
   console.error(`[ssh-host-key] ${message}`);
   return {
     ...base,
-    accepted: policy !== "tofu",
+    accepted: unverifiedKeyAllowed(policy),
     decision: "mismatch",
     knownFingerprint: known.fingerprint,
     knownKeyType: known.keyType,

@@ -45,4 +45,7 @@ RUN pnpm --filter @inv/web build
 FROM nginx:alpine AS runtime
 COPY --from=builder /app/apps/web/dist /usr/share/nginx/html
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf
+COPY apps/web/nginx-headers.conf /etc/nginx/conf.d/nginx-headers.conf
+COPY LICENSE /usr/share/nginx/html/LICENSE
+COPY LICENSE-image.txt /usr/share/nginx/html/LICENSE.txt
 EXPOSE 80

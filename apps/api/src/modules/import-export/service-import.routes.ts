@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { requireSession } from "../../middleware/session.js";
 import { requirePermission } from "../../middleware/require-permission.js";
+import { activeTenantId } from "../../lib/tenant.js";
 import { getAuditCtx, writeAuditDirect } from "../../lib/audit.js";
 import { importServices, exportServices, exportServicesJson } from "./service-import.service.js";
 
@@ -37,6 +38,8 @@ serviceImportRoutes.post("/import", requireSession, requirePermission({ server: 
 serviceImportRoutes.get("/export.xlsx", requireSession, async (c) => {
   const filters: Record<string, string | undefined> = {
     q: c.req.query("q"),
+    // MSP: honour the active tenant, exactly as the server export does.
+    tenantId: String(await activeTenantId(c) ?? "") || undefined,
   };
 
 
@@ -61,6 +64,8 @@ serviceImportRoutes.get("/export.xlsx", requireSession, async (c) => {
 serviceImportRoutes.get("/export.json", requireSession, async (c) => {
   const filters: Record<string, string | undefined> = {
     q: c.req.query("q"),
+    // MSP: honour the active tenant, exactly as the server export does.
+    tenantId: String(await activeTenantId(c) ?? "") || undefined,
   };
 
 

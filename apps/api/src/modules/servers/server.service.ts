@@ -1,6 +1,7 @@
 import { runCheck } from "../../services/status.service.js";
 import { prisma } from "../../db.js";
 import { isMspEnabled } from "../../lib/tenant.js";
+import { assertCanAddServer } from "../../services/license.service.js";
 import { encryptSecret, decryptSecret } from "../../lib/crypto.js";
 import {
   encryptPasswordWithVault,
@@ -99,6 +100,52 @@ function toDto(raw: { passwordEnc: string | null; tags: { tag: { id: number; nam
   } as ServerDto & { hardwareInfo?: any };
 }
 
+/**
+ * Server columns the list endpoint may sort by: the scalars the servers table
+ * and its API clients actually order on. Aliased columns (gpu, port, password,
+ * project, network, location, tags) are mapped by the switch above, so this set
+ * only needs the real column names. Relations are deliberately absent — they
+ * need a nested object, and `{ [sortBy]: { name: … } }` for an arbitrary name is
+ * exactly the shape this guard exists to prevent.
+ */
+const SORTABLE_SERVER_FIELDS = new Set([
+  "id",
+  "hostname",
+  "ip",
+  "username",
+  "domain",
+  "environment",
+  "purpose",
+  "osType",
+  "disk",
+  "sshPort",
+  "cpu",
+  "ram",
+  "gpuCount",
+  "rackUnitStart",
+  "rackSize",
+  "rackFace",
+  "bmcAddress",
+  "lastStatus",
+  "lastCheckedAt",
+  "lastLatencyMs",
+  "downStreak",
+  "cloudProviderKey",
+  "cloudSyncManaged",
+  "isPrivateIp",
+  "createdAt",
+  "updatedAt",
+  "updatedByEmail",
+  "deletedAt",
+  "tenantId",
+  "cloudProviderId",
+  "gpuTypeId",
+  "allocatedToId",
+  "locationId",
+  "serverTypeId",
+  "networkTypeId",
+]);
+
 export async function listServers(query: ServerListQuery, isAdmin: boolean, tenantId: number | null = null) {
   const { cursor, limit = 50, sortBy, sortDir, q, cloudProviderId, gpuTypeId, allocatedToId, locationId, serverTypeId, tagId, status, includeDeleted } = query;
 
@@ -155,7 +202,15 @@ export async function listServers(query: ServerListQuery, isAdmin: boolean, tena
         finalOrderBy = { location: { name: sortDir || "asc" } };
         break;
       default:
-        finalOrderBy = { [sortBy]: sortDir || "asc" };
+        // `sortBy` arrives as an arbitrary string (`z.string().max(50)` in
+        // CursorQuery) and was previously splatted straight into the orderBy
+        // key, so `?sortBy=id), (SELECT` or any unknown column made Prisma
+        // throw a validation error that surfaced as a 500 on the server list.
+        // The column set is fixed by the schema, so name it here and treat
+        // anything else as "no sort".
+        finalOrderBy = SORTABLE_SERVER_FIELDS.has(sortBy)
+          ? { [sortBy]: sortDir || "asc" }
+          : { id: "desc" };
     }
   }
 
@@ -211,6 +266,12 @@ async function assertPlacementBelongsToTenant(
 
 export async function createServer(input: ServerCreateInput, ctx: AuditCtx = {}, sessionToken?: string, tenantId: number | null = null) {
   const { password, tagIds, ...data } = input;
+  // Licence ceiling, enforced HERE rather than at the call sites: only
+  // POST /servers and the MCP tool used to check it, so a CSV import, an IaC
+  // apply (whose comment claimed otherwise) or a cloud sync each minted hosts
+  // past the Free tier's cap. `assertCanAddServer` is itself a no-op once the
+  // licence allows unlimited servers, so this costs one status read per create.
+  await assertCanAddServer();
   // Racks are validated before the transaction: a bad placement is a 400 with
   // a human message, never a half-created server.
   await validatePlacement({

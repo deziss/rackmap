@@ -33,6 +33,7 @@
  * reports the CALL it made rather than the headers it used.
  */
 import { prisma } from "../../db.js";
+import { getLicenseStatus } from "../license.service.js";
 import { encryptSecret, decryptSecret } from "../../lib/crypto.js";
 import {
   CLOUD_SYNC_MATURITY,
@@ -770,6 +771,20 @@ async function upsertInstance(
         reason: `address already used by manually-managed server #${byIp.id} (${byIp.hostname}); link it by setting its provider + instance id if this is the same machine`,
       };
     }
+  }
+
+  // New instance, so the licence server cap applies. `createServer` is not used
+  // here (this path owns its own tenant/provider-key bookkeeping), so the check
+  // has to be made directly. Reported per instance instead of aborting the run:
+  // the instances that map to existing rows still need to be updated, and the
+  // run result is where an operator expects to read "why is this host missing".
+  const cap = await getLicenseStatus();
+  if (!cap.canAddServer) {
+    return {
+      outcome: "error",
+      serverId: null,
+      reason: `licence server limit reached (${cap.serverCount}/${cap.maxServers}); upgrade or remove hosts to import this instance`,
+    };
   }
 
   const hostname = inst.name ?? `cloud-${inst.instanceId}`.slice(0, 255);

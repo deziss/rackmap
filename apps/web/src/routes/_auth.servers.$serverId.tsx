@@ -293,7 +293,11 @@ function ServerDetailPage() {
     if ((server as any)?.hardwareInfo) return (server as any).hardwareInfo;
     if (server?.cpu || server?.ram || server?.osType) {
       const cpuParts = (server.cpu || "").split(" - ");
-      const coresMatch = cpuParts[0]?.match(/(\\d+)\\s*Cores?/i);
+      // `\\d` here (a literal backslash + "d") could never match, so every server
+      // built from the summary fields fell back to `1` core. The API derives the
+      // same object in server.service.ts `toDto` with the working pattern, and
+      // discovery writes the field as `${cpuCores} Cores`; this is that regex.
+      const coresMatch = cpuParts[0]?.match(/(\d+)\s*Cores?/i);
       const cores = coresMatch ? parseInt(coresMatch[1]!, 10) : 1;
       const model = cpuParts[1] || server.cpu || "Generic CPU";
       return {

@@ -6,7 +6,7 @@ import { auth } from "../auth.js";
 import { env } from "../env.js";
 import { can } from "../lib/permissions.js";
 import { getClientIp } from "../middleware/session.js";
-import { writeAuditDirect } from "../lib/audit.js";
+import { writeAuditBestEffort } from "../lib/audit.js";
 import { connectToServer, sshErrorToHttp, type SshTarget } from "../services/ssh.service.js";
 import type { Client } from "ssh2";
 import { prisma } from "../db.js";
@@ -203,7 +203,7 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
         }
         if (startedAt > 0) {
           const durationMs = Date.now() - startedAt;
-          void writeAuditDirect({
+          writeAuditBestEffort({
             ctx,
             category: "data",
             action: "server.ssh_close",
@@ -249,7 +249,7 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
       function recordAuthFailure(detail: string): boolean {
         authAttempts++;
         const exhausted = authAttempts >= MAX_SSH_AUTH_ATTEMPTS;
-        void writeAuditDirect({
+        writeAuditBestEffort({
           ctx,
           // "security", not "auth": the "auth" category is RackMap sign-in events
           // (app.ts). This is a credential failure against a managed host, and it
@@ -398,7 +398,7 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
 
       /** Write a blocked command to the audit log and the recording. */
       function auditBlock(line: string, matched: string[], reason: string): void {
-        void writeAuditDirect({
+        writeAuditBestEffort({
           ctx,
           category: "security",
           action: "ssh_command.block",
@@ -414,7 +414,7 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
             historyRecallUsed: false,
             note: "Deny-list on the typed command line; not a sandbox (see docs).",
           },
-        }).catch((err) => console.error("[ssh] block audit failed:", err));
+        });
       }
 
       /**
@@ -466,14 +466,14 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
             serverId: id,
           });
           if (decision.reason === "break-glass") {
-            void writeAuditDirect({
+            writeAuditBestEffort({
               ctx,
               category: "security",
               action: "ssh_command.break_glass_use",
               entity: "server",
               entityId: String(id),
               after: { line: line.slice(0, 2000), sessionId: sessionId || null, hostname: target?.hostname ?? null },
-            }).catch(() => undefined);
+            });
           }
           return false;
         }
@@ -574,7 +574,7 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
           stream = st;
           startedAt = Date.now();
 
-          void writeAuditDirect({
+          writeAuditBestEffort({
             ctx,
             category: "data",
             action: "server.ssh_open",
@@ -778,16 +778,25 @@ export function setupWebSocket(app: Hono): (server: Server) => void {
             // frame against. Hold it (bounded) rather than letting the first commands
             // of a session bypass a filter that is about to be applied to the rest.
             if (!filterReady) {
-              if (pendingInbound.length < MAX_PENDING_INBOUND) pendingInbound.push(msg.d);
-              else {
-                // Overflow: flush what we have so the operator is not frozen, and
-                // say plainly that this session's input was not fully filtered.
-                recorder?.note("input buffered past the cap: some keystrokes were forwarded before the filter was ready");
-                filterReady = true;
-                const held = pendingInbound.splice(0, pendingInbound.length);
-                for (const frame of held) stream?.write(frame);
-                stream?.write(msg.d);
+              if (pendingInbound.length < MAX_PENDING_INBOUND) {
+                pendingInbound.push(msg.d);
+                return;
               }
+              // Overflow. There is no honest way to keep this session: the held
+              // bytes cannot be judged (no rules yet), and forwarding them — plus
+              // declaring the filter ready — would hand a paste longer than the cap
+              // both an unfiltered prefix and a session with filtering disabled for
+              // its remaining lifetime. That is a deny-list bypass any operator with
+              // session access can trigger from the browser. Close instead; the rules
+              // load in milliseconds, so a legitimate client simply reconnects.
+              recorder?.note("input backlog exceeded the pre-filter cap: session closed unfiltered-input");
+              closeReason = "input filter not ready";
+              console.warn(
+                `[ssh] session ${sessionId}: ${MAX_PENDING_INBOUND} frames buffered before the ` +
+                  `command filter was ready; closing rather than forwarding unfiltered input.`,
+              );
+              ws.close(1013, "command filter not ready");
+              cleanup();
               return;
             }
             handleInboundData(msg.d, ws);

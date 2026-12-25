@@ -12,6 +12,15 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege. Without this the runner gets whatever the repository default
+# is, which is commonly "read-write" on everything: Actions, packages, issues and
+# discussions all writable by any workflow run. Nothing here needs it — the job
+# checks out code, runs tests against a Postgres service container and builds
+# bundles. `docker-publish.yml` declares its own narrower scopes and is the only
+# workflow that legitimately needs more.
+permissions:
+  contents: read
+
 jobs:
   validate:
     name: Typecheck, Test & Build
