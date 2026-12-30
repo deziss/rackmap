@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] — 2026-12-30
+
 ### Changed
 - **Dependency updates**: Radix UI, TanStack Query, Router and Table,
   `@hookform/resolvers`, `lucide-react`, `@codemirror/view`, `@hono/node-server`,
@@ -14,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `react-hook-form`, `tsx`, TypeScript 7.1, Vite 8.4.6 and Playwright 1.66.1.
   Prisma stays on 7: version 8 removes `prisma generate` and needs a migration
   of its own, so Dependabot no longer proposes Prisma majors.
+- **`ssh2` 2, `nodemailer` 11 and `diff` 10.** SSH connections to servers that
+  support it now use a post-quantum key exchange (`mlkem768x25519-sha256`).
+  Email is stricter about addresses: a send fails, instead of going out without
+  a sender, when `SMTP_FROM` is not a valid address. Check yours before upgrading.
+
+### Fixed
+- A tenant email name containing a backslash produced a broken `From` header.
 
 ## [1.10.0] — 2026-12-30
 
@@ -2677,7 +2686,8 @@ First release prepared for public distribution. No breaking changes to the API o
 - CPU/RAM column handling and GPU field synchronization on update
 - Background polling hardened against invalid ports
 
-[Unreleased]: https://github.com/deziss/rackmap/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/deziss/rackmap/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/deziss/rackmap/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/deziss/rackmap/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/deziss/rackmap/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/deziss/rackmap/compare/v1.7.0...v1.8.0

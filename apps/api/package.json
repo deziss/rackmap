@@ -1,6 +1,6 @@
 {
   "name": "@inv/api",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -30,24 +30,23 @@
     "better-auth": "1.7.32",
     "croner": "^11.2.1",
     "date-fns": "^4.4.0",
-    "diff": "^9.0.0",
+    "diff": "^10.0.1",
     "dotenv": "^18.0.10",
     "fflate": "^0.8.4",
-    "hono": "^5.0.7",
-    "nodemailer": "^10.6.7",
+    "hono": "^5.0.6",
+    "nodemailer": "^11.4.1",
     "p-limit": "^7.3.3",
-    "ssh2": "^1.17.0",
+    "ssh2": "^2.0.0",
     "xlsx": "^0.18.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
-    "@types/nodemailer": "^8.0.2",
     "@types/ssh2": "^1.15.6",
     "openapi-types": "^13.1.1",
     "prisma": "^7.10.1",
     "tsup": "^9.0.0",
-    "tsx": "^4.23.18",
+    "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },

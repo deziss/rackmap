@@ -156,6 +156,10 @@ a given user can reach a path and which folder stops them. The server page's
 login policy, and an audit for risky permissions. Root-level changes need
 `server:sudo`, and every change is audited.
 
+**1.11.0** updates every dependency that can move, including the SSH and email
+libraries. Emails now fail when `SMTP_FROM` is not a valid address, so check
+yours before upgrading.
+
 **Upgrading from 1.8.0 or older?** 1.9.0 was a security release that changed the
 `SSH_HOST_POLICY` default to `tofu`. Read its upgrade notes in the
 [Changelog](CHANGELOG.md) first.
