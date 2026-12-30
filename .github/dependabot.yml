@@ -33,6 +33,14 @@ updates:
       radix:
         patterns:
           - "@radix-ui/*"
+      # Everything else, in one weekly PR. A package joins the first group it
+      # matches, so this stays last. Majors still get a PR each.
+      minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
 
   - package-ecosystem: "github-actions"
     directory: "/"
