@@ -45,6 +45,12 @@ export const AUDIT_ACTIONS = [
   "server.os_user_create",
   "server.os_user_update",
   "server.os_user_delete",
+  "server.os_group_create",
+  "server.os_group_update",
+  "server.os_group_delete",
+  "server.password_aging",
+  "server.permission_audit",
+  "server.access_check",
   "service.create",
   "service.update",
   "service.delete",
@@ -338,6 +344,9 @@ export const AUDIT_ACTIONS = [
   "file.compress",
   "file.extract",
   "file.batch",
+  // Mode, owner, ACL, attribute, SELinux and capability changes: paths plus the requested change.
+  "file.permissions",
+  "file.access_check",
   "file.read_denied",
   // T5-FM-EDIT: the editor + version store. `file.save` carries the CAS token
   // pair (hashes only — never content); `file.version_diff` carries +/− stats

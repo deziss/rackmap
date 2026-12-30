@@ -145,19 +145,20 @@ Nothing is installed on the machines you manage. That makes it a good fit for:
 | **Self-hosted, AGPL-3.0** | Your inventory stays on your infrastructure. One `make up`, PostgreSQL 18 included. |
 ---
 
-## 🆕 Since 1.9.0
+## 🆕 New in 1.10.0
 
-**RackMap 1.9.0 is a security release — upgrade recommended.** A full review of
-the codebase (code, security, compliance) found two critical and three high
-issues, all fixed and tested, with no database migration required. The client IP
-is no longer forgeable — it drove rate-limit buckets, audit provenance and SSH CA
-certificate pins. Unattributable requests no longer share one constant vault-key
-bucket. The console now ships a Content-Security-Policy with no
-`'unsafe-inline'` and `frame-ancestors`, verified in a real browser against the
-production bundle. Licence server caps are enforced on every creation path, and
-`SSH_HOST_POLICY` now defaults to `tofu`, so a changed host key is refused before
-any credential is offered. **Read the upgrade notes in the
-[Changelog](CHANGELOG.md) if you ran an older default.**
+**Linux permissions, from the browser.** The Files browser now edits mode,
+ownership and POSIX ACLs (inherited defaults included) on SSH roots, for one
+item, a selection or a whole tree. Administrators can also set immutable and
+append-only flags, SELinux labels and file capabilities, or ask the host whether
+a given user can reach a path and which folder stops them. The server page's
+**OS Users** tab gains groups, password and account expiry, the effective SSH
+login policy, and an audit for risky permissions. Root-level changes need
+`server:sudo`, and every change is audited.
+
+**Upgrading from 1.8.0 or older?** 1.9.0 was a security release that changed the
+`SSH_HOST_POLICY` default to `tofu`. Read its upgrade notes in the
+[Changelog](CHANGELOG.md) first.
 
 ## ✨ What you get
 

@@ -1,3 +1,4 @@
+import type { AccessCheckResult, FilePermissions, FilePermissionsResult, FilePermissionsUpdateInput } from "@inv/shared";
 import { ApiError, apiFetch } from "./api";
 import { getStoredTenant } from "./tenant-store";
 
@@ -59,6 +60,8 @@ export interface VfsEntry {
   symlink: boolean;
   symlinkTarget: string | null;
   mimeType: string | null;
+  /** Mode and ownership; absent on s3. Names are null when only ids are known. */
+  posix?: { mode: string; uid: number; gid: number; owner: string | null; group: string | null };
 }
 
 export interface BrowseListResponse {
@@ -152,6 +155,7 @@ export interface FileRootInput {
 
 export const filesKeys = {
   all: ["files"] as const,
+  permissions: (ident: string, path: string, asRoot: boolean) => ["files", "permissions", ident, path, asRoot] as const,
   roots: () => ["files", "roots"] as const,
   defaults: () => ["files", "roots", "defaults"] as const,
   /**
@@ -671,6 +675,22 @@ export async function opsUpload(ident: string, dir: string, files: File[]): Prom
     throw new ApiError(e.error?.code ?? "UNKNOWN", e.error?.message ?? res.statusText, res.status, body);
   }
   return (body ?? { results: [] }) as ResultsEnvelope;
+}
+
+type HostRoot = Pick<FileRootDto, "slug" | "serverId">;
+
+export function fetchPermissions(root: HostRoot, path: string, asRoot: boolean): Promise<{ permissions: FilePermissions }> {
+  const query = new URLSearchParams({ path, asRoot: String(asRoot) });
+  return apiFetch(`${R(root.slug, "/permissions")}?${query.toString()}`, undefined, { serverId: root.serverId });
+}
+
+/** 200 and 207 both resolve; read `results`. */
+export function updatePermissions(root: HostRoot, input: FilePermissionsUpdateInput): Promise<{ results: FilePermissionsResult[] }> {
+  return apiFetch(R(root.slug, "/permissions"), { method: "POST", body: JSON.stringify(input) }, { serverId: root.serverId });
+}
+
+export function checkFileAccess(root: HostRoot, path: string, username: string): Promise<{ result: AccessCheckResult }> {
+  return apiFetch(R(root.slug, "/permissions/check"), { method: "POST", body: JSON.stringify({ path, username }) }, { serverId: root.serverId });
 }
 
 /** Directory archive download URL (server streams compress on the fly). */

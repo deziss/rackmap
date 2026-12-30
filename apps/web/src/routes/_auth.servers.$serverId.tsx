@@ -44,6 +44,8 @@ import { fetchLicenseStatus, licenseKeys } from "@/lib/queries";
 import { SudoPermissionDialog } from "@/components/sudo-permission-dialog";
 import { PaginationBar } from "@/components/pagination-bar";
 import { CreateOsUserDialog, EditOsUserDialog, DeleteOsUserDialog } from "@/components/os-user-dialogs";
+import { OsAccessNav, OsAccessPanel, type OsAccessView } from "@/components/os-access/os-access-panels";
+import { PasswordAgingDialog } from "@/components/os-access/password-aging-dialog";
 import { CronTab } from "@/components/cron/cron-tab";
 import { SystemdTab } from "@/components/systemd/systemd-tab";
 import { ContainersTab } from "@/components/containers/containers-tab";
@@ -106,6 +108,7 @@ import {
   Pencil,
   Save,
   ServerCog,
+  CalendarClock,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useT } from "@/i18n/LangProvider";
@@ -3039,6 +3042,8 @@ function OsUsersTab({
   onTemporaryUser: () => void;
   onTemporaryKey: (user: OsUserInfo) => void;
 }) {
+  const [view, setView] = useState<OsAccessView>("accounts");
+  const [agingUser, setAgingUser] = useState<OsUserInfo | null>(null);
   const [filter, setFilter] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -3073,8 +3078,21 @@ function OsUsersTab({
     return users.slice(start, start + pageSize);
   }, [users, page, pageSize]);
 
+  if (view !== "accounts") {
+    return (
+      <div className="space-y-4">
+        <OsAccessNav view={view} onChange={setView} />
+        <OsAccessPanel view={view} serverId={serverId} currentSshUser={currentSshUser} />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
+      <OsAccessNav view={view} onChange={setView} />
+      {agingUser && (
+        <PasswordAgingDialog serverId={serverId} user={agingUser} isSshUser={agingUser.username === currentSshUser} onClose={() => setAgingUser(null)} />
+      )}
       {/* Header card */}
       <div className="p-4 rounded-xl border bg-card/70 backdrop-blur space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
@@ -3256,6 +3274,15 @@ function OsUsersTab({
                               title="Grant a temporary SSH key for this account"
                             >
                               <TimerReset className="h-3 w-3 text-amber-500" /> Key
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 text-[11px] gap-1 px-2"
+                              onClick={() => setAgingUser(u)}
+                              title="Password and account expiry"
+                            >
+                              <CalendarClock className="h-3 w-3 text-primary" /> Expiry
                             </Button>
                             <Button
                               size="sm"

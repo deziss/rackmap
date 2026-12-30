@@ -14,6 +14,7 @@ export * from "./schemas/metrics.js";
 export * from "./schemas/ssl.js";
 export * from "./schemas/discovery.js";
 export * from "./schemas/os-user.js";
+export * from "./schemas/posix-access.js";
 export * from "./schemas/logs.js";
 export * from "./schemas/atop.js";
 export * from "./schemas/vault.js";

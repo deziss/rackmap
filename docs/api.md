@@ -51,6 +51,15 @@ GET    /api/v1/servers/:id/os-users              List accounts, UIDs, shells, gr
 POST   /api/v1/servers/:id/os-users              Create a Linux user
 PATCH  /api/v1/servers/:id/os-users/:username    Update shell, home, groups, password, lock state, sudo rules
 DELETE /api/v1/servers/:id/os-users/:username    Delete a user (root/SSH safeguards apply)
+GET    /api/v1/servers/:id/os-users/:username/aging   Password status and expiry (never the hash)
+PATCH  /api/v1/servers/:id/os-users/:username/aging   Password ageing, account expiry, force change (chage)
+GET    /api/v1/servers/:id/os-groups             List groups, members, root-equivalent flag
+POST   /api/v1/servers/:id/os-groups             Create a group
+PATCH  /api/v1/servers/:id/os-groups/:group      Add/remove members, rename
+DELETE /api/v1/servers/:id/os-groups/:group      Delete a group
+GET    /api/v1/servers/:id/access/policy         Effective sshd login rules and login.defs defaults
+POST   /api/v1/servers/:id/access/check          Can this user read/write/execute this path? (admin)
+POST   /api/v1/servers/:id/access/audit          Scan for setuid, world-writable, unowned files (admin)
 POST   /api/v1/servers/:id/os-users/sudo         Atomic sudoers update (/etc/sudoers.d/rackmap_*) (admin)
 # Granting sudo or a privileged group, or touching a root-equivalent account, requires admin.
 

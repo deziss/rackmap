@@ -115,6 +115,8 @@ function FilesPage() {
   // Same philosophy: this only hides the "Backup these…" button that the API
   // would gate again with file.backup.
   const canBackup = !!me?.can?.["file.backup"];
+  // Root, ownership and special flags in the permissions dialog.
+  const canSudo = !!me?.can?.["server.sudo"];
 
   if (!filesEnabled) {
     return (
@@ -178,6 +180,7 @@ function FilesPage() {
             canDownload={canDownload}
             canCommand={canCommand}
             canBackup={canBackup}
+            canSudo={canSudo}
             onSelectRoot={(slug) => void navigate({ to: "/files", search: (prev) => ({ ...prev, root: slug, dir: undefined, file: undefined }) })}
           />
         )}

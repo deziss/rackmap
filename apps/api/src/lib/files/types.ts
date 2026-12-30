@@ -79,6 +79,20 @@ export interface VfsEntry {
    */
   symlinkTarget: string | null;
   mimeType: string | null;
+  /**
+   * Mode and ownership, on local and ssh entries. Names are null when the
+   * backend reports only ids. Absent on s3, which has no such thing.
+   */
+  posix?: VfsPosix;
+}
+
+export interface VfsPosix {
+  /** Four octal digits, e.g. "0755". */
+  mode: string;
+  uid: number;
+  gid: number;
+  owner: string | null;
+  group: string | null;
 }
 
 export interface VfsListPage {

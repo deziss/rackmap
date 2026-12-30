@@ -21,6 +21,7 @@ import { browseRoutes } from "./browse.routes.js";
 import { previewRoutes } from "./preview.routes.js";
 import { editRoutes } from "./edit.routes.js";
 import { mutateRoutes } from "./mutate.routes.js";
+import { permissionsRoutes } from "./permissions.routes.js";
 import { transferRoutes } from "./transfer.routes.js";
 import { jobsRoutes } from "./jobs.routes.js";
 import { sftpSetupRoutes } from "./sftp-setup.routes.js";
@@ -38,6 +39,8 @@ export const filesRoutes = new Hono()
   // imports its archiveDownloadResponse helper for the `?as=` case, so the
   // ordering here only affects the POST handlers, which browse has none of.
   .route("/", mutateRoutes)
+  // Modes, ownership, POSIX ACLs, attributes, SELinux, capabilities (docs/files.md §18).
+  .route("/", permissionsRoutes)
   // fm-transfer: generated rsync/scp/rclone/aws commands + short-lived pull
   // tokens, assembled from RackMap rows only (docs/files.md "Moving files…").
   .route("/", transferRoutes)

@@ -5,6 +5,34 @@ All notable changes to RackMap are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [1.10.0] — 2026-12-30
+
+### Added
+- **Permissions in the Files browser.** Every file and folder on an SSH root now
+  has a **Permissions** dialog: mode (matrix and octal, including setuid, setgid
+  and sticky), owner and group, POSIX ACLs with inherited defaults, immutable and
+  append-only attributes, SELinux labels, and file capabilities. Changes can be
+  applied recursively, with separate modes for files and folders, and to a
+  multi-selection. The list shows mode and ownership. Local roots support the
+  mode of single items; S3 has no Linux permissions.
+- **"Can this user get in?"** An access check that asks the host as that user and
+  names the first folder that blocks the way. In the Permissions dialog and on
+  the server page.
+- **OS Users tab: Groups, Login policy, Permission checks, Expiry.** Create,
+  rename and delete groups and manage members; set password and account expiry;
+  view effective sshd login rules and account defaults; scan for setuid,
+  world-writable and unowned files and for loosened system files.
+- Running as root, changing owners, setuid/setgid on files, attributes, SELinux
+  and capabilities need `server:sudo` (admins) in addition to `file:write`.
+  Every change is audited.
+
+### Fixed
+- **Dates on SSH roots.** The Modified column showed January 1970 for every file
+  and folder. Date filters and sorting in search, dates inside created archives,
+  and the `Last-Modified` header were wrong for the same reason.
+
 ## [1.9.0] — 2026-12-25
 
 **Security release. Upgrading is recommended for all deployments.** A full review
@@ -2641,7 +2669,8 @@ First release prepared for public distribution. No breaking changes to the API o
 - CPU/RAM column handling and GPU field synchronization on update
 - Background polling hardened against invalid ports
 
-[Unreleased]: https://github.com/deziss/rackmap/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/deziss/rackmap/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/deziss/rackmap/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/deziss/rackmap/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/deziss/rackmap/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/deziss/rackmap/compare/v1.6.0...v1.7.0

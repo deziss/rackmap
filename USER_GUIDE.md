@@ -248,6 +248,23 @@ Click the trash icon to remove an account:
   - `Remove user home directory (-r)`: Deletes the home directory and mail spool.
   - `Force deletion (-f)`: Forces removal even if the user owns running processes.
 
+### Password and account expiry (Expiry)
+**Expiry** on a row sets how often the password must change, the warning and grace periods, an account expiry date, and
+whether a new password is required at next login. An empty field means no limit. The account RackMap logs in with cannot
+be expired from here.
+
+### Groups, Login policy and Permission checks
+The buttons at the top of the tab switch between:
+- **Groups** — members and GIDs. Groups whose members are root-equivalent are marked. Add, rename, and delete groups, and
+  add or remove members; changes take effect at the member's next login. Built-in privileged groups cannot be renamed or
+  deleted, and RackMap's own SSH account cannot be removed from a group.
+- **Login policy** — the effective sshd login rules and the defaults for new accounts, read-only.
+- **Permission checks** (admins) — *Can this user reach this path?* tests access on the host as that user. *Permission
+  audit* scans one filesystem for setuid and setgid programs, world-writable and unowned files, and checks the modes of
+  sensitive files such as `/etc/shadow`. It changes nothing.
+
+Permissions of individual files, including ACLs, are in **Files**: open the shield icon on any item of an SSH root.
+
 ### What editors cannot do
 Editors can manage ordinary accounts. They cannot:
 - add anyone to sudo or to a privileged group: `sudo`, `wheel`, `admin`, `docker`, `lxd`, `disk`, `root`, `adm`, or

@@ -23,6 +23,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   X,
 } from "lucide-react";
@@ -69,6 +70,8 @@ import { EditorPane, type OpenedFile } from "./editor-pane";
 import { MutateToolbar, MutateDialog, canMutate, type MutateCtx } from "./mutate-dialogs";
 import type { Clipboard, MutateDialogKind } from "./mutate-core";
 import { TransferDialog } from "./transfer-dialog";
+import { PermissionsDialog } from "./permissions-dialog";
+import { symbolicMode } from "./permissions-core";
 
 /**
  * One-pane file browser over a single root.
@@ -102,6 +105,7 @@ export function Browser({
   canDownload = false,
   canCommand = false,
   canBackup = false,
+  canSudo = false,
   onSelectRoot,
 }: {
   root: FileRootDto;
@@ -110,6 +114,7 @@ export function Browser({
   canDownload?: boolean;
   canCommand?: boolean;
   canBackup?: boolean;
+  canSudo?: boolean;
   onSelectRoot?: (slug: string) => void;
 }) {
   const navigate = useNavigate();
@@ -130,7 +135,7 @@ export function Browser({
           round trip, so closing it lands on the same directory and scroll
           context instead of the root. */}
       <div className={cn("min-h-0 flex-1 flex-col", openFile ? "hidden" : "flex")}>
-        <ListPane root={root} search={search} canWrite={canWrite} canCommand={canCommand} canBackup={canBackup} onSelectRoot={onSelectRoot} onTransfer={setTransferPaths} />
+        <ListPane root={root} search={search} canWrite={canWrite} canCommand={canCommand} canBackup={canBackup} canSudo={canSudo} onSelectRoot={onSelectRoot} onTransfer={setTransferPaths} />
       </div>
       {openFile && (
         <EditorPane
@@ -170,6 +175,7 @@ function ListPane({
   canWrite,
   canCommand,
   canBackup,
+  canSudo,
   onSelectRoot,
   onTransfer,
 }: {
@@ -178,6 +184,7 @@ function ListPane({
   canWrite: boolean;
   canCommand: boolean;
   canBackup: boolean;
+  canSudo: boolean;
   onSelectRoot?: (slug: string) => void;
   onTransfer: (paths: string[]) => void;
 }) {
@@ -190,6 +197,9 @@ function ListPane({
   // here — the form, the preview and the schedule check are the Backups page's own
   // component, so a job made from a selection and one made by hand cannot drift apart.
   const [backupPaths, setBackupPaths] = useState<string[] | null>(null);
+  // Entries whose permissions are open, frozen like the mutation dialogs' subjects.
+  const [permEntries, setPermEntries] = useState<Pick<VfsEntry, "path" | "name" | "type">[] | null>(null);
+  const hasPosix = root.kind !== "s3";
 
   /** Write location/search state into the URL. push = walkable history entry; replace never grows the stack. */
   const pushUrl = useCallback(
@@ -577,6 +587,11 @@ const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferen
             <TerminalSquare className="h-4 w-4" />
           </Button>
         )}
+        {hasPosix && (
+          <Button variant="ghost" size="sm" onClick={() => setPermEntries([{ path: dir, name: dir ? leafOf(dir) : root.name, type: "dir" }])} title={t("files.perm.this_folder")} aria-label={t("files.perm.this_folder")}>
+            <ShieldCheck className="h-4 w-4" />
+          </Button>
+        )}
         <Button variant="ghost" size="sm" onClick={refresh} title={t("common.btn_refresh")}>
           <RefreshCw className={cn("h-4 w-4", first.isFetching && "animate-spin")} />
         </Button>
@@ -641,6 +656,7 @@ const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferen
                   </button>
                 </th>
                 <th className="px-4 py-2 font-medium">{t("files.list.name")}</th>
+                {hasPosix && <th className="hidden px-4 py-2 font-medium lg:table-cell">{t("files.perm.title")}</th>}
                 <th className="px-4 py-2 font-medium text-right">{t("files.list.size")}</th>
                 <th className="px-4 py-2 font-medium text-right">{t("files.list.modified")}</th>
                 <th className="px-4 py-2" />
@@ -650,12 +666,12 @@ const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferen
               {entries.length === 0 && searchActive && searchFirst.isPending &&
                 Array.from({ length: 6 }).map((_, i) => (
                   <tr key={i}>
-                    <td className="px-4 py-1.5" colSpan={5}><Skeleton className="h-6 w-full" /></td>
+                    <td className="px-4 py-1.5" colSpan={hasPosix ? 6 : 5}><Skeleton className="h-6 w-full" /></td>
                   </tr>
                 ))}
               {entries.length === 0 && !(searchActive && searchFirst.isPending) && (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-muted-foreground">
+                  <td colSpan={hasPosix ? 6 : 5} className="px-4 py-10 text-center text-muted-foreground">
                     {searchActive ? t("files.search.none") : t("files.list.empty")}
                   </td>
                 </tr>
@@ -683,6 +699,7 @@ const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferen
                   onOpenFile={(f) => pushUrl(openFileUrl(f))}
                   onExtract={entryToDialog("extract")}
                   onRename={entryToDialog("rename")}
+                  onPermissions={hasPosix ? (e) => setPermEntries([e]) : undefined}
                 />
               ))}
             </tbody>
@@ -706,6 +723,16 @@ const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferen
               <TerminalSquare className="h-3.5 w-3.5" /> {t("files.transfer_open")}
             </Button>
           )}
+          {hasPosix && canMutate(root) && canWrite && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setPermEntries(entries.filter((e) => selection.has(e.path) && !e.symlink))}
+              disabled={selection.count > 50 || !entries.some((e) => selection.has(e.path) && !e.symlink)}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" /> {t("files.perm.title")}
+            </Button>
+          )}
           {canBackup && (
             <Button size="sm" variant="outline" onClick={() => setBackupPaths(selection.paths)} title={t("files.jobs_backup_these_tip")}>
               <Save className="h-3.5 w-3.5" /> {t("files.jobs_backup_these")}
@@ -724,6 +751,7 @@ const prefs = useQuery({ queryKey: ["me", "preferences"], queryFn: fetchPreferen
         </div>
       )}
       {dialog && mutateCtx && <MutateDialog ctx={mutateCtx} kind={dialog} />}
+      {permEntries && <PermissionsDialog root={root} entries={permEntries} canWrite={canWrite} canSudo={canSudo} onClose={() => setPermEntries(null)} />}
       {backupPaths && <BackupPresetDialog root={root} paths={backupPaths} onClose={() => setBackupPaths(null)} />}
       <Lightbox root={root} entries={entries} openPath={openPath} onOpenPath={setOpenPath} canCommand={canCommand} onTransfer={(p) => onTransfer([p])} />
     </div>
@@ -769,6 +797,7 @@ function Row({
   onOpenFile,
   onExtract,
   onRename,
+  onPermissions,
 }: {
   entry: VfsEntry;
   root: FileRootDto;
@@ -783,6 +812,8 @@ function Row({
   onOpenFile: (f: OpenedFile) => void;
   onExtract?: (e: VfsEntry) => void;
   onRename?: (e: VfsEntry) => void;
+  /** Undefined where the backend has no Linux permissions (s3). */
+  onPermissions?: (e: VfsEntry) => void;
 }) {
   const t = useT();
   const isDir = entry.type === "dir";
@@ -838,6 +869,17 @@ function Row({
           )}
         </span>
       </td>
+      {onPermissions && (
+        <td className="hidden whitespace-nowrap px-4 py-1.5 font-mono text-xs text-muted-foreground lg:table-cell">
+          {entry.posix && !entry.symlink ? (
+            <span title={entry.posix.mode}>
+              {symbolicMode(entry.posix.mode)} {entry.posix.owner ?? entry.posix.uid}:{entry.posix.group ?? entry.posix.gid}
+            </span>
+          ) : (
+            "—"
+          )}
+        </td>
+      )}
       <td className="px-4 py-1.5 text-right tabular-nums text-muted-foreground">
         {isDir ? "—" : entry.bytes == null ? "—" : fmtBytes(locale, entry.bytes)}
       </td>
@@ -897,6 +939,19 @@ function Row({
             }}
           >
             <FileArchive className="h-4 w-4" />
+          </button>
+        )}
+        {!entry.symlink && onPermissions && (
+          <button
+            className="inline-flex p-1.5 text-muted-foreground hover:text-foreground"
+            title={t("files.perm.title")}
+            aria-label={t("files.perm.title")}
+            onClick={(ev) => {
+              ev.stopPropagation();
+              onPermissions(entry);
+            }}
+          >
+            <ShieldCheck className="h-4 w-4" />
           </button>
         )}
         {!isDir && !entry.symlink && canWrite && onRename && (

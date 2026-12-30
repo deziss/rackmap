@@ -162,6 +162,9 @@ See [rbac.md](rbac.md) for the matrix rows.
 | `POST /api/v1/files/r/:ident/versions/:verId/restore` | file.write | Replays those bytes as a **new** version (`op: "restore"`, `causeVerId` set). Refused on `s3` roots. CAS against current like a save |
 | `POST /api/v1/files/r/:ident/versions/pin` | file.write | `{path, versionId, keepForever}` — exempt a version from pruning and GC |
 | `POST /api/v1/files/r/:ident/versions/prune` | file.manage | Runs the retention + GC sweep now (all roots; the root in the path only gates authorization and the audit row). Counters: `versions`, `blobsDeleted`, `bytesReclaimed`, `blobsDeferred` |
+| `GET /api/v1/files/r/:ident/permissions?path=&asRoot=` | file.read (**+ server:sudo** with `asRoot=true`) | Mode, ownership, ACL, attributes, SELinux, capabilities, parent chain; see §18 |
+| `POST /api/v1/files/r/:ident/permissions` | file.write (**+ server:sudo** for escalating changes) | Change them for 1–50 paths; 207 with per-path results on partial failure; §18 |
+| `POST /api/v1/files/r/:ident/permissions/check` | file.read **+ server:sudo** | Effective access of one Linux user to one path; §18 |
 | `POST /api/v1/files/servers/:id/sftp-setup` | file.manage **+ server:update** | One-click hardened SFTP-only account + chroot + auto file root; see §16 |
 | `GET /api/v1/files/servers/:id/sftp-setup` | file.read | Status of a past setup (never any private key material); §16 |
 | `DELETE /api/v1/files/servers/:id/sftp-setup` | file.manage **+ server:update** | Tear the setup down (`?deleteAccount=true` to remove the account); §16 |
@@ -1175,3 +1178,45 @@ request signal is threaded into every `list()` and checked between directories,
 so an abandoned search stops walking. The knobs are in
 [CONFIGURATION.md](CONFIGURATION.md): `FILES_SEARCH_MAX_DIRS`,
 `FILES_SEARCH_MAX_ENTRIES`, `FILES_SEARCH_TIME_BUDGET_MS`, `FILES_SEARCH_PAGE_SIZE`.
+
+## 18. Linux permissions and ACLs
+
+The **Permissions** action (shield icon on a row, in the toolbar for the current
+folder, or on a selection of up to 50 items) reads and changes who may do what.
+
+| | `ssh` | `local` | `s3` |
+|---|---|---|---|
+| Mode | yes, recursive | single items | no |
+| Owner, group, ACL, attributes, SELinux, capabilities | yes | no | no |
+| Access check for a user | yes | no | no |
+
+**How it runs.** sftp cannot express an ACL, so this is the one Files feature
+that uses an SSH *exec* channel. It needs a POSIX shell and, per feature, tools
+the host already has: `getfacl`/`setfacl` (package `acl`), `lsattr`/`chattr`,
+`getcap`/`setcap`, `restorecon`/`chcon`. Recursive changes need a `find` with
+`-execdir` (GNU findutils; BusyBox lacks it). RackMap installs nothing. A root made by the hardened SFTP
+setup (§16) is translated to its real host path, and commands run as the server's
+own SSH user, not the SFTP-only account.
+
+**Who may do what.** `file:write` covers plain modes, setgid/sticky on folders,
+and ACLs, executed as the SSH user. `server:sudo` is needed as well for anything
+that can escalate: `asRoot`, owner or group, a special bit on a file, attributes,
+SELinux, capabilities. A `readOnly` root refuses all of it.
+
+**Order and partial results.** Attributes are cleared first, then owner, mode,
+ACL, SELinux, capabilities, and attributes are set last. Steps are not rolled
+back: a failed item reports the steps that did complete.
+
+**Mode and ACL interact.** On an item with an ACL, the group bits of the mode are
+the ACL *mask*, which caps every named entry. The dialog shows the effective
+rights where the mask reduces them. When a mode and ACL entries are changed
+together, the group digit is also written to the owning group's own entry, so
+`0600` really removes the group's access even though `ls` then shows the mask.
+
+**The jail.** The script enters the root and each parent one component at a time,
+refuses symlinks, and verifies the resulting directory after every step.
+Recursion stays on one filesystem and never follows a link. Residual risk: a
+local user who can write to the folder could swap a *file* for a link between the
+check and the command, and a hard link inside a tree is changed like any file
+(`fs.protected_hardlinks`, on by default, prevents planting one). Prefer not to
+run recursive changes as root in folders untrusted users can write to.

@@ -1,4 +1,4 @@
-import type { VfsEntry } from "./types.js";
+import type { VfsEntry, VfsPosix } from "./types.js";
 import { joinRel } from "./paths.js";
 
 /**
@@ -178,6 +178,28 @@ export function guessIsPlainText(fileName: string, mimeType: string | null): boo
 /** Replace control characters a backend reported in a name (headers/terminals). */
 function sanitiseName(raw: string): string {
   return raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, "\u2022");
+}
+
+/** Mode/ownership of a listing entry. `names` come from the backend when it knows them. */
+export function posixOf(mode: number, uid: number, gid: number, names?: { owner: string; group: string } | null): VfsPosix {
+  return {
+    mode: (mode & 0o7777).toString(8).padStart(4, "0"),
+    uid,
+    gid,
+    owner: names?.owner ?? null,
+    group: names?.group ?? null,
+  };
+}
+
+/**
+ * Owner and group names from an sftp `longname` ("-rw-r--r--    1 root     adm  …").
+ * sftp attributes carry only ids; OpenSSH's `ls -l` style line has the names. The
+ * draft does not fix the format, so anything unexpected yields null.
+ */
+export function namesFromLongname(longname: string | undefined): { owner: string; group: string } | null {
+  const m = /^[a-zA-Z-][rwxsStT-]{9}[+.@]?\s+[\d?]+\s+(\S+)\s+(\S+)\s+\d/.exec(longname ?? "");
+  if (!m || /^\d+$/.test(m[1]!)) return null;
+  return { owner: m[1]!, group: m[2]! };
 }
 
 export interface EntryFileOptions {

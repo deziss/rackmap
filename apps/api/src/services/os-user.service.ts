@@ -12,7 +12,7 @@ import {
 import { writeAudit, type AuditCtx } from "../lib/audit.js";
 import type { OsUserInfo, SudoPermissionInput, CreateOsUserInput, UpdateOsUserInput, DeleteOsUserInput } from "@inv/shared";
 
-function sanitizeUsername(username: string): string {
+export function sanitizeUsername(username: string): string {
   const sanitized = username.trim();
   if (!/^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*[$]?$/.test(sanitized)) {
     throw new Error("Invalid Linux username format");
@@ -115,7 +115,7 @@ function shellSafeAbsolutePath(value: string, label: string): string {
 }
 
 /** Validate every supplied group name, returning the trimmed non-empty ones. */
-function validateGroupNames(groups: string[]): string[] {
+export function validateGroupNames(groups: string[]): string[] {
   const clean = groups.map((g) => g.trim()).filter(Boolean);
   for (const group of clean) {
     if (group.length > 32 || !GROUP_NAME_PATTERN.test(group)) {
@@ -126,7 +126,7 @@ function validateGroupNames(groups: string[]): string[] {
 }
 
 /** A positive integer id, re-checked because it is interpolated into a root script. */
-function safeNumericId(value: number, label: string): string {
+export function safeNumericId(value: number, label: string): string {
   if (!Number.isInteger(value) || value <= 0 || value > 4_294_967_294) {
     throw new Error(`Invalid ${label} "${value}"`);
   }
@@ -221,7 +221,7 @@ function buildChpasswdStep(username: string, password: string): string {
  * uid 0, a member of a privileged group (primary included — `id -Gn` lists it),
  * or holder of any sudoers rule. Runs as root, before any change is made.
  */
-function buildPrivilegedUserGuard(username: string): string {
+export function buildPrivilegedUserGuard(username: string): string {
   const u = escapeShellArg(username);
   const refuse = `{ echo ${PRIVILEGED_MARKER} >&2; exit ${PRIVILEGED_EXIT}; }`;
   return [
@@ -240,7 +240,7 @@ function buildPrivilegedUserGuard(username: string): string {
  * a `%a,%b` list). Runs as root, before any change is made. Group names are
  * already validated (no quotes, backslashes or whitespace) and passed escaped.
  */
-function buildPrivilegedGroupsGuard(groups: string[]): string {
+export function buildPrivilegedGroupsGuard(groups: string[]): string {
   if (groups.length === 0) return ":";
   const refuse = `{ echo ${PRIVILEGED_MARKER} >&2; exit ${PRIVILEGED_EXIT}; }`;
   return [
@@ -264,7 +264,7 @@ function buildPrivilegedGidGuard(gid: string): string {
  * stops the script with its own exit status. PATH is pinned because a non-root
  * SSH user's PATH often lacks /usr/sbin (useradd, visudo, chpasswd).
  */
-function buildRootScript(steps: string[], guards: string[] = []): string {
+export function buildRootScript(steps: string[], guards: string[] = []): string {
   return [
     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH; export PATH",
     ...guards,
@@ -279,7 +279,7 @@ function buildRootScript(steps: string[], guards: string[] = []): string {
  * succeeded. The SSH password (from the vault or the x-ssh-password override)
  * is handed to execAsRoot, which only writes it to sudo when `sudo -n` fails.
  */
-async function runRootScript(
+export async function runRootScript(
   serverId: number,
   script: string,
   overridePassword: string | undefined,
@@ -288,7 +288,7 @@ async function runRootScript(
   const { client, password, passwordUnavailable } = await connectToServer(serverId, overridePassword);
   let result: RemoteScriptResult;
   try {
-    result = await execAsRoot(client, script, password, { timeoutMs: WRITE_TIMEOUT_MS, maxOutputBytes: 256 * 1024 });
+    result = await execAsRoot(client, script, password, { timeoutMs: WRITE_TIMEOUT_MS, maxOutputBytes: 1024 * 1024 });
   } finally {
     client.end();
   }

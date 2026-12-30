@@ -74,6 +74,26 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
    }
   }
  },
+ "AccessCheckInput": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "username": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 64,
+    "pattern": "^[A-Za-z0-9_.][A-Za-z0-9_.@+-]*\\$?$"
+   },
+   "path": {
+    "type": "string",
+    "maxLength": 4096
+   }
+  },
+  "required": [
+   "username",
+   "path"
+  ]
+ },
  "AccessGrantExtendInput": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -2829,6 +2849,30 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
    "role"
   ]
  },
+ "CreateOsGroupInput": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "name": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 32,
+    "pattern": "^[a-zA-Z_][a-zA-Z0-9_.-]*\\$?$"
+   },
+   "gid": {
+    "type": "integer",
+    "exclusiveMinimum": 0,
+    "maximum": 4294967294
+   },
+   "isSystemGroup": {
+    "default": false,
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "name"
+  ]
+ },
  "CreateOsUserInput": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -3725,6 +3769,197 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
    }
   }
  },
+ "FilePermissionsUpdate": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "paths": {
+    "minItems": 1,
+    "maxItems": 50,
+    "type": "array",
+    "items": {
+     "type": "string",
+     "maxLength": 4096
+    }
+   },
+   "recursive": {
+    "default": false,
+    "type": "boolean"
+   },
+   "asRoot": {
+    "default": false,
+    "type": "boolean"
+   },
+   "owner": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 64,
+    "pattern": "^[A-Za-z0-9_.][A-Za-z0-9_.@+-]*\\$?$"
+   },
+   "group": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 64,
+    "pattern": "^[A-Za-z0-9_.][A-Za-z0-9_.@+-]*\\$?$"
+   },
+   "fileMode": {
+    "type": "string",
+    "pattern": "^[0-7]{3,4}$"
+   },
+   "dirMode": {
+    "type": "string",
+    "pattern": "^[0-7]{3,4}$"
+   },
+   "acl": {
+    "type": "object",
+    "properties": {
+     "clear": {
+      "type": "string",
+      "enum": [
+       "all",
+       "default"
+      ]
+     },
+     "modify": {
+      "default": [],
+      "maxItems": 64,
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "scope": {
+         "type": "string",
+         "enum": [
+          "access",
+          "default"
+         ]
+        },
+        "tag": {
+         "type": "string",
+         "enum": [
+          "user",
+          "group",
+          "mask",
+          "other"
+         ]
+        },
+        "qualifier": {
+         "anyOf": [
+          {
+           "type": "string",
+           "maxLength": 128,
+           "pattern": "^(?:[A-Za-z0-9_.]|\\\\[0-7]{3})(?:[A-Za-z0-9_.@+-]|\\\\[0-7]{3})*\\$?$"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "perms": {
+         "type": "string",
+         "pattern": "^[r-][w-][xX-]$"
+        }
+       },
+       "required": [
+        "scope",
+        "tag",
+        "qualifier",
+        "perms"
+       ]
+      }
+     },
+     "remove": {
+      "default": [],
+      "maxItems": 64,
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "scope": {
+         "type": "string",
+         "enum": [
+          "access",
+          "default"
+         ]
+        },
+        "tag": {
+         "type": "string",
+         "enum": [
+          "user",
+          "group"
+         ]
+        },
+        "qualifier": {
+         "type": "string",
+         "maxLength": 128,
+         "pattern": "^(?:[A-Za-z0-9_.]|\\\\[0-7]{3})(?:[A-Za-z0-9_.@+-]|\\\\[0-7]{3})*\\$?$"
+        }
+       },
+       "required": [
+        "scope",
+        "tag",
+        "qualifier"
+       ]
+      }
+     }
+    }
+   },
+   "attributes": {
+    "type": "object",
+    "properties": {
+     "add": {
+      "default": [],
+      "maxItems": 4,
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "i",
+        "a",
+        "d",
+        "A"
+       ]
+      }
+     },
+     "remove": {
+      "default": [],
+      "maxItems": 4,
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "i",
+        "a",
+        "d",
+        "A"
+       ]
+      }
+     }
+    }
+   },
+   "selinux": {
+    "type": "object",
+    "properties": {
+     "restore": {
+      "default": false,
+      "type": "boolean"
+     },
+     "type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+     }
+    }
+   },
+   "capabilities": {
+    "type": "string",
+    "maxLength": 256,
+    "pattern": "^$|^cap_[a-z_]+(?:,cap_[a-z_]+)*(?:=|\\+|=\\+)[eip]{1,3}$"
+   }
+  },
+  "required": [
+   "paths"
+  ]
+ },
  "ForecastListQuery": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -4228,6 +4463,28 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
     "type": "boolean"
    }
   }
+ },
+ "HostAccessCheckInput": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "username": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 64,
+    "pattern": "^[A-Za-z0-9_.][A-Za-z0-9_.@+-]*\\$?$"
+   },
+   "path": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 4096,
+    "pattern": "^\\/[^\\u0000-\\u001f\\u007f]*$"
+   }
+  },
+  "required": [
+   "username",
+   "path"
+  ]
  },
  "IacApplyInput": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7613,6 +7870,25 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
    "to"
   ]
  },
+ "modules_files_permissions_routes_ts_query_GET_api_v1_files_r_ident_permissions": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "path": {
+    "default": "",
+    "type": "string",
+    "maxLength": 4096
+   },
+   "asRoot": {
+    "default": "false",
+    "type": "string",
+    "enum": [
+     "true",
+     "false"
+    ]
+   }
+  }
+ },
  "modules_files_preview_routes_ts_param_GET_api_v1_files_servers_serverId_mounts": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -10802,6 +11078,39 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
    "response"
   ]
  },
+ "PasswordAgingInput": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "minDays": {
+    "type": "integer",
+    "minimum": -1,
+    "maximum": 99999
+   },
+   "maxDays": {
+    "type": "integer",
+    "minimum": -1,
+    "maximum": 99999
+   },
+   "warnDays": {
+    "type": "integer",
+    "minimum": -1,
+    "maximum": 99999
+   },
+   "inactiveDays": {
+    "type": "integer",
+    "minimum": -1,
+    "maximum": 99999
+   },
+   "expiresOn": {
+    "type": "string",
+    "pattern": "^$|^\\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])$"
+   },
+   "forceChange": {
+    "type": "boolean"
+   }
+  }
+ },
  "PatchApplyInput": {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -10901,6 +11210,19 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
   "properties": {
    "refresh": {
     "type": "boolean"
+   }
+  }
+ },
+ "PermissionAuditInput": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "path": {
+    "default": "/",
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 4096,
+    "pattern": "^\\/[^\\u0000-\\u001f\\u007f]*$"
    }
   }
  },
@@ -14252,6 +14574,40 @@ export const SCHEMA_SNAPSHOT: Record<string, unknown> = {
    "jitUpdateProfile": {
     "default": true,
     "type": "boolean"
+   }
+  }
+ },
+ "UpdateOsGroupInput": {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+   "addMembers": {
+    "default": [],
+    "maxItems": 100,
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 32,
+     "pattern": "^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*[$]?$"
+    }
+   },
+   "removeMembers": {
+    "default": [],
+    "maxItems": 100,
+    "type": "array",
+    "items": {
+     "type": "string",
+     "minLength": 1,
+     "maxLength": 32,
+     "pattern": "^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*[$]?$"
+    }
+   },
+   "newName": {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 32,
+    "pattern": "^[a-zA-Z_][a-zA-Z0-9_.-]*\\$?$"
    }
   }
  },

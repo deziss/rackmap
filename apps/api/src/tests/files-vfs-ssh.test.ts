@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Writable } from "node:stream";
-import { isSymbolicLinkMode, toSftpError, writeSftpBuffer } from "../lib/files/ssh.js";
+import { SshVfs, isSymbolicLinkMode, toSftpError, writeSftpBuffer } from "../lib/files/ssh.js";
 import { VfsUnavailableError } from "../lib/files/types.js";
 
 /**
@@ -149,5 +149,38 @@ describe("writeSftpBuffer", () => {
     const { sftp, chunks } = fakeSftp("plain");
     await writeSftpBuffer(sftp, "/remote/f.txt", Buffer.from("abc"));
     expect(chunks().toString()).toBe("abc");
+  });
+});
+
+describe("modification times", () => {
+  // sftp sends whole seconds; read as milliseconds they all land in January 1970.
+  const SECONDS = 1_798_624_800;
+  const ISO = new Date(SECONDS * 1000).toISOString();
+  const attrs = (mode: number): { mode: number; mtime: number | undefined; size: number; isDirectory: () => boolean; isFile: () => boolean } => ({
+    mode, mtime: SECONDS, size: 3,
+    isDirectory: () => (mode & 0o170000) === 0o040000,
+    isFile: () => (mode & 0o170000) === 0o100000,
+  });
+  const tree: Record<string, ReturnType<typeof attrs>> = {
+    "/srv": attrs(0o040755), "/srv/dir": attrs(0o040755), "/srv/file.txt": attrs(0o100644),
+    "/srv/link": attrs(0o120777), "/srv/pipe": attrs(0o010644), "/srv/undated": { ...attrs(0o100644), mtime: undefined },
+  };
+  type Cb = (err: unknown, value?: unknown) => void;
+  const sftp = {
+    realpath: (p: string, cb: Cb) => cb(null, p),
+    lstat: (p: string, cb: Cb) => cb(null, tree[p]),
+    readlink: (_p: string, cb: Cb) => cb(null, "file.txt"),
+    readdir: (_p: string, cb: Cb) => cb(null, Object.keys(tree).slice(1).map((p) => ({ filename: p.slice(5), longname: "", attrs: tree[p] }))),
+  };
+  const vfs = new SshVfs({ serverId: 1, basePath: "/srv", maxList: 100 } as ConstructorParameters<typeof SshVfs>[0]);
+  Object.assign(vfs, { withSftp: (fn: (s: typeof sftp) => unknown) => fn(sftp) });
+
+  it("are real dates for every kind of listed entry, and null when not sent", async () => {
+    const { entries } = await vfs.list("");
+    expect(Object.fromEntries(entries.map((e) => [e.path, e.mtime]))).toEqual({ dir: ISO, "file.txt": ISO, link: ISO, pipe: ISO, undated: null });
+  });
+  it("are real dates in stat, including the root itself", async () => {
+    expect((await vfs.stat("file.txt"))?.mtime).toBe(ISO);
+    expect((await vfs.stat(""))?.mtime).toBe(ISO);
   });
 });

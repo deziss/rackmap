@@ -50,6 +50,10 @@ by the API; the UI hides what you cannot do.
 | Object storage (`objectStore.prune`): delete objects from the bucket | ✓ | — | — |
 | Files (`file.read` / `file.download`): browse the enabled roots an admin created, fetch bytes incl. partial range requests (every fetch audited) | ✓ | ✓ | ✓ |
 | Files (`file.write`): upload, mkdir, rename, delete inside a root that is NOT `readOnly` (the root's switch subtracts this per root, for everyone) | ✓ | ✓ | — |
+| Files: change modes and ACLs as the SSH user (`file.write`) | ✓ | ✓ | — |
+| Files: run permission changes as root, change owner/group, setuid/setgid files, attributes, SELinux, capabilities, access checks (`server.sudo`) | ✓ | — | — |
+| OS groups and password expiry (`server.osUsers`); root-equivalent accounts, privileged and system groups need an admin¹ | ✓ | ✓ | — |
+| Permission audit and access check on a server (`server.sudo`) | ✓ | — | — |
 | Files (`file.manage`): create/edit/delete FileRoot rows, run their probe — decides what the tenant may browse at all | ✓ | — | — |
 | Files (`file.backup`, `file.command`): reserved verbs for the transfer wave; granted now so that wave never touches the matrix | ✓ | — | — |
 | Drift: view, scan, acknowledge | ✓ | ✓ | — |

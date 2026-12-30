@@ -107,8 +107,9 @@ async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(body?.error.code ?? "UNKNOWN", body?.error.message ?? res.statusText, res.status, body);
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const serverId = targetServerId(path, init);
+/** `opts.serverId`: the server a request reaches when its URL and body do not say (a file root's). */
+export async function apiFetch<T>(path: string, init?: RequestInit, opts?: { serverId?: number | null }): Promise<T> {
+  const serverId = opts?.serverId ?? targetServerId(path, init);
   const key = serverId === null ? "*" : String(serverId);
   const explicit = new Headers(init?.headers).has("X-Sudo-Password");
   let sudoPassword = explicit ? undefined : rememberedSudo.get(key);

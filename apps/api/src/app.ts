@@ -17,6 +17,7 @@ import { healthRoutes } from "./modules/health/health.routes.js";
 import { meRoutes } from "./modules/me/me.routes.js";
 import { lookupRoutes } from "./modules/lookups/lookup.routes.js";
 import { serverRoutes } from "./modules/servers/server.routes.js";
+import { osAccessRoutes } from "./modules/servers/os-access.routes.js";
 import { tagRoutes } from "./modules/tags/tag.routes.js";
 import { auditRoutes } from "./modules/audit/audit.routes.js";
 import { viewRoutes } from "./modules/views/view.routes.js";
@@ -338,6 +339,7 @@ export async function createApp() {
   // specific paths that would otherwise be swallowed by serverRoutes' /:id pattern.
   app.route("/api/v1/servers", importRoutes);
   app.route("/api/v1/servers", serverRoutes);
+  app.route("/api/v1/servers", osAccessRoutes);
   app.route("/api/v1/servers", cronRoutes);
   app.route("/api/v1/servers", cronMonitorRoutes);
   app.route("/api/v1/servers", systemdRoutes);

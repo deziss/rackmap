@@ -20,7 +20,7 @@ import {
   type VfsWriteOpts,
 } from "./types.js";
 import { joinRel, sanitizeRelativePath } from "./paths.js";
-import { entryFromDir, entryFromFile, isHiddenName, sortEntries } from "./mappers.js";
+import { entryFromDir, entryFromFile, isHiddenName, namesFromLongname, posixOf, sortEntries } from "./mappers.js";
 
 /**
  * `SshVfs` — a directory on a server RackMap ALREADY manages, over the SSH
@@ -127,6 +127,9 @@ function sftpFailure(err: unknown): Error {
   return new VfsUnavailableError(safeErrorDetail(err, "SSH file request failed"));
 }
 
+/** SFTP reports times in whole seconds, and may omit them; entries take milliseconds. */
+const mtimeMsOf = (attrs: Stats): number | null => (attrs.mtime === undefined ? null : attrs.mtime * 1000);
+
 export class SshVfs implements Vfs {
   readonly kind = "ssh" as const;
   readonly capabilities: VfsCapabilities = {
@@ -229,18 +232,32 @@ export class SshVfs implements Vfs {
     });
   }
 
-  private async entryFor(sftp: SFTPWrapper, dirKey: string, rawName: string, abs: string, attrs: Stats): Promise<VfsEntry> {
+  private async entryFor(
+    sftp: SFTPWrapper,
+    dirKey: string,
+    rawName: string,
+    abs: string,
+    attrs: Stats,
+    longname?: string,
+  ): Promise<VfsEntry> {
+    const entry = await this.entryFromAttrs(sftp, dirKey, rawName, abs, attrs);
+    // Every sftp attribute is optional on the wire; say nothing rather than "0000 root".
+    if (attrs.mode === undefined || attrs.uid === undefined || attrs.gid === undefined) return entry;
+    return { ...entry, posix: posixOf(attrs.mode, attrs.uid, attrs.gid, namesFromLongname(longname)) };
+  }
+
+  private async entryFromAttrs(sftp: SFTPWrapper, dirKey: string, rawName: string, abs: string, attrs: Stats): Promise<VfsEntry> {
     if (isSymbolicLinkMode(attrs)) {
       const target = await new Promise<string | null>((resolve) => {
         sftp.readlink(abs, (err, t) => resolve(err ? null : t.normalize("NFC")));
       });
-      const e = entryFromFile(dirKey, rawName, null, attrs.mtime ?? null, { symlink: true, symlinkTarget: target, sniff: false });
+      const e = entryFromFile(dirKey, rawName, null, mtimeMsOf(attrs), { symlink: true, symlinkTarget: target, sniff: false });
       e.mimeType = null;
       return e;
     }
-    if (attrs.isDirectory()) return entryFromDir(dirKey, rawName, attrs.mtime ?? null);
-    if (!attrs.isFile()) return entryFromFile(dirKey, rawName, null, attrs.mtime ?? null, { sniff: false });
-    return entryFromFile(dirKey, rawName, attrs.size ?? null, attrs.mtime ?? null);
+    if (attrs.isDirectory()) return entryFromDir(dirKey, rawName, mtimeMsOf(attrs));
+    if (!attrs.isFile()) return entryFromFile(dirKey, rawName, null, mtimeMsOf(attrs), { sniff: false });
+    return entryFromFile(dirKey, rawName, attrs.size ?? null, mtimeMsOf(attrs));
   }
 
   async list(dirPath: string, opts?: VfsListOpts): Promise<VfsListPage> {
@@ -253,15 +270,16 @@ export class SshVfs implements Vfs {
       });
       if (isSymbolicLinkMode(dirStat)) throw new VfsDeniedError("Symbolic links are never followed in a file root");
       if (!dirStat.isDirectory()) throw new VfsConflictError("Not a directory");
-      const rows = await new Promise<Array<{ filename: string; attrs: Stats }>>((resolve, reject) => {
+      const rows = await new Promise<Array<{ filename: string; longname: string; attrs: Stats }>>((resolve, reject) => {
         sftp.readdir(abs, (err, list) =>
           err
             ? reject(toSftpError(err))
             : resolve(
                 list.map((r) => ({
-                  // readdir gives the RAW name and a parsed attrs; the
-                  // `longname` is only kept as a last-resort date fallback.
+                  // readdir gives the RAW name and a parsed attrs; `longname`
+                  // is read only for the owner and group names.
                   filename: r.filename,
+                  longname: r.longname,
                   attrs: r.attrs,
                 })),
               ),
@@ -272,7 +290,7 @@ export class SshVfs implements Vfs {
       for (const row of rows) {
         if (row.filename === "." || row.filename === "..") continue;
         if (!includeHidden && isHiddenName(row.filename)) continue;
-        entries.push(await this.entryFor(sftp, dirPath, row.filename, path.posix.join(abs, row.filename), row.attrs));
+        entries.push(await this.entryFor(sftp, dirPath, row.filename, path.posix.join(abs, row.filename), row.attrs, row.longname));
       }
       // readdir has no server-side paging; `listRecursive: false` and the cap
       // below are the honest version of "we did not fetch forever".
@@ -312,7 +330,7 @@ export class SshVfs implements Vfs {
         type: "dir" as const,
         virtualDir: false,
         bytes: 0,
-        mtime: st.mtime ? new Date(st.mtime).toISOString() : null,
+        mtime: st.mtime ? new Date(st.mtime * 1000).toISOString() : null,
         etag: null,
         symlink: false,
         symlinkTarget: null,

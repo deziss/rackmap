@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { constants as fsConstants, createReadStream } from "node:fs";
+import { constants as fsConstants, createReadStream, type Stats } from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
@@ -21,7 +21,7 @@ import {
   type VfsWriteOpts,
 } from "./types.js";
 import { joinRel, resolveWithin, sanitizeRelativePath } from "./paths.js";
-import { entryFromDir, entryFromFile, isHiddenName, sortEntries } from "./mappers.js";
+import { entryFromDir, entryFromFile, isHiddenName, posixOf, sortEntries } from "./mappers.js";
 
 /**
  * `FsLocalVfs` — a registered directory on the RackMap host (a `local` root).
@@ -106,6 +106,11 @@ export class FsLocalVfs implements Vfs {
   /** lstat-based entry build: never `stat`, so a link stays a link. */
   private async entryFor(dirKey: string, rawName: string, abs: string): Promise<VfsEntry> {
     const st = await fs.lstat(abs);
+    const entry = await this.entryFromStat(dirKey, rawName, abs, st);
+    return { ...entry, posix: posixOf(st.mode, st.uid, st.gid) };
+  }
+
+  private async entryFromStat(dirKey: string, rawName: string, abs: string, st: Stats): Promise<VfsEntry> {
     if (st.isSymbolicLink()) {
       // Reported, never resolved. `bytes` is the link record's length, which reads
       // like a lie next to real sizes, so it stays null.
