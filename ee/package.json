@@ -16,7 +16,7 @@
     "@hono/zod-validator": "^0.9.3",
     "@inv/shared": "workspace:*",
     "better-auth": "1.7.32",
-    "hono": "^5.0.7",
+    "hono": "^5.0.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {
