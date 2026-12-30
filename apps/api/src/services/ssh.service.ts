@@ -50,6 +50,12 @@ export interface ConnectOptions {
   /** Decrypted private key PEM used together with useUsername. */
   usePrivateKey?: string;
   /**
+   * Probe the connection at this interval and close it after three unanswered
+   * probes. For connections kept open between uses, where a host that vanished
+   * would otherwise go unnoticed until the TCP timeout.
+   */
+  keepaliveIntervalMs?: number;
+  /**
    * Also connect to a soft-deleted server (default false: "not_found"). Only for
    * taking access away again — revoking a time-boxed access grant must still
    * work after the server was removed from the inventory.
@@ -274,6 +280,7 @@ function openSshConnection(
       port: connectPort,
       username: server.username,
       readyTimeout: env.SSH_CONNECT_TIMEOUT_MS,
+      ...(opts.keepaliveIntervalMs ? { keepaliveInterval: opts.keepaliveIntervalMs, keepaliveCountMax: 3 } : {}),
       // Host-key verification runs during key exchange, i.e. BEFORE any
       // authentication method is offered. A refused key therefore aborts the
       // connection without the password (or the keyboard-interactive answers,
@@ -349,6 +356,8 @@ function openSshConnection(
       .on("ready", () => {
         if (settled) return;
         settled = true;
+        // Without this, each 64 KB of an SFTP download waits ~40 ms for a delayed ACK.
+        client.setNoDelay(true);
         resolve({
           client,
           target,

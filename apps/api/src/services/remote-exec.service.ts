@@ -274,15 +274,39 @@ interface ChannelOptions {
   maxBytes: number;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
-  /** Close and settle if the channel has not closed within this many ms. */
+  /** The host accepted the channel; later than the call when it was at its session limit. */
+  onOpen?: () => void;
+  /** Close and settle if the channel has not closed within this many ms of the last attempt to open it. */
   hardLimitMs?: number;
+  /** How long to keep asking for a session when the host is at its limit. */
+  openRetryMs?: number;
 }
 
 interface ChannelHandle {
   done: Promise<ChannelOutcome>;
   /** Close the channel from our side and settle immediately. */
   abandon(): void;
+  /**
+   * Do not ask for a session again. True when the command is now certain never to
+   * run; false when it is running, or an attempt to open it is still unanswered.
+   */
+  stopOpening(): boolean;
+  /** The host accepted the channel at some point, so the command was started. */
+  opened(): boolean;
 }
+
+/**
+ * sshd refuses a channel with one of these when the connection is at its
+ * MaxSessions limit (10 by default). The command never started, and sessions of
+ * finished commands are released shortly after, so trying again is safe.
+ */
+const RETRYABLE_OPEN_REASONS = new Set<unknown>([2 /* connect failed */, 4 /* resource shortage */]);
+/** How long to keep asking for a free session. */
+export const CHANNEL_OPEN_RETRY_MS = 15_000;
+/** Removing a staged script (it can hold secrets) is worth waiting much longer for. */
+const CLEANUP_OPEN_RETRY_MS = 10 * 60_000;
+/** How long a result is held back for that removal; callers often close the connection next. */
+const CLEANUP_WAIT_MS = 2_000;
 
 function startChannel(client: Client, command: string, o: ChannelOptions): ChannelHandle {
   const stdout = new OutputCollector(o.maxBytes, o.onStdout);
@@ -295,7 +319,9 @@ function startChannel(client: Client, command: string, o: ChannelOptions): Chann
   let exited = false;
   let stream: ClientChannel | null = null;
   let settled = false;
+  let noRetry = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let resolveDone!: (v: ChannelOutcome) => void;
   const done = new Promise<ChannelOutcome>((r) => (resolveDone = r));
 
@@ -303,6 +329,7 @@ function startChannel(client: Client, command: string, o: ChannelOptions): Chann
     if (settled) return;
     settled = true;
     if (timer) clearTimeout(timer);
+    if (retryTimer) clearTimeout(retryTimer);
     leading?.flush();
     stdout.finish();
     stderr.finish();
@@ -329,53 +356,73 @@ function startChannel(client: Client, command: string, o: ChannelOptions): Chann
     settle({ abandoned: true });
   };
 
-  if (o.hardLimitMs !== undefined) timer = setTimeout(abandon, o.hardLimitMs);
-
-  try {
-    client.exec(command, (err, ch) => {
-      if (err) {
-        settle({ openError: err });
-        return;
-      }
-      stream = ch;
-      if (settled) {
+  const firstTry = Date.now();
+  const open = (attempt: number) => {
+    retryTimer = undefined;
+    if (timer) clearTimeout(timer);
+    if (o.hardLimitMs !== undefined) timer = setTimeout(abandon, o.hardLimitMs);
+    try {
+      client.exec(command, (err, ch) => {
+        if (err) {
+          const retryable = RETRYABLE_OPEN_REASONS.has((err as Error & { reason?: unknown }).reason);
+          const waited = Date.now() - firstTry;
+          if (!settled && !noRetry && retryable && waited < (o.openRetryMs ?? CHANNEL_OPEN_RETRY_MS)) {
+            // Jitter keeps commands that were refused together from colliding again.
+            retryTimer = setTimeout(() => open(attempt + 1), Math.min(waited < CHANNEL_OPEN_RETRY_MS ? 1_000 : 5_000, 50 * 2 ** attempt) * (0.5 + Math.random()));
+            return;
+          }
+          settle({ openError: err });
+          return;
+        }
+        stream = ch;
+        if (settled) {
+          try {
+            ch.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        o.onOpen?.();
+        ch.on("data", (chunk: Buffer) => (leading ? leading.push(chunk) : stdout.push(chunk)));
+        ch.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+        ch.on("exit", (exitCode: number | null, exitSignal?: string) => {
+          exited = true;
+          code = typeof exitCode === "number" ? exitCode : null;
+          signal = typeof exitSignal === "string" ? exitSignal : null;
+        });
+        ch.on("close", (closeCode?: number | null, closeSignal?: string) => {
+          if (!exited) {
+            code = typeof closeCode === "number" ? closeCode : null;
+            signal = typeof closeSignal === "string" ? closeSignal : null;
+          }
+          settle();
+        });
+        // Surfaced through 'close'; an unhandled 'error' would crash the process.
+        ch.on("error", () => {});
+        ch.stderr.on("error", () => {});
         try {
-          ch.close();
+          if (o.stdin !== undefined && o.stdin.length > 0) ch.write(o.stdin);
+          ch.end();
         } catch {
-          // ignore
+          // The channel died under us; 'close' follows.
         }
-        return;
-      }
-      ch.on("data", (chunk: Buffer) => (leading ? leading.push(chunk) : stdout.push(chunk)));
-      ch.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-      ch.on("exit", (exitCode: number | null, exitSignal?: string) => {
-        exited = true;
-        code = typeof exitCode === "number" ? exitCode : null;
-        signal = typeof exitSignal === "string" ? exitSignal : null;
       });
-      ch.on("close", (closeCode?: number | null, closeSignal?: string) => {
-        if (!exited) {
-          code = typeof closeCode === "number" ? closeCode : null;
-          signal = typeof closeSignal === "string" ? closeSignal : null;
-        }
-        settle();
-      });
-      // Surfaced through 'close'; an unhandled 'error' would crash the process.
-      ch.on("error", () => {});
-      ch.stderr.on("error", () => {});
-      try {
-        if (o.stdin !== undefined && o.stdin.length > 0) ch.write(o.stdin);
-        ch.end();
-      } catch {
-        // The channel died under us; 'close' follows.
-      }
-    });
-  } catch (err) {
-    // client.exec throws synchronously when the connection is not usable.
-    settle({ openError: err instanceof Error ? err : new Error(String(err)) });
-  }
+    } catch (err) {
+      // client.exec throws synchronously when the connection is not usable.
+      settle({ openError: err instanceof Error ? err : new Error(String(err)) });
+    }
+  };
+  open(0);
 
-  return { done, abandon };
+  const stopOpening = () => {
+    noRetry = true;
+    if (retryTimer === undefined) return false;
+    abandon();
+    return true;
+  };
+
+  return { done, abandon, stopOpening, opened: () => stream !== null };
 }
 
 // ---------------------------------------------------------------------------
@@ -507,14 +554,28 @@ export async function execRemoteScript(client: Client, opts: RemoteScriptOptions
 
   if (signal?.aborted) return cancelledBeforeStart();
 
+  /** For the steps before the run: a cancel ends the wait for a session. */
+  const untilDoneOrCancelled = async (ch: ChannelHandle): Promise<ChannelOutcome> => {
+    const onCancel = () => void ch.stopOpening();
+    signal?.addEventListener("abort", onCancel, { once: true });
+    try {
+      return await ch.done;
+    } finally {
+      signal?.removeEventListener("abort", onCancel);
+    }
+  };
+
   // 1. Probe: interpreter path, uid and whether sudo works without a password.
   let interpreterPath = "/bin/sh";
   let sudo: SudoMode = "none";
   if (interpreter === "bash" || opts.asRoot) {
-    const probe = await startChannel(client, buildProbeCommand(interpreter, !!opts.asRoot), {
-      maxBytes: CONTROL_OUTPUT_BYTES,
-      hardLimitMs: CONTROL_CHANNEL_TIMEOUT_MS,
-    }).done;
+    const probe = await untilDoneOrCancelled(
+      startChannel(client, buildProbeCommand(interpreter, !!opts.asRoot), {
+        maxBytes: CONTROL_OUTPUT_BYTES,
+        hardLimitMs: CONTROL_CHANNEL_TIMEOUT_MS,
+      }),
+    );
+    if (signal?.aborted) return cancelledBeforeStart();
     if (probe.openError || probe.abandoned) {
       return fail("UPLOAD_FAILED", `Could not open an SSH channel on the host${probe.openError ? `: ${probe.openError.message}` : ""}`);
     }
@@ -555,33 +616,49 @@ export async function execRemoteScript(client: Client, opts: RemoteScriptOptions
   if (signal?.aborted) return cancelledBeforeStart();
 
   // 2. Upload over stdin into a private mktemp file.
-  const upload = await startChannel(client, UPLOAD_COMMAND, {
-    stdin: opts.script,
-    maxBytes: CONTROL_OUTPUT_BYTES,
-    hardLimitMs: CONTROL_CHANNEL_TIMEOUT_MS,
-  }).done;
+  const upload = await untilDoneOrCancelled(
+    startChannel(client, UPLOAD_COMMAND, {
+      stdin: opts.script,
+      maxBytes: CONTROL_OUTPUT_BYTES,
+      hardLimitMs: CONTROL_CHANNEL_TIMEOUT_MS,
+    }),
+  );
   const remoteFile = lastLine(upload.stdout);
   if (upload.openError || upload.abandoned || upload.code !== 0 || !REMOTE_FILE_PATTERN.test(remoteFile)) {
+    if (signal?.aborted) return cancelledBeforeStart();
     const detail = upload.openError?.message ?? (upload.stderr.trim().slice(0, 300) || `exit code ${upload.code}`);
     return fail("UPLOAD_FAILED", `Could not stage the script on the host: ${detail}`);
   }
   const sudoStdin = sudo === "password" ? `${opts.sudoPassword}\n` : undefined;
-  if (signal?.aborted) {
-    void startChannel(client, `rm -f ${escapeShellArg(remoteFile)}`, {
+  /** Remove the staged script; keeps trying in the background when the host has no free session. */
+  const removeStaged = async (): Promise<void> => {
+    const removal = startChannel(client, `rm -f ${escapeShellArg(remoteFile)}`, {
       maxBytes: CONTROL_OUTPUT_BYTES,
       hardLimitMs: CONTROL_CHANNEL_TIMEOUT_MS,
+      openRetryMs: CLEANUP_OPEN_RETRY_MS,
     }).done;
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([removal, new Promise((r) => (waitTimer = setTimeout(r, CLEANUP_WAIT_MS)))]);
+    clearTimeout(waitTimer);
+  };
+  if (signal?.aborted) {
+    await removeStaged();
     return cancelledBeforeStart();
   }
 
   // 3. Run.
-  const runStartedAt = Date.now();
+  let runStartedAt = Date.now();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
   const run = startChannel(client, buildRunCommand(sudo, timeoutSec, interpreterPath, remoteFile), {
     stdin: sudoStdin,
     stdoutMarker: EXEC_STARTED_MARKER,
     maxBytes,
     onStdout: opts.onStdout,
     onStderr: opts.onStderr,
+    onOpen: () => {
+      runStartedAt = Date.now();
+      armDeadline();
+    },
   });
 
   let localTimeout = false;
@@ -591,17 +668,21 @@ export async function execRemoteScript(client: Client, opts: RemoteScriptOptions
     if (localTimeout || cancelled) return;
     if (reason === "timeout") localTimeout = true;
     else cancelled = true;
+    // Never started: there is nothing to kill, and the file is removed below.
+    if (run.stopOpening()) return;
     void startChannel(client, buildKillCommand(sudo, remoteFile), {
       stdin: sudoStdin,
       maxBytes: CONTROL_OUTPUT_BYTES,
       hardLimitMs: CONTROL_CHANNEL_TIMEOUT_MS,
+      openRetryMs: CLEANUP_OPEN_RETRY_MS,
     }).done;
     closeTimer = setTimeout(() => run.abandon(), CLOSE_AFTER_KILL_MS);
   };
-  const deadline = setTimeout(
-    () => stop("timeout"),
-    (timeoutSec + REMOTE_KILL_GRACE_SEC) * 1000 + LOCAL_TIMEOUT_SLACK_MS,
-  );
+  function armDeadline(): void {
+    if (deadline) clearTimeout(deadline);
+    deadline = setTimeout(() => stop("timeout"), (timeoutSec + REMOTE_KILL_GRACE_SEC) * 1000 + LOCAL_TIMEOUT_SLACK_MS);
+  }
+  armDeadline();
   const onAbort = () => stop("cancel");
   signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -610,12 +691,11 @@ export async function execRemoteScript(client: Client, opts: RemoteScriptOptions
   if (closeTimer) clearTimeout(closeTimer);
   signal?.removeEventListener("abort", onAbort);
 
-  if (out.openError) {
-    void startChannel(client, `rm -f ${escapeShellArg(remoteFile)}`, {
-      maxBytes: CONTROL_OUTPUT_BYTES,
-      hardLimitMs: CONTROL_CHANNEL_TIMEOUT_MS,
-    }).done;
-    return fail("UPLOAD_FAILED", `Could not open an SSH channel to run the script: ${out.openError.message}`);
+  if (out.openError || !run.opened()) {
+    await removeStaged();
+    if (cancelled) return fail("CANCELLED", "The run was cancelled");
+    if (localTimeout) return fail("TIMEOUT", `The script did not start within ${timeoutSec}s`);
+    return fail("UPLOAD_FAILED", `Could not open an SSH channel to run the script: ${out.openError?.message ?? "no answer"}`);
   }
 
   const result: RemoteScriptResult = {
