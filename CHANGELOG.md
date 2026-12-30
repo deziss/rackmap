@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.0] — 2026-12-30
+
 ### Changed
 - **Dependency updates**: Radix UI, TanStack Query, Router and Table,
   `@hookform/resolvers`, `lucide-react`, `@codemirror/view`, `@hono/node-server`,
@@ -2684,7 +2686,8 @@ First release prepared for public distribution. No breaking changes to the API o
 - CPU/RAM column handling and GPU field synchronization on update
 - Background polling hardened against invalid ports
 
-[Unreleased]: https://github.com/deziss/rackmap/compare/v1.10.0...HEAD
+[Unreleased]: https://github.com/deziss/rackmap/compare/v1.11.0...HEAD
+[1.11.0]: https://github.com/deziss/rackmap/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/deziss/rackmap/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/deziss/rackmap/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/deziss/rackmap/compare/v1.7.0...v1.8.0
