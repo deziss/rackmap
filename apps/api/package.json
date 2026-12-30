@@ -45,10 +45,10 @@
     "@types/nodemailer": "^8.0.2",
     "@types/ssh2": "^1.15.6",
     "openapi-types": "^13.1.1",
-    "prisma": "^7.10.1",
+    "prisma": "^8.0.1",
     "tsup": "^9.0.0",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "license": "AGPL-3.0-only"
