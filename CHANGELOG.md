@@ -18,7 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pooling on, a long download is no longer cut off by the idle timeout.
 - **Many commands at once on one SSH connection.** Commands that a server refused
   because it was at its session limit (`MaxSessions`, 10 by default) failed. They
-  now wait up to 15 seconds for a free session.
+  now wait up to 15 seconds for a free session. Cancelling ends the wait, and the
+  staged script is still removed from the host's `/tmp` when no session is free.
+- **SFTP downloads were limited to about 1.5 MB/s** by delayed TCP acknowledgements.
 
 ## [1.11.0] — 2026-12-30
 

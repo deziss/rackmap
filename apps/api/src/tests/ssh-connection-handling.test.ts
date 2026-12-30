@@ -28,6 +28,7 @@ let maxSessions = 10;
 let sessionsOpened = 0;
 /** Script runs the server started (not uploads, kills or cleanups). */
 let ran: string[] = [];
+let removed = 0;
 let refused = 0;
 /** Milliseconds before each read is answered. */
 let readDelay = 0;
@@ -57,6 +58,7 @@ const server = new Server(
         session.on("exec", (acceptExec, _reject, info) => {
           const ch = acceptExec();
           if (info.command.includes("timeout ")) ran.push(info.command);
+          if (info.command.startsWith("rm -f ")) removed += 1;
           ch.resume();
           ch.on("end", () =>
             setTimeout(() => {
@@ -227,6 +229,43 @@ describe("a server at its session limit", { timeout: 30_000 }, () => {
     maxSessions = 10;
     expect(await running).toMatchObject({ cancelled: true, errorCode: "CANCELLED", stdout: "" });
     expect(ran).toEqual([]);
+    client.end();
+  });
+
+  it("stops waiting for the upload's session when cancelled", async () => {
+    maxSessions = 0;
+    refused = 0;
+    ran = [];
+    const { client } = await connectToServer(serverId);
+    const abort = new AbortController();
+    const running = execRemoteScript(client, { script: "true\n", signal: abort.signal });
+    await until(() => refused > 0);
+    const started = Date.now();
+    abort.abort();
+    expect(await running).toMatchObject({ cancelled: true, errorCode: "CANCELLED" });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(ran).toEqual([]);
+    client.end();
+  });
+
+  it("still removes the staged script once a session is free", async () => {
+    maxSessions = 1;
+    sessionsOpened = 0;
+    removed = 0;
+    const { client } = await connectToServer(serverId);
+    const abort = new AbortController();
+    const running = execRemoteScript(client, { script: "true\n", signal: abort.signal });
+    await until(() => sessionsOpened === 1);
+    maxSessions = 0;
+    refused = 0;
+    await until(() => refused > 0);
+    abort.abort();
+    // Nothing is free: the result does not wait for the removal...
+    expect(await running).toMatchObject({ errorCode: "CANCELLED" });
+    expect(removed).toBe(0);
+    // ...which goes through later.
+    maxSessions = 10;
+    await until(() => removed === 1);
     client.end();
   });
 });

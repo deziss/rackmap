@@ -356,6 +356,8 @@ function openSshConnection(
       .on("ready", () => {
         if (settled) return;
         settled = true;
+        // Without this, each 64 KB of an SFTP download waits ~40 ms for a delayed ACK.
+        client.setNoDelay(true);
         resolve({
           client,
           target,
