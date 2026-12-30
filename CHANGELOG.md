@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **Dependency updates**: Radix UI, TanStack Query, Router and Table,
   `@hookform/resolvers`, `lucide-react`, `@codemirror/view`, `@hono/node-server`,
-  `cronstrue`, TypeScript 7.1, Vite 8.4.6 and Playwright 1.66.1.
+  `cronstrue`, `hono`, `@hono/zod-validator`, `better-auth`, `croner`,
+  `react-hook-form`, `tsx`, TypeScript 7.1, Vite 8.4.6 and Playwright 1.66.1.
   Prisma stays on 7: version 8 removes `prisma generate` and needs a migration
   of its own, so Dependabot no longer proposes Prisma majors.
 
