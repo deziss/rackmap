@@ -2,7 +2,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import type { SFTPWrapper, Stats } from "ssh2";
 import { SshError, sshErrorToHttp } from "../../services/ssh.service.js";
-import { withFileSshSftp, SftpSubsystemUnavailable } from "./ssh-pool.js";
+import { withFileSshSftp, SftpSubsystemUnavailable, type HoldConnection } from "./ssh-pool.js";
 import {
   VfsConflictError,
   VfsDeniedError,
@@ -130,6 +130,26 @@ function sftpFailure(err: unknown): Error {
 /** SFTP reports times in whole seconds, and may omit them; entries take milliseconds. */
 const mtimeMsOf = (attrs: Stats): number | null => (attrs.mtime === undefined ? null : attrs.mtime * 1000);
 
+/** A download nobody has read from for this long is abandoned, not slow. */
+const READ_STALL_MS = 10 * 60_000;
+
+/** Settles once `stream` has ended, failed or been cancelled; a stalled one is destroyed. */
+export function readFinished(stream: Readable & { bytesRead?: number }, stallMs = READ_STALL_MS): Promise<void> {
+  return new Promise((resolve) => {
+    let last = -1;
+    const timer = setInterval(() => {
+      if (stream.bytesRead === last) stream.destroy(new Error("The download stalled"));
+      last = stream.bytesRead ?? 0;
+    }, stallMs);
+    timer.unref();
+    const done = () => {
+      clearInterval(timer);
+      resolve();
+    };
+    for (const event of ["end", "error", "close"]) stream.once(event, done);
+  });
+}
+
 export class SshVfs implements Vfs {
   readonly kind = "ssh" as const;
   readonly capabilities: VfsCapabilities = {
@@ -166,7 +186,7 @@ export class SshVfs implements Vfs {
    * report). With FILES_SSH_POOL_ENABLED=false this is byte-for-byte the old
    * "connect per call" behavior.
    */
-  private async withSftp<T>(fn: (sftp: SFTPWrapper) => Promise<T>): Promise<T> {
+  private async withSftp<T>(fn: (sftp: SFTPWrapper, hold: HoldConnection) => Promise<T>): Promise<T> {
     try {
       const { result } = await withFileSshSftp(
         this.o.serverId,
@@ -371,7 +391,7 @@ export class SshVfs implements Vfs {
 
   async open(pathKey: string, opts?: VfsOpenOpts): Promise<ReadableStream<Uint8Array>> {
     if (pathKey === "") throw new VfsConflictError("Cannot read a directory");
-    return this.withSftp(async (sftp) => {
+    return this.withSftp(async (sftp, hold) => {
       const base = await this.resolvedBase(sftp);
       const abs = await this.jail(sftp, base, pathKey, true);
       const st = await this.lstat(sftp, abs).catch((err: unknown) => {
@@ -393,6 +413,8 @@ export class SshVfs implements Vfs {
       nodeStream.on("error", () => {
         /* surfaced through the stream consumer */
       });
+      // The bytes are read after this function returned: keep the connection until then.
+      hold(readFinished(nodeStream));
       return Readable.toWeb(nodeStream) as unknown as ReadableStream<Uint8Array>;
     });
   }

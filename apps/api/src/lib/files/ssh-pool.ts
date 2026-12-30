@@ -36,8 +36,9 @@ import { decryptSecretDetailed } from "../../lib/crypto.js";
  *     row state; the servers routes additionally call closeFileSshPool(id)
  *     for immediacy. Private-key FILES edited on disk under /data do not
  *     bump the row: that exposure is bounded by FILES_SSH_POOL_IDLE_TTL_MS
- *     (default 2 min) — the handle's lifetime is the TTL, never the
- *     credential's lifetime.
+ *     (default 2 min) after the last use. A download in progress counts as
+ *     use, so it is not cut off half-way; otherwise the handle's lifetime is
+ *     the TTL, never the credential's lifetime.
  *  3. DELETION. The identity read already touches the Server row, so it
  *     fetches deletedAt too: a soft-deleted server's connection is destroyed
  *     on the spot.
@@ -59,6 +60,9 @@ import { decryptSecretDetailed } from "../../lib/crypto.js";
  *    module is never consulted for a connection. Tri-state "auto" (default)
  *    = pool on, except under the test runner, where suites wholesale-mock
  *    connectToServer and must never see cross-test connection state.
+ *  - A connection the server drops (reboot, sshd restart, session kill) leaves
+ *    the pool as soon as it closes; keepalives notice a host that vanished
+ *    without closing it. The next call reconnects.
  *  - Wire-level failures destroy the entry (the safe assumption is the wire
  *    is at fault; the next call reconnects and re-verifies). Pure VFS
  *    refusals (not-found, jail, unsupported op) keep it: the refusal came
@@ -119,12 +123,26 @@ interface PoolEntry {
   client: Client;
   sftp: SFTPWrapper;
   queue: Promise<unknown>;
+  /** Operations and open streams using the connection; it is idle only at 0. */
+  busy: number;
   lastUsed: number;
   idleTimer: NodeJS.Timeout | null;
   closed: boolean;
 }
 
 const pool = new Map<number, PoolEntry>();
+
+/** An idle connection is declared dead after three unanswered keepalives. */
+const KEEPALIVE_INTERVAL_MS = 15_000;
+
+/**
+ * Keeps the connection open after the operation returned, until `released`
+ * settles. For results that still read from it, i.e. a download stream.
+ */
+export type HoldConnection = (released: Promise<unknown>) => void;
+
+/** The pooled connection went away while the operation was queued; it never started. */
+class PooledConnectionGone extends Error {}
 
 /** Raised when the far sshd exports no sftp subsystem (or is too slow to
  * say so). Mapped to VfsNotSupportedError by ssh.ts, exactly as before. */
@@ -146,7 +164,10 @@ export async function openFileSshConnection(
   const creds = explicit ?? (await resolveDedicatedSftpCredential(serverId)) ?? undefined;
   const conn = await connectToServer(
     serverId,
-    creds ? { useUsername: creds.username, usePrivateKey: creds.privateKey } : undefined,
+    {
+      keepaliveIntervalMs: KEEPALIVE_INTERVAL_MS,
+      ...(creds ? { useUsername: creds.username, usePrivateKey: creds.privateKey } : {}),
+    },
   );
   const client = conn.client;
   try {
@@ -185,6 +206,17 @@ function closeHandle(h: { client: Client }): void {
   }
 }
 
+/** Run `fn` on a connection of its own, closed once `fn` and everything it holds is done. */
+async function runOneShot<T>(fresh: FreshHandle, fn: (sftp: SFTPWrapper, hold: HoldConnection) => Promise<T>): Promise<T> {
+  const held: Promise<unknown>[] = [];
+  try {
+    return await fn(fresh.sftp, (released) => held.push(released));
+  } finally {
+    if (held.length === 0) closeHandle(fresh);
+    else void Promise.allSettled(held).then(() => closeHandle(fresh));
+  }
+}
+
 /** Tri-state gate mirroring the editor's `auto` idiom. */
 export function fileSshPoolEnabled(): boolean {
   const v = env.FILES_SSH_POOL_ENABLED;
@@ -206,17 +238,31 @@ export interface WithFileSshResult<T> {
 export async function withFileSshSftp<T>(
   serverId: number,
   sftpTimeoutMs: number,
-  fn: (sftp: SFTPWrapper) => Promise<T>,
+  fn: (sftp: SFTPWrapper, hold: HoldConnection) => Promise<T>,
 ): Promise<WithFileSshResult<T>> {
   if (!fileSshPoolEnabled()) {
     const fresh = await openFileSshConnection(serverId, sftpTimeoutMs);
-    try {
-      return { result: await fn(fresh.sftp), reused: false };
-    } finally {
-      closeHandle(fresh);
-    }
+    return { result: await runOneShot(fresh, fn), reused: false };
   }
+  try {
+    return await withPooled(serverId, sftpTimeoutMs, fn);
+  } catch (err) {
+    // `fn` never ran, so running it on a new connection cannot repeat a write.
+    if (!(err instanceof PooledConnectionGone)) throw err;
+  }
+  try {
+    return await withPooled(serverId, sftpTimeoutMs, fn);
+  } catch (err) {
+    if (err instanceof PooledConnectionGone) throw new Error("The SSH connection to the server was closed");
+    throw err;
+  }
+}
 
+async function withPooled<T>(
+  serverId: number,
+  sftpTimeoutMs: number,
+  fn: (sftp: SFTPWrapper, hold: HoldConnection) => Promise<T>,
+): Promise<WithFileSshResult<T>> {
   let entry = pool.get(serverId);
   if (entry && !entry.closed) {
     // Credential-profile freshness: provisioning, revoking or a rotated
@@ -249,47 +295,91 @@ export async function withFileSshSftp<T>(
     const identity =
       fresh.fingerprint === "" ? null : await readIdentity(serverId).catch(() => null);
     if (!identity || identity.deleted || identity.pinnedFingerprint !== fresh.fingerprint) {
-      try {
-        return { result: await fn(fresh.sftp), reused: false };
-      } finally {
-        closeHandle(fresh);
-      }
+      return { result: await runOneShot(fresh, fn), reused: false };
     }
-    evictForCapacity();
-    entry = {
-      serverId,
-      fingerprint: fresh.fingerprint,
-      profile: fresh.profile,
-      identity,
-      client: fresh.client,
-      sftp: fresh.sftp,
-      queue: Promise.resolve(),
-      lastUsed: Date.now(),
-      idleTimer: null,
-      closed: false,
-    };
-    pool.set(serverId, entry);
+    // A concurrent call may have pooled a connection meanwhile; keep one per server.
+    const raced = pool.get(serverId);
+    if (
+      raced &&
+      raced.fingerprint === fresh.fingerprint &&
+      raced.profile === fresh.profile &&
+      raced.identity.updatedAtMs === identity.updatedAtMs
+    ) {
+      closeHandle(fresh);
+      entry = raced;
+    } else {
+      if (raced) destroy(raced, "replaced by a newer connection");
+      evictForCapacity();
+      entry = addToPool(serverId, fresh, identity);
+    }
   }
 
   const e = entry;
-  if (e.idleTimer) clearTimeout(e.idleTimer);
-  e.lastUsed = Date.now();
+  const release = acquire(e);
 
   const run = e.queue.then(async () => {
-    if (e.closed) throw new SftpSubsystemUnavailable();
-    return fn(e.sftp);
+    if (e.closed) throw new PooledConnectionGone();
+    return fn(e.sftp, (released) => {
+      const done = acquire(e);
+      void released.then(done, done);
+    });
   });
   // Keep the chain alive regardless of this op's outcome.
   e.queue = run.catch(() => undefined);
   try {
-    const result = await run;
-    armIdle(e);
-    return { result, reused: true };
+    return { result: await run, reused: true };
   } catch (err) {
     if (isWireError(err)) destroy(e, `wire error: ${(err as Error).message?.slice(0, 160)}`);
-    else armIdle(e);
     throw err;
+  } finally {
+    release();
   }
+}
+
+/** Mark the connection in use; the returned function ends that use (once). */
+function acquire(e: PoolEntry): () => void {
+  e.busy += 1;
+  e.lastUsed = Date.now();
+  if (e.idleTimer) clearTimeout(e.idleTimer);
+  e.idleTimer = null;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    e.busy -= 1;
+    e.lastUsed = Date.now();
+    if (e.busy === 0 && !e.closed) armIdle(e);
+  };
+}
+
+/** Drop the entry the moment its connection or sftp session ends. */
+function watchForClose(e: PoolEntry): void {
+  const gone = () => destroy(e, "the connection was closed by the server");
+  e.client.once("close", gone);
+  e.client.once("end", gone);
+  e.sftp.once("close", gone);
+  // An unhandled 'error' would crash the process; 'close' follows it.
+  e.client.on("error", () => undefined);
+  e.sftp.on("error", () => undefined);
+}
+
+function addToPool(serverId: number, fresh: FreshHandle, identity: Identity): PoolEntry {
+  const e: PoolEntry = {
+    serverId,
+    fingerprint: fresh.fingerprint,
+    profile: fresh.profile,
+    identity,
+    client: fresh.client,
+    sftp: fresh.sftp,
+    queue: Promise.resolve(),
+    busy: 0,
+    lastUsed: Date.now(),
+    idleTimer: null,
+    closed: false,
+  };
+  pool.set(serverId, e);
+  watchForClose(e);
+  return e;
 }
 
 /**
@@ -329,7 +419,8 @@ function evictForCapacity(): void {
   const max = Math.max(1, env.FILES_SSH_POOL_MAX);
   while (pool.size >= max) {
     let oldest: PoolEntry | undefined;
-    for (const e of pool.values()) if (!oldest || e.lastUsed < oldest.lastUsed) oldest = e;
+    for (const e of pool.values()) if (e.busy === 0 && (!oldest || e.lastUsed < oldest.lastUsed)) oldest = e;
+    // Everything is in use: exceed the cap for now rather than cut off a transfer.
     if (!oldest) break;
     destroy(oldest, "pool at capacity (LRU)");
   }
@@ -340,7 +431,7 @@ function destroy(e: PoolEntry, why?: string): void {
   e.closed = true;
   if (e.idleTimer) clearTimeout(e.idleTimer);
   e.idleTimer = null;
-  pool.delete(e.serverId);
+  if (pool.get(e.serverId) === e) pool.delete(e.serverId);
   closeHandle(e);
   if (why) console.warn(`[files-ssh-pool] closed connection to server #${e.serverId}: ${why}`);
 }
@@ -355,7 +446,7 @@ function isWireError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   if (err instanceof SftpSubsystemUnavailable) return true;
   const msg = String((err as Error).message ?? "");
-  return /connection failed|file request failed|handshake|timed out|timeout|ECONN|EPIPE|EHOST|ENET|EPRESET|socket|kex|broken pipe|closed/i.test(
+  return /not connected|no response from server|connection failed|file request failed|handshake|timed out|timeout|ECONN|EPIPE|EHOST|ENET|EPRESET|socket|kex|broken pipe|closed/i.test(
     msg,
   );
 }
