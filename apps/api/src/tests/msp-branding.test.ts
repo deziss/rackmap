@@ -158,6 +158,18 @@ describe("tenant white-label email", () => {
     expect(plain.text).not.toContain("acme.example");
   });
 
+  it("a brand name cannot break out of its quotes and make the sender unusable", async () => {
+    const { sendEmailOrThrow, resetEmailBrandCacheForTests } = await import("../services/email.service.js");
+    const before = await prisma.tenant.findUniqueOrThrow({ where: { id: T.id } });
+    // A trailing backslash escapes the closing quote; nodemailer 11 then refuses the whole send.
+    await prisma.tenant.update({ where: { id: T.id }, data: { brandingJson: JSON.stringify({ emailFromName: 'Acme "Ops" \\' }) } });
+    resetEmailBrandCacheForTests();
+    await sendEmailOrThrow({ to: "ops@example.com", subject: "quoted", html: "<p>x</p>", tenantId: T.id });
+    expect(sent.pop()!.from).toBe(`"Acme Ops " <${env.SMTP_FROM}>`);
+    await prisma.tenant.update({ where: { id: T.id }, data: { brandingJson: before.brandingJson } });
+    resetEmailBrandCacheForTests();
+  });
+
   it("the status page payload carries the tenant brand line only when MSP is on", async () => {
     const page = await prisma.statusPage.create({
       data: { tenantId: T.id, name: "Brand Status", slug: `brand-${Date.now()}`, visibility: "public" },

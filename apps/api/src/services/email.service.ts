@@ -100,7 +100,7 @@ async function toMail(options: SendEmailOptions) {
   // address is the operator's SMTP server's decision, not RackMap's. MSP only
   // replaces the display name, which is what a recipient actually reads.
   const from = branding?.emailFromName
-    ? `"${branding.emailFromName.replace(/["\r\n]/g, "")}" <${env.SMTP_FROM}>`
+    ? `"${branding.emailFromName.replace(/["\\\r\n]/g, "")}" <${env.SMTP_FROM}>`
     : env.SMTP_FROM;
   let html = options.html;
   let text = options.text || options.html.replace(/<[^>]+>/g, ""); // simple text fallback

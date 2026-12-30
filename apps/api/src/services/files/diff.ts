@@ -9,7 +9,7 @@
  * +added/−removed counts can feed the audit row; (d) untrusted file content is
  * never diffed inside the app origin.
  *
- * Why `diff@9` (BSD-3-Clause, ESM+CJS, ~7.9 kB gzip, zero deps): `fast-diff`
+ * Why `diff` (BSD-3-Clause, ESM+CJS, ~7.9 kB gzip, zero deps): `fast-diff`
  * is character-level LCS with no line anchors and no hunks — using it means
  * writing the lines→hunks layer ourselves, which costs more than the bytes it
  * saves. We emit `structuredPatch` JSON so the client renders without
