@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.11.1] — 2026-12-30
+
+### Fixed
+- **The Files browser recovers after a server drops its SSH connection.** It kept
+  failing with "Not connected" after a reboot, an sshd restart or a network drop.
+  Closed connections are now replaced on the next request, and keepalives detect
+  a host that vanished within about a minute.
+- **Downloads over SSH work with `FILES_SSH_POOL_ENABLED=false`**, and with
+  pooling on, a long download is no longer cut off by the idle timeout.
+- **Many commands at once on one SSH connection.** Commands that a server refused
+  because it was at its session limit (`MaxSessions`, 10 by default) failed. They
+  now wait up to 15 seconds for a free session.
+
 ## [1.11.0] — 2026-12-30
 
 ### Changed
@@ -2686,7 +2699,8 @@ First release prepared for public distribution. No breaking changes to the API o
 - CPU/RAM column handling and GPU field synchronization on update
 - Background polling hardened against invalid ports
 
-[Unreleased]: https://github.com/deziss/rackmap/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/deziss/rackmap/compare/v1.11.1...HEAD
+[1.11.1]: https://github.com/deziss/rackmap/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/deziss/rackmap/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/deziss/rackmap/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/deziss/rackmap/compare/v1.8.0...v1.9.0
