@@ -285,7 +285,8 @@ describe("webhook outbound: subscription and filtering", () => {
     const r = await dispatchWebhookDue({ holder: HOLDER, policy: LOCAL_POLICY });
     expect(r.succeeded).toBe(2);
     expect(rx.received).toHaveLength(2);
-    expect(rx.received.map((q) => hdr(q.headers["x-rackmap-event-id"]))).toEqual(["metric_alert", "ssl_expiring"]);
+    // Deliveries go out in parallel, so arrival order is not defined.
+    expect(rx.received.map((q) => hdr(q.headers["x-rackmap-event-id"])).sort()).toEqual(["metric_alert", "ssl_expiring"]);
   });
 
   it("a subscription that does not match creates no delivery row at all", async () => {
